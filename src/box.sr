@@ -1,0 +1,150 @@
+mod export gui;
+
+// box.sr -- Box (rounded container panel) + HorizontalLine (sharp 1px rule).
+//
+// Depends ONLY on SPEC S6 foundations (Control, GuiColor, GuiTheme,
+// currentTheme()) plus the vulkan.qs shape emitters (drawLineSeg,
+// drawRoundRectStroke, drawRoundRectFill). No sibling imports: the gui.qs
+// bundle merges every src/*.sr flat, so S6 and vulkan.qs names resolve at
+// bundle scope. No #on regions, no os.name(), no vk* grants, no new natives.
+// Events are void ()-only (DOCS/259); there are none here. Draw helpers are
+// methods (receiver dispatch keeps them file-local with no global-name
+// cost); this file declares no free functions.
+//
+// Draw protocol (shared by every widget file): draw() resolves the current
+// theme into cached GuiColor roles (never hardcoded RGB); paintOn() appends
+// line-list outline vertices and fillOn() appends triangle-list body
+// vertices, both clamped to staging.length and skipped while hidden. The
+// frame pump uploads the staging buffer and reads drawBg()/drawFg()/
+// drawLine() for its fill/uniform passes.
+//
+// Neither emitter builds geometry itself: both hand off to the vulkan.qs
+// shape API (drawLineSeg / drawRoundRectStroke / drawRoundRectFill in
+// shape.sr), which owns the NDC packing and walks ONE perimeter for the fill
+// and its outline. Widgets duplicated that walk per file until the fill copy
+// rounded its running corner point to an int and left a dotted diagonal
+// crack from each widget's centre to its bottom-left corner; keeping the
+// geometry in one place is what stops that from coming back.
+
+class Box : Control {
+    GuiColor bg;
+    GuiColor fg;
+    GuiColor line;
+    construct(int x, int y, int w, int h) {
+        super(x, y, w, h);
+        this.setPosition(x, y);
+        this.setSize(w, h);
+        this.draw();
+    }
+    void draw() {
+        GuiTheme th = currentTheme();
+        this.bg = th.surface();
+        if (this.enabled() == false) {
+            this.fg = th.textDim();
+        } else {
+            this.fg = th.foreground();
+        }
+        this.line = th.border();
+    }
+    GuiColor drawBg() {
+        return this.bg;
+    }
+    GuiColor drawFg() {
+        return this.fg;
+    }
+    GuiColor drawLine() {
+        return this.line;
+    }
+
+    // Solid body of this control for the fill pass: the same watertight
+    // perimeter strokeRect outlines, emitted as triangle-list vertices.
+    int fillOn(int[] staging, int vtx, int fbW, int fbH) {
+        if (this.visible() == false) {
+            return vtx;
+        }
+        return drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+    }
+    int pushSeg(int[] staging, int vtx, int cap, int fbW, int fbH, double x0, double y0, double x1, double y1) {
+        return drawLineSeg(staging, vtx, cap, fbW, fbH, x0, y0, x1, y1);
+    }
+    int strokeRect(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
+        return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
+    }
+    int paintOn(int[] staging, int vtx, int fbW, int fbH) {
+        this.draw();
+        if (this.visible() == false) {
+            return vtx;
+        }
+        int cap = staging.length;
+        if (fbW <= 0) {
+            return vtx;
+        }
+        if (fbH <= 0) {
+            return vtx;
+        }
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+        return vtx;
+    }
+    void destroy() {
+        this.draw();
+    }
+}
+
+class HorizontalLine : Control {
+    GuiColor line;
+    construct(int x, int y, int w) {
+        super(x, y, w, 1);
+        this.setPosition(x, y);
+        this.setSize(w, 1);
+        // A 1px rule has no corners to round. Pinned rather than hardcoded
+        // in cornerRadius(), so a caller can still change it.
+        this.setCornerRadius(0);
+        this.draw();
+    }
+    void draw() {
+        GuiTheme th = currentTheme();
+        this.line = th.border();
+    }
+    GuiColor drawBg() {
+        return this.line;
+    }
+    GuiColor drawFg() {
+        return this.line;
+    }
+    GuiColor drawLine() {
+        return this.line;
+    }
+
+    // Solid body of this control for the fill pass: the same watertight
+    // perimeter strokeRect outlines, emitted as triangle-list vertices.
+    int fillOn(int[] staging, int vtx, int fbW, int fbH) {
+        if (this.visible() == false) {
+            return vtx;
+        }
+        return drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+    }
+    int pushSeg(int[] staging, int vtx, int cap, int fbW, int fbH, double x0, double y0, double x1, double y1) {
+        return drawLineSeg(staging, vtx, cap, fbW, fbH, x0, y0, x1, y1);
+    }
+    int paintOn(int[] staging, int vtx, int fbW, int fbH) {
+        this.draw();
+        if (this.visible() == false) {
+            return vtx;
+        }
+        int cap = staging.length;
+        if (fbW <= 0) {
+            return vtx;
+        }
+        if (fbH <= 0) {
+            return vtx;
+        }
+        double dx = this.x();
+        double dy = this.y();
+        double ex = this.x() + this.width();
+        vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, dx, dy, ex, dy);
+        return vtx;
+    }
+    void destroy() {
+        this.draw();
+    }
+}

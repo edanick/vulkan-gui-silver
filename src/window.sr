@@ -1,0 +1,156 @@
+mod export gui;
+
+// window.sr -- GuiWindow: native window handle plus chrome flag plus the
+// active view. Multiple windows coexist: every instance takes a unique int
+// handle from the guiWindowNextHandle counter slot and self-registers into
+// guiWindowList, which GuiApp.run() pumps. No singletons anywhere.
+//
+// Handles are ints by design (this agent declares NO natives and NO vk*
+// grants): the M3 windowing milestone swaps the counter for real
+// manifest-declared Win32/X11 handles behind the same int accessor, with
+// no consumer change. Rendering goes through vulkan.qs draw calls only,
+// issued by the frame pump, never here.
+//
+// Lifetime: show() is a no-op once destroyed; close() hides the window and
+// destroy() retires it (handle back to 0), both null-safe and idempotent.
+// The onClose handler fires AT MOST ONCE per window, on the first close()
+// or destroy() call; later calls are silent no-ops. showView(null) clears
+// the active slot; activeView() returns null while no view is set, so
+// callers null-check before touching the tree.
+//
+// The guiWindow* free functions are module-internal helpers (gui-prefixed
+// per the facade convention, globally unique): the frame pump and headless
+// tests use them, consumers use the class API.
+
+class GuiWindow {
+    private string wname;
+    private string wtitle;
+    private int ww;
+    private int wh;
+    private int whandle;
+    private bool wchrome;
+    private bool wshown;
+    private bool wdead;
+    private bool closeFired;
+    private GuiView wview;
+    private bool hasView;
+    void () closeHandler;
+    private bool hasClose;
+
+    construct(string name, string title, int w, int h) {
+        if (w < 0) { w = 0; }
+        if (h < 0) { h = 0; }
+        this.wname = name;
+        this.wtitle = title;
+        this.ww = w;
+        this.wh = h;
+        this.whandle = guiWindowTakeHandle();
+        this.wchrome = true;
+        this.wshown = false;
+        this.wdead = false;
+        this.closeFired = false;
+        this.hasView = false;
+        this.hasClose = false;
+        guiWindowRegister(this);
+    }
+
+    public string name() { return this.wname; }
+
+    public string title() { return this.wtitle; }
+
+    public void setTitle(string t) { this.wtitle = t; }
+
+    public int width() { return this.ww; }
+
+    public int height() { return this.wh; }
+
+    public int handle() { return this.whandle; }
+
+    public bool defaultTitleBar() { return this.wchrome; }
+
+    public void setDefaultTitleBar(bool v) { this.wchrome = v; }
+
+    public void showView(GuiView v) {
+        if (v == null) {
+            this.hasView = false;
+            return;
+        }
+        this.wview = v;
+        this.hasView = true;
+    }
+
+    public GuiView activeView() {
+        if (this.hasView == false) { return null; }
+        return this.wview;
+    }
+
+    public void show() {
+        if (this.wdead) { return; }
+        this.wshown = true;
+    }
+
+    public void close() {
+        if (this.wdead) { return; }
+        this.wshown = false;
+        if (this.closeFired == false) {
+            this.closeFired = true;
+            if (this.hasClose) { this.closeHandler(); }
+        }
+    }
+
+    public void destroy() {
+        if (this.wdead) { return; }
+        this.wshown = false;
+        this.whandle = 0;
+        this.wdead = true;
+        if (this.closeFired == false) {
+            this.closeFired = true;
+            if (this.hasClose) { this.closeHandler(); }
+        }
+    }
+
+    public void onClose(void () handler) {
+        this.closeHandler = handler;
+        this.hasClose = true;
+    }
+}
+
+// ---- Module-internal window registry (pump + test seam) ----
+// Module globals are read-only, so the mutable bits live in array slots:
+// element stores and push mutate through the handle without reassigning
+// the global. Handles start at 1; 0 always means no window.
+
+int[] guiWindowNextHandle = [1];
+
+GuiWindow[] guiWindowList = [];
+
+public int guiWindowTakeHandle() {
+    int h = guiWindowNextHandle[0];
+    guiWindowNextHandle[0] = h + 1;
+    return h;
+}
+
+public void guiWindowRegister(GuiWindow w) {
+    if (w == null) { return; }
+    guiWindowList.push(w);
+}
+
+public int guiWindowCount() {
+    return guiWindowList.length;
+}
+
+public GuiWindow guiWindowAt(int i) {
+    if (i < 0 || i >= guiWindowList.length) { return null; }
+    return guiWindowList[i];
+}
+
+public int guiWindowVisibleCount() {
+    int n = 0;
+    for (int i = 0; i < guiWindowList.length; i++) {
+        GuiWindow w = guiWindowList[i];
+        if (w == null) { continue; }
+        if (w.wdead) { continue; }
+        if (w.wshown) { n++; }
+    }
+    return n;
+}

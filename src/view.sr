@@ -1,0 +1,20 @@
+mod export gui;
+
+// view.sr -- GuiView: a swappable screen (control tree) inside a window.
+//
+// A view IS a Control (geometry plus children through super), so widget
+// agents attach widgets with plain view.add(w). show() and hide() only
+// flip visibility read through visible(); the active-view swap itself is
+// GuiWindow.showView(). A view owns its control tree and never owns a
+// surface: rendering stays in the vulkan.qs frame pump. This file declares
+// NO free functions and NO natives.
+
+class GuiView : Control {
+    construct(int x, int y, int w, int h) {
+        super(x, y, w, h);
+    }
+
+    public void show() { this.setVisible(true); }
+
+    public void hide() { this.setVisible(false); }
+}

@@ -1,0 +1,924 @@
+mod export gui;
+
+// picker.sr -- ColorPicker plus DateTimePicker.
+//
+// Both controls are pure Silver state plus void () events: no natives, no
+// sibling imports, no region markers. Geometry comes from Control through
+// super(x, y, w, h). The frame pump reads draw roles every frame, resolved
+// live from currentTheme() -- never a hardcoded channel value -- and issues
+// the rounded vulkan.qs draws itself (see button.sr draw reference).
+//
+// Event rule: handlers are void () only. They read control state
+// (picked(), value()) instead of receiving payloads. Programmatic sets
+// (setPicked, setValue) notify the stored handler on change only, so
+// scripted and headless drivers observe the same event every user gesture
+// produces. Handlers are stored with bool flags; invoking happens only
+// while the flag is set.
+//
+// ColorPicker palette: a fixed curated array of 12 entries on a 4 by 3
+// grid. pressCell maps a pixel point to a palette entry, updates the
+// picked channels, moves the selected ring and the hover cell, and fires
+// onPick on change. setPicked syncs the selected ring by lookup; a custom
+// color outside the palette parks the ring at -1.
+//
+// DateTimePicker value: fixed shape "YYYY-MM-DD HH:MM" composed from five
+// int fields. segmentIndex tracks the keyboard-adjust segment 0..4
+// (year, month, day, hour, minute). cycleSegment advances with wrap;
+// incrementSegment and decrementSegment adjust the active field with
+// wrap and clamp (day clamps to daysInMonth) and fire onChange.
+// setValue validates the whole shape (length plus separators plus digit
+// fields) and clamps ranges; bad shapes are silent no-ops. paintOn draws
+// the outer rect, the value text, and an accent underline under the
+// active segment.
+//
+// Memory safety: palette arrays are fixed data, never an exact-fit growth
+// buffer; out-of-range reads return safe defaults; destroy() resets to
+// defaults and is null-safe and idempotent.
+
+class ColorPicker : Control {
+    private int pickR;
+    private int pickG;
+    private int pickB;
+    private int pickA;
+    void () pickHandler;
+    private bool hasPick;
+    private int[] palR;
+    private int[] palG;
+    private int[] palB;
+    private int palTotal;
+    private int selIdx;
+    private int hoverIdx;
+    GuiColor bg;
+    GuiColor fg;
+    GuiColor line;
+
+    construct(int x, int y, int w, int h) {
+        super(x, y, w, h);
+        this.setPosition(x, y);
+        this.setSize(w, h);
+        this.pickR = 255;
+        this.pickG = 255;
+        this.pickB = 255;
+        this.pickA = 255;
+        this.hasPick = false;
+        this.palR = [255, 0, 0, 255, 0, 255, 255, 128, 0, 128, 255, 0];
+        this.palG = [0, 255, 0, 255, 255, 0, 128, 0, 0, 128, 255, 120];
+        this.palB = [0, 0, 255, 0, 255, 255, 0, 255, 0, 128, 255, 215];
+        this.palTotal = 12;
+        this.selIdx = 10;
+        this.hoverIdx = -1;
+        this.draw();
+    }
+
+    public GuiColor picked() {
+        return new GuiColor(this.pickR, this.pickG, this.pickB, this.pickA);
+    }
+
+    public void setPicked(GuiColor c) {
+        if (c == null) {
+            return;
+        }
+        int nr = c.r();
+        int ng = c.g();
+        int nb = c.b();
+        int na = c.a();
+        if (nr == this.pickR) {
+            if (ng == this.pickG) {
+                if (nb == this.pickB) {
+                    if (na == this.pickA) {
+                        return;
+                    }
+                }
+            }
+        }
+        this.pickR = nr;
+        this.pickG = ng;
+        this.pickB = nb;
+        this.pickA = na;
+        this.selIdx = this.findPaletteIndex(nr, ng, nb);
+        if (this.hasPick) {
+            this.pickHandler();
+        }
+    }
+
+    public void onPick(void () handler) {
+        this.pickHandler = handler;
+        this.hasPick = true;
+    }
+
+    public int paletteCount() {
+        return this.palTotal;
+    }
+
+    public int paletteColumns() {
+        return 4;
+    }
+
+    public int paletteRows() {
+        return 3;
+    }
+
+    public GuiColor paletteAt(int i) {
+        if (i < 0) {
+            return new GuiColor(0, 0, 0, 255);
+        }
+        if (i >= this.palTotal) {
+            return new GuiColor(0, 0, 0, 255);
+        }
+        int cr = this.palR[i];
+        int cg = this.palG[i];
+        int cb = this.palB[i];
+        return new GuiColor(cr, cg, cb, 255);
+    }
+
+    public int selectedIndex() {
+        return this.selIdx;
+    }
+
+    public int hoverIndex() {
+        return this.hoverIdx;
+    }
+
+    public void setHoverCell(int i) {
+        if (i < 0) {
+            this.hoverIdx = -1;
+            return;
+        }
+        if (i >= this.palTotal) {
+            this.hoverIdx = -1;
+            return;
+        }
+        this.hoverIdx = i;
+    }
+
+    public int findPaletteIndex(int r, int g, int b) {
+        for (int i = 0; i < this.palTotal; i++) {
+            int cr = this.palR[i];
+            int cg = this.palG[i];
+            int cb = this.palB[i];
+            if (cr == r) {
+                if (cg == g) {
+                    if (cb == b) {
+                        return i;
+                    }
+                }
+            }
+        }
+        return -1;
+    }
+
+    public void pressCell(int px, int py) {
+        int cols = 4;
+        int rows = 3;
+        int bw = this.width();
+        int bh = this.height();
+        if (bw <= 0) {
+            return;
+        }
+        if (bh <= 0) {
+            return;
+        }
+        int cellW = bw / cols;
+        int cellH = bh / rows;
+        if (cellW <= 0) {
+            return;
+        }
+        if (cellH <= 0) {
+            return;
+        }
+        int bx = this.x();
+        int by = this.y();
+        int dx = px - bx;
+        int dy = py - by;
+        if (dx < 0) {
+            return;
+        }
+        if (dy < 0) {
+            return;
+        }
+        if (dx >= bw) {
+            return;
+        }
+        if (dy >= bh) {
+            return;
+        }
+        int col = dx / cellW;
+        int row = dy / cellH;
+        if (col < 0) {
+            return;
+        }
+        if (row < 0) {
+            return;
+        }
+        if (col >= cols) {
+            return;
+        }
+        if (row >= rows) {
+            return;
+        }
+        int idx = row * cols + col;
+        if (idx < 0) {
+            return;
+        }
+        if (idx >= this.palTotal) {
+            return;
+        }
+        int nr = this.palR[idx];
+        int ng = this.palG[idx];
+        int nb = this.palB[idx];
+        if (nr == this.pickR) {
+            if (ng == this.pickG) {
+                if (nb == this.pickB) {
+                    this.selIdx = idx;
+                    this.hoverIdx = idx;
+                    return;
+                }
+            }
+        }
+        this.pickR = nr;
+        this.pickG = ng;
+        this.pickB = nb;
+        this.pickA = 255;
+        this.selIdx = idx;
+        this.hoverIdx = idx;
+        if (this.hasPick) {
+            this.pickHandler();
+        }
+    }
+
+    public GuiColor fillColor() {
+        GuiTheme active = currentTheme();
+        return active.accent();
+    }
+
+    void draw() {
+        GuiTheme th = currentTheme();
+        this.bg = th.surface();
+        if (this.enabled() == false) {
+            this.fg = th.textDim();
+        } else {
+            this.fg = th.foreground();
+        }
+        if (this.hoverIdx < 0) {
+            this.line = th.border();
+        } else {
+            if (this.hoverIdx >= this.palTotal) {
+                this.line = th.border();
+            } else {
+                this.line = th.accent();
+            }
+        }
+    }
+
+    GuiColor drawBg() {
+        return this.bg;
+    }
+
+    GuiColor drawFg() {
+        return this.fg;
+    }
+
+    GuiColor drawLine() {
+        return this.line;
+    }
+
+    int fillOn(int[] staging, int vtx, int fbW, int fbH) {
+        if (this.visible() == false) {
+            return vtx;
+        }
+        return drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+    }
+
+    int pushSeg(int[] staging, int vtx, int cap, int fbW, int fbH, double x0, double y0, double x1, double y1) {
+        return drawLineSeg(staging, vtx, cap, fbW, fbH, x0, y0, x1, y1);
+    }
+
+    int strokeRect(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
+        return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
+    }
+
+    int paintOn(int[] staging, int vtx, int fbW, int fbH) {
+        this.draw();
+        if (this.visible() == false) {
+            return vtx;
+        }
+        int cap = staging.length;
+        if (fbW <= 0) {
+            return vtx;
+        }
+        if (fbH <= 0) {
+            return vtx;
+        }
+        int bx = this.x();
+        int by = this.y();
+        int bw = this.width();
+        int bh = this.height();
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, bw, bh, this.cornerRadius());
+        int cols = 4;
+        int rows = 3;
+        int cellW = bw / cols;
+        int cellH = bh / rows;
+        if (cellW <= 0) {
+            return vtx;
+        }
+        if (cellH <= 0) {
+            return vtx;
+        }
+        for (int r = 0; r < rows; r++) {
+            for (int c = 0; c < cols; c++) {
+                int cx = bx + c * cellW;
+                int cy = by + r * cellH;
+                vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, cx, cy, cellW, cellH, 0);
+                int idx = r * cols + c;
+                if (idx == this.selIdx) {
+                    int ix = cx + 2;
+                    int iy = cy + 2;
+                    int iw = cellW - 4;
+                    int ih = cellH - 4;
+                    if (iw > 0) {
+                        if (ih > 0) {
+                            vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, ix, iy, iw, ih, 0);
+                        }
+                    }
+                }
+                if (idx == this.hoverIdx) {
+                    int hx = cx + 1;
+                    int hy = cy + 1;
+                    int hw = cellW - 2;
+                    int hh = cellH - 2;
+                    if (hw > 0) {
+                        if (hh > 0) {
+                            vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, hx, hy, hw, hh, 0);
+                        }
+                    }
+                }
+            }
+        }
+        string hex = this.picked().toHex();
+        int ty = by + bh / 2 - 7;
+        if (ty < by) {
+            ty = by;
+        }
+        vtx = drawText(staging, vtx, hex, bx + GUI_PADDING, ty, 2, fbW, fbH, cap);
+        return vtx;
+    }
+
+    void destroy() {
+        this.pickR = 255;
+        this.pickG = 255;
+        this.pickB = 255;
+        this.pickA = 255;
+        this.selIdx = 10;
+        this.hoverIdx = -1;
+        this.pickHandler = (void () { });
+        this.hasPick = false;
+        this.draw();
+    }
+}
+
+class DateTimePicker : Control {
+    private int pickYear;
+    private int pickMonth;
+    private int pickDay;
+    private int pickHour;
+    private int pickMinute;
+    private int segIdx;
+    void () changeHandler;
+    private bool hasChange;
+    GuiColor bg;
+    GuiColor fg;
+    GuiColor line;
+
+    construct(int x, int y, int w, int h) {
+        super(x, y, w, h);
+        this.setPosition(x, y);
+        this.setSize(w, h);
+        this.pickYear = 2026;
+        this.pickMonth = 1;
+        this.pickDay = 1;
+        this.pickHour = 0;
+        this.pickMinute = 0;
+        this.segIdx = 0;
+        this.hasChange = false;
+        this.draw();
+    }
+
+    public string value() {
+        return this.composeValue();
+    }
+
+    public void setValue(string v) {
+        if (v == null) {
+            return;
+        }
+        if (v.length != 16) {
+            return;
+        }
+        string s4 = v.substring(4, 1);
+        if (s4 == "-") {
+        } else {
+            return;
+        }
+        string s7 = v.substring(7, 1);
+        if (s7 == "-") {
+        } else {
+            return;
+        }
+        string s10 = v.substring(10, 1);
+        if (s10 == " ") {
+        } else {
+            return;
+        }
+        string s13 = v.substring(13, 1);
+        if (s13 == ":") {
+        } else {
+            return;
+        }
+        string ys = v.substring(0, 4);
+        string mos = v.substring(5, 2);
+        string ds = v.substring(8, 2);
+        string hs = v.substring(11, 2);
+        string mis = v.substring(14, 2);
+        if (this.isDigits(ys)) {
+        } else {
+            return;
+        }
+        if (this.isDigits(mos)) {
+        } else {
+            return;
+        }
+        if (this.isDigits(ds)) {
+        } else {
+            return;
+        }
+        if (this.isDigits(hs)) {
+        } else {
+            return;
+        }
+        if (this.isDigits(mis)) {
+        } else {
+            return;
+        }
+        int mut ny = this.parseDec(ys);
+        int mut nmo = this.parseDec(mos);
+        int mut nd = this.parseDec(ds);
+        int mut nh = this.parseDec(hs);
+        int mut nmi = this.parseDec(mis);
+        if (ny < 1) {
+            ny = 1;
+        }
+        if (ny > 9999) {
+            ny = 9999;
+        }
+        if (nmo < 1) {
+            nmo = 1;
+        }
+        if (nmo > 12) {
+            nmo = 12;
+        }
+        int dim = this.daysInMonth(ny, nmo);
+        if (nd < 1) {
+            nd = 1;
+        }
+        if (nd > dim) {
+            nd = dim;
+        }
+        if (nh < 0) {
+            nh = 0;
+        }
+        if (nh > 23) {
+            nh = 23;
+        }
+        if (nmi < 0) {
+            nmi = 0;
+        }
+        if (nmi > 59) {
+            nmi = 59;
+        }
+        if (ny == this.pickYear) {
+            if (nmo == this.pickMonth) {
+                if (nd == this.pickDay) {
+                    if (nh == this.pickHour) {
+                        if (nmi == this.pickMinute) {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        this.pickYear = ny;
+        this.pickMonth = nmo;
+        this.pickDay = nd;
+        this.pickHour = nh;
+        this.pickMinute = nmi;
+        if (this.hasChange) {
+            this.changeHandler();
+        }
+    }
+
+    public void onChange(void () handler) {
+        this.changeHandler = handler;
+        this.hasChange = true;
+    }
+
+    public int segmentIndex() {
+        return this.segIdx;
+    }
+
+    public int segmentCount() {
+        return 5;
+    }
+
+    public int segmentStart(int seg) {
+        if (seg == 0) {
+            return 0;
+        } else {
+            if (seg == 1) {
+                return 5;
+            } else {
+                if (seg == 2) {
+                    return 8;
+                } else {
+                    if (seg == 3) {
+                        return 11;
+                    } else {
+                        if (seg == 4) {
+                            return 14;
+                        } else {
+                            return 0;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    public int segmentLength(int seg) {
+        if (seg == 0) {
+            return 4;
+        } else {
+            if (seg == 1) {
+                return 2;
+            } else {
+                if (seg == 2) {
+                    return 2;
+                } else {
+                    if (seg == 3) {
+                        return 2;
+                    } else {
+                        if (seg == 4) {
+                            return 2;
+                        } else {
+                            return 0;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    public void cycleSegment() {
+        int mut nxt = this.segIdx;
+        nxt++;
+        if (nxt > 4) {
+            nxt = 0;
+        }
+        this.segIdx = nxt;
+    }
+
+    public void incrementSegment() {
+        if (this.segIdx == 0) {
+            int mut y = this.pickYear;
+            y++;
+            if (y > 9999) {
+                y = 1;
+            }
+            this.pickYear = y;
+            int dim = this.daysInMonth(this.pickYear, this.pickMonth);
+            if (this.pickDay > dim) {
+                this.pickDay = dim;
+            }
+        } else {
+            if (this.segIdx == 1) {
+                int mut mo = this.pickMonth;
+                mo++;
+                if (mo > 12) {
+                    mo = 1;
+                }
+                this.pickMonth = mo;
+                int dim2 = this.daysInMonth(this.pickYear, this.pickMonth);
+                if (this.pickDay > dim2) {
+                    this.pickDay = dim2;
+                }
+            } else {
+                if (this.segIdx == 2) {
+                    int dim3 = this.daysInMonth(this.pickYear, this.pickMonth);
+                    int mut d = this.pickDay;
+                    d++;
+                    if (d > dim3) {
+                        d = 1;
+                    }
+                    this.pickDay = d;
+                } else {
+                    if (this.segIdx == 3) {
+                        int mut h = this.pickHour;
+                        h++;
+                        if (h > 23) {
+                            h = 0;
+                        }
+                        this.pickHour = h;
+                    } else {
+                        if (this.segIdx == 4) {
+                            int mut mi = this.pickMinute;
+                            mi++;
+                            if (mi > 59) {
+                                mi = 0;
+                            }
+                            this.pickMinute = mi;
+                        } else {
+                            int mut y2 = this.pickYear;
+                            y2++;
+                            if (y2 > 9999) {
+                                y2 = 1;
+                            }
+                            this.pickYear = y2;
+                        }
+                    }
+                }
+            }
+        }
+        if (this.hasChange) {
+            this.changeHandler();
+        }
+    }
+
+    public void decrementSegment() {
+        if (this.segIdx == 0) {
+            int mut y = this.pickYear;
+            y--;
+            if (y < 1) {
+                y = 9999;
+            }
+            this.pickYear = y;
+            int dim = this.daysInMonth(this.pickYear, this.pickMonth);
+            if (this.pickDay > dim) {
+                this.pickDay = dim;
+            }
+        } else {
+            if (this.segIdx == 1) {
+                int mut mo = this.pickMonth;
+                mo--;
+                if (mo < 1) {
+                    mo = 12;
+                }
+                this.pickMonth = mo;
+                int dim2 = this.daysInMonth(this.pickYear, this.pickMonth);
+                if (this.pickDay > dim2) {
+                    this.pickDay = dim2;
+                }
+            } else {
+                if (this.segIdx == 2) {
+                    int dim3 = this.daysInMonth(this.pickYear, this.pickMonth);
+                    int mut d = this.pickDay;
+                    d--;
+                    if (d < 1) {
+                        d = dim3;
+                    }
+                    this.pickDay = d;
+                } else {
+                    if (this.segIdx == 3) {
+                        int mut h = this.pickHour;
+                        h--;
+                        if (h < 0) {
+                            h = 23;
+                        }
+                        this.pickHour = h;
+                    } else {
+                        if (this.segIdx == 4) {
+                            int mut mi = this.pickMinute;
+                            mi--;
+                            if (mi < 0) {
+                                mi = 59;
+                            }
+                            this.pickMinute = mi;
+                        } else {
+                            int mut y2 = this.pickYear;
+                            y2--;
+                            if (y2 < 1) {
+                                y2 = 9999;
+                            }
+                            this.pickYear = y2;
+                        }
+                    }
+                }
+            }
+        }
+        if (this.hasChange) {
+            this.changeHandler();
+        }
+    }
+
+    bool isDigits(string s) {
+        int n = s.length;
+        if (n == 0) {
+            return false;
+        }
+        for (int i = 0; i < n; i++) {
+            char ch = s[i];
+            if (ch >= '0') {
+                if (ch <= '9') {
+                } else {
+                    return false;
+                }
+            } else {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    int parseDec(string s) {
+        int v = 0;
+        for (int i = 0; i < s.length; i++) {
+            char ch = s[i];
+            int d = ch - '0';
+            v = v * 10 + d;
+        }
+        return v;
+    }
+
+    int daysInMonth(int y, int mo) {
+        if (mo == 2) {
+            if (y % 400 == 0) {
+                return 29;
+            } else {
+                if (y % 100 == 0) {
+                    return 28;
+                } else {
+                    if (y % 4 == 0) {
+                        return 29;
+                    } else {
+                        return 28;
+                    }
+                }
+            }
+        } else {
+            if (mo == 4) {
+                return 30;
+            } else {
+                if (mo == 6) {
+                    return 30;
+                } else {
+                    if (mo == 9) {
+                        return 30;
+                    } else {
+                        if (mo == 11) {
+                            return 30;
+                        } else {
+                            return 31;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    string pad2(int v) {
+        if (v < 0) {
+            v = 0;
+        }
+        if (v > 99) {
+            v = 99;
+        }
+        if (v < 10) {
+            return "0" + v.toString();
+        } else {
+            return v.toString();
+        }
+    }
+
+    string padYear(int v) {
+        if (v < 0) {
+            v = 0;
+        }
+        if (v > 9999) {
+            v = 9999;
+        }
+        if (v < 10) {
+            return "000" + v.toString();
+        } else {
+            if (v < 100) {
+                return "00" + v.toString();
+            } else {
+                if (v < 1000) {
+                    return "0" + v.toString();
+                } else {
+                    return v.toString();
+                }
+            }
+        }
+    }
+
+    string composeValue() {
+        string ys = this.padYear(this.pickYear);
+        string mos = this.pad2(this.pickMonth);
+        string ds = this.pad2(this.pickDay);
+        string hs = this.pad2(this.pickHour);
+        string mis = this.pad2(this.pickMinute);
+        return ys + "-" + mos + "-" + ds + " " + hs + ":" + mis;
+    }
+
+    public GuiColor fillColor() {
+        GuiTheme active = currentTheme();
+        return active.surface();
+    }
+
+    void draw() {
+        GuiTheme th = currentTheme();
+        this.bg = th.background();
+        if (this.enabled() == false) {
+            this.fg = th.textDim();
+        } else {
+            this.fg = th.foreground();
+        }
+        this.line = th.accent();
+    }
+
+    GuiColor drawBg() {
+        return this.bg;
+    }
+
+    GuiColor drawFg() {
+        return this.fg;
+    }
+
+    GuiColor drawLine() {
+        return this.line;
+    }
+
+    int fillOn(int[] staging, int vtx, int fbW, int fbH) {
+        if (this.visible() == false) {
+            return vtx;
+        }
+        return drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+    }
+
+    int pushSeg(int[] staging, int vtx, int cap, int fbW, int fbH, double x0, double y0, double x1, double y1) {
+        return drawLineSeg(staging, vtx, cap, fbW, fbH, x0, y0, x1, y1);
+    }
+
+    int strokeRect(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
+        return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
+    }
+
+    int paintOn(int[] staging, int vtx, int fbW, int fbH) {
+        this.draw();
+        if (this.visible() == false) {
+            return vtx;
+        }
+        int cap = staging.length;
+        if (fbW <= 0) {
+            return vtx;
+        }
+        if (fbH <= 0) {
+            return vtx;
+        }
+        int bx = this.x();
+        int by = this.y();
+        int bw = this.width();
+        int bh = this.height();
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, bw, bh, this.cornerRadius());
+        string cur = this.value();
+        int ty = by + bh / 2 - 7;
+        if (ty < by) {
+            ty = by;
+        }
+        vtx = drawText(staging, vtx, cur, bx + GUI_PADDING, ty, 2, fbW, fbH, cap);
+        int seg = this.segIdx;
+        if (seg < 0) {
+            return vtx;
+        }
+        if (seg > 4) {
+            return vtx;
+        }
+        int sstart = this.segmentStart(seg);
+        int slen = this.segmentLength(seg);
+        double sx = bx + GUI_PADDING + sstart * 8;
+        double ex = sx + slen * 8;
+        double uy = ty + 16;
+        vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, sx, uy, ex, uy);
+        return vtx;
+    }
+
+    void destroy() {
+        this.pickYear = 2026;
+        this.pickMonth = 1;
+        this.pickDay = 1;
+        this.pickHour = 0;
+        this.pickMinute = 0;
+        this.segIdx = 0;
+        this.changeHandler = (void () { });
+        this.hasChange = false;
+        this.draw();
+    }
+}

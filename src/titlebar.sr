@@ -1,0 +1,73 @@
+mod export gui;
+
+// titlebar.sr -- TitleBar: custom-drawn window chrome, identical pixels on
+// Windows and Linux. Icon on the leading edge, title placed by
+// titleAlign (default center), minimize/maximize/close buttons on the
+// trailing edge. The frame pump draws the bar with vulkan.qs calls every
+// frame (rounded fill, icon quad, text run) and invokes the stored void ()
+// handlers when the trailing buttons are hit; handlers read TitleBar state
+// (title(), titleAlign()) instead of receiving payloads.
+//
+// Alignment travels as ints 0/1/2 through TITLE_ALIGN_LEFT/CENTER/RIGHT()
+// (explicit-value enums do not parse; these free functions are the
+// normative spelling from SPEC S6). setTitleAlign maps out-of-range input
+// to center so the bar can never hold an undrawable alignment. An empty
+// iconPath means no icon. This file declares NO natives and NO imports.
+
+class TitleBar : Control {
+    private string barTitle;
+    private int barAlign;
+    private string barIcon;
+    void () minHandler;
+    private bool hasMin;
+    void () maxHandler;
+    private bool hasMax;
+    void () closeHandler;
+    private bool hasClosePress;
+
+    construct(string title) {
+        super(0, 0, 640, 32);
+        this.barTitle = title;
+        this.barAlign = 1;
+        this.barIcon = "";
+        this.hasMin = false;
+        this.hasMax = false;
+        this.hasClosePress = false;
+    }
+
+    public string title() { return this.barTitle; }
+
+    public void setTitle(string t) { this.barTitle = t; }
+
+    public int titleAlign() { return this.barAlign; }
+
+    public void setTitleAlign(int a) {
+        if (a < 0 || a > 2) { a = 1; }
+        this.barAlign = a;
+    }
+
+    public string iconPath() { return this.barIcon; }
+
+    public void setIcon(string p) { this.barIcon = p; }
+
+    public void onMinimize(void () handler) {
+        this.minHandler = handler;
+        this.hasMin = true;
+    }
+
+    public void onMaximize(void () handler) {
+        this.maxHandler = handler;
+        this.hasMax = true;
+    }
+
+    public void onClosePress(void () handler) {
+        this.closeHandler = handler;
+        this.hasClosePress = true;
+    }
+}
+
+public int TITLE_ALIGN_LEFT() { return 0; }
+
+public int TITLE_ALIGN_CENTER() { return 1; }
+
+public int TITLE_ALIGN_RIGHT() { return 2; }

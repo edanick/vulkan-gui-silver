@@ -1,0 +1,317 @@
+mod export gui;
+
+// image.sr -- GuiImageView (raster path holder) + SVGView (FLAT path/shape
+// subset only: rect/circle/line/path/text counts parsed from caller-supplied
+// source; no filters, no animation, no scripting, no external refs).
+//
+// The widget never reads files or the network: the pump loads source bytes
+// (std fs) and hands the text to setSource(); the pump uploads pixels via
+// the vulkan.qs texture path. GuiImageView draws a frame plus a centered
+// path placeholder; real pixels are composited by the demo via the texture
+// path using imageRectX/Y/W/H as the fitted bounds (fit insets one border
+// pixel so the outline stays visible, fill covers the full frame).
+// Depends ONLY on SPEC S6 foundations (Control,
+// GuiColor, GuiTheme, currentTheme()) plus the vulkan.qs API (drawRoundRectStroke, drawRoundRectFill,
+// drawText). No sibling imports. No #on regions, no os.name(), no vk*
+// grants, no new natives. No events on either class (S6 lists none).
+// Free helpers: svgCountTag (builtin-only: split/length).
+
+// Non-overlapping occurrences of tag in src via whole-string split.
+int svgCountTag(string src, string tag) {
+    if (src == "") {
+        return 0;
+    }
+    string[] parts = src.split(tag);
+    return parts.length - 1;
+}
+
+class GuiImageView : Control {
+    string src;
+    int fitMode;
+    GuiColor bg;
+    GuiColor line;
+    construct(string path) {
+        super(0, 0, 64, 64);
+        this.setPosition(0, 0);
+        this.setSize(64, 64);
+        this.src = path;
+        this.fitMode = 0;
+        this.draw();
+    }
+    string path() {
+        return this.src;
+    }
+    void setPath(string p) {
+        this.src = p;
+    }
+    bool ready() {
+        if (this.src == "") {
+            return false;
+        }
+        return true;
+    }
+    int aspectMode() {
+        return this.fitMode;
+    }
+    void setAspectMode(int m) {
+        if (m == 0) {
+            this.fitMode = 0;
+        } else {
+            if (m == 1) {
+                this.fitMode = 1;
+            } else {
+                this.fitMode = 0;
+            }
+        }
+    }
+    int imageRectX() {
+        if (this.fitMode == 1) {
+            return this.x();
+        }
+        return this.x() + 1;
+    }
+    int imageRectY() {
+        if (this.fitMode == 1) {
+            return this.y();
+        }
+        return this.y() + 1;
+    }
+    int imageRectW() {
+        if (this.fitMode == 1) {
+            return this.width();
+        }
+        int w = this.width();
+        if (w <= 2) {
+            return 0;
+        }
+        return w - 2;
+    }
+    int imageRectH() {
+        if (this.fitMode == 1) {
+            return this.height();
+        }
+        int h = this.height();
+        if (h <= 2) {
+            return 0;
+        }
+        return h - 2;
+    }
+    void draw() {
+        GuiTheme th = currentTheme();
+        this.bg = th.surface();
+        this.line = th.border();
+    }
+    GuiColor drawBg() {
+        return this.bg;
+    }
+    GuiColor drawFg() {
+        return this.bg;
+    }
+    GuiColor drawLine() {
+        return this.line;
+    }
+
+    // Solid body of this control for the fill pass: the same watertight
+    // perimeter strokeRect outlines, emitted as triangle-list vertices.
+    int fillOn(int[] staging, int vtx, int fbW, int fbH) {
+        if (this.visible() == false) {
+            return vtx;
+        }
+        return drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+    }
+    int pushSeg(int[] staging, int vtx, int cap, int fbW, int fbH, double x0, double y0, double x1, double y1) {
+        return drawLineSeg(staging, vtx, cap, fbW, fbH, x0, y0, x1, y1);
+    }
+    int strokeRect(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
+        return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
+    }
+    int paintOn(int[] staging, int vtx, int fbW, int fbH) {
+        this.draw();
+        if (this.visible() == false) {
+            return vtx;
+        }
+        int cap = staging.length;
+        if (fbW <= 0) {
+            return vtx;
+        }
+        if (fbH <= 0) {
+            return vtx;
+        }
+        int bx = this.x();
+        int by = this.y();
+        int bw = this.width();
+        int bh = this.height();
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, bw, bh, this.cornerRadius());
+        if (this.src == "") {
+            return vtx;
+        }
+        int ty = by + bh / 2 - 7;
+        if (ty < by) {
+            ty = by;
+        }
+        string curPath = this.src;
+        int textW = curPath.length * 12;
+        int tx = bx + GUI_PADDING;
+        if (bw > textW + 4) {
+            tx = bx + (bw - textW) / 2;
+        }
+        vtx = drawText(staging, vtx, curPath, tx, ty, 2, fbW, fbH, cap);
+        return vtx;
+    }
+    void destroy() {
+        this.src = "";
+        this.fitMode = 0;
+        this.draw();
+    }
+}
+
+class SVGView : Control {
+    string src;
+    string doc;
+    int rects;
+    int circles;
+    int lines;
+    int paths;
+    int texts;
+    GuiColor bg;
+    GuiColor line;
+    construct(string path) {
+        super(0, 0, 64, 64);
+        this.setPosition(0, 0);
+        this.setSize(64, 64);
+        // The artwork carries its own silhouette; the host rect stays
+        // square unless the caller asks otherwise.
+        this.setCornerRadius(0);
+        this.src = path;
+        this.doc = "";
+        this.rects = 0;
+        this.circles = 0;
+        this.lines = 0;
+        this.paths = 0;
+        this.texts = 0;
+        this.draw();
+    }
+    string path() {
+        return this.src;
+    }
+    void setPath(string p) {
+        this.src = p;
+    }
+    string source() {
+        return this.doc;
+    }
+    void setSource(string s) {
+        this.doc = s;
+        this.rects = svgCountTag(s, "<rect");
+        this.circles = svgCountTag(s, "<circle");
+        this.lines = svgCountTag(s, "<line");
+        this.paths = svgCountTag(s, "<path");
+        this.texts = svgCountTag(s, "<text");
+    }
+    int rectCount() {
+        return this.rects;
+    }
+    int circleCount() {
+        return this.circles;
+    }
+    int lineCount() {
+        return this.lines;
+    }
+    int pathCount() {
+        return this.paths;
+    }
+    int textCount() {
+        return this.texts;
+    }
+    int shapeCount() {
+        return this.rects + this.circles + this.lines + this.paths + this.texts;
+    }
+    bool hasUnsupported() {
+        if (this.doc.contains("<filter")) {
+            return true;
+        }
+        if (this.doc.contains("<animate")) {
+            return true;
+        }
+        if (this.doc.contains("<script")) {
+            return true;
+        }
+        if (this.doc.contains("xlink:href")) {
+            return true;
+        }
+        if (this.doc.contains("http")) {
+            return true;
+        }
+        return false;
+    }
+    string summary() {
+        string mut s = "svg";
+        s = s + " rect:" + this.rects;
+        s = s + " circle:" + this.circles;
+        s = s + " line:" + this.lines;
+        s = s + " path:" + this.paths;
+        s = s + " text:" + this.texts;
+        return s;
+    }
+    void draw() {
+        GuiTheme th = currentTheme();
+        this.bg = th.surface();
+        this.line = th.border();
+    }
+    GuiColor drawBg() {
+        return this.bg;
+    }
+    GuiColor drawFg() {
+        return this.bg;
+    }
+    GuiColor drawLine() {
+        return this.line;
+    }
+
+    // Solid body of this control for the fill pass: the same watertight
+    // perimeter strokeRect outlines, emitted as triangle-list vertices.
+    int fillOn(int[] staging, int vtx, int fbW, int fbH) {
+        if (this.visible() == false) {
+            return vtx;
+        }
+        return drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+    }
+    int pushSeg(int[] staging, int vtx, int cap, int fbW, int fbH, double x0, double y0, double x1, double y1) {
+        return drawLineSeg(staging, vtx, cap, fbW, fbH, x0, y0, x1, y1);
+    }
+    int strokeRect(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
+        return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
+    }
+    int paintOn(int[] staging, int vtx, int fbW, int fbH) {
+        this.draw();
+        if (this.visible() == false) {
+            return vtx;
+        }
+        int cap = staging.length;
+        if (fbW <= 0) {
+            return vtx;
+        }
+        if (fbH <= 0) {
+            return vtx;
+        }
+        int bx = this.x();
+        int by = this.y();
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, this.width(), this.height(), this.cornerRadius());
+        if (this.doc == "") {
+            vtx = drawText(staging, vtx, this.src, bx + GUI_PADDING, by + 8, 2, fbW, fbH, cap);
+            return vtx;
+        }
+        vtx = drawText(staging, vtx, this.summary(), bx + GUI_PADDING, by + 8, 2, fbW, fbH, cap);
+        return vtx;
+    }
+    void destroy() {
+        this.src = "";
+        this.doc = "";
+        this.rects = 0;
+        this.circles = 0;
+        this.lines = 0;
+        this.paths = 0;
+        this.texts = 0;
+        this.draw();
+    }
+}

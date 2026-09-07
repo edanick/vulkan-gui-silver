@@ -1,0 +1,300 @@
+mod export gui;
+
+// dropdown_selector.sr -- DropDownSelector: a read-only textbox-like field.
+//
+// This control is NOT editable and NOT a menu bar. It shows selected() text
+// in a read-only field; a press opens the option list and picking one entry
+// closes the list again. It is NEVER native: every pixel is a vulkan.qs
+// draw issued by the frame pump. Pure Silver state plus a void () event: no
+// natives, no sibling imports, no region markers. Geometry comes from
+// Control through super(x, y, w, h). The pump reads fillColor() every
+// frame, resolved live from currentTheme() -- never a hardcoded channel
+// value -- and uses isOpen() to decide whether the option list is drawn.
+//
+// Event rule: the handler is void () only. It reads control state
+// (selectedIndex(), selected()) instead of receiving a payload.
+// Programmatic sets (setSelected) and gesture picks (pressOption) notify
+// the stored handler, so scripted and headless drivers observe the same
+// event every user gesture produces. setSelected fires only when the index
+// actually changes: re-selecting the current index is silent. Out-of-range
+// sets and picks are silent no-ops that leave the current selection
+// untouched. Opening or closing the list (press, openList, closeList) and
+// moving the hover are silent: only picking a row is a selection.
+//
+// Storage: options live in one array with a single trailing spare slot
+// (the backing length is always optTotal + 1, never an exact fit).
+//
+// Draw protocol (same shape as button.sr): draw() resolves the current
+// theme into cached GuiColor roles -- a surface fill, foreground or dimmed
+// text, and a border rim that turns accent while hovered or open -- and
+// paintOn() appends the closed-field outline plus the selected text and a
+// trailing chevron, then one outlined row per option below the field while
+// open, with an inner ring on the hovered row and a "> " mark on the
+// selected row. fillOn() appends the triangle-list body. Every emitter
+// clamps to staging.length and skips while hidden.
+
+class DropDownSelector : Control {
+    private string[] options;
+    private int optTotal;
+    private int selIdx;
+    private bool listOpen;
+    private bool hovered;
+    private int hoverIdx;
+    void () selectHandler;
+    private bool hasSelect;
+    private GuiColor bg;
+    private GuiColor fg;
+    private GuiColor line;
+
+    construct(int x, int y, int w, int h) {
+        super(x, y, w, h);
+        this.options = [""];
+        this.optTotal = 0;
+        this.selIdx = -1;
+        this.listOpen = false;
+        this.hovered = false;
+        this.hoverIdx = -1;
+        this.hasSelect = false;
+        this.draw();
+    }
+
+    public void addOption(string s) {
+        this.options[this.optTotal] = s;
+        this.options.add("");
+        this.optTotal++;
+    }
+
+    public int selectedIndex() {
+        return this.selIdx;
+    }
+
+    public string selected() {
+        if (this.selIdx < 0) {
+            return "";
+        }
+        if (this.selIdx >= this.optTotal) {
+            return "";
+        }
+        return this.options[this.selIdx];
+    }
+
+    public void setSelected(int i) {
+        if (i < 0) {
+            return;
+        }
+        if (i >= this.optTotal) {
+            return;
+        }
+        if (i == this.selIdx) {
+            return;
+        }
+        this.selIdx = i;
+        if (this.hasSelect) {
+            this.selectHandler();
+        }
+    }
+
+    public int optionCount() {
+        return this.optTotal;
+    }
+
+    public string optionAt(int i) {
+        if (i < 0) {
+            return "";
+        }
+        if (i >= this.optTotal) {
+            return "";
+        }
+        return this.options[i];
+    }
+
+    // Gesture driver for the frame pump: picks option i, closes the option
+    // list, and fires onSelect exactly once. Out-of-range picks are silent
+    // no-ops.
+    public void pressOption(int i) {
+        if (i < 0) {
+            return;
+        }
+        if (i >= this.optTotal) {
+            return;
+        }
+        this.selIdx = i;
+        this.listOpen = false;
+        if (this.hasSelect) {
+            this.selectHandler();
+        }
+    }
+
+    public void openList() {
+        this.listOpen = true;
+    }
+
+    public void closeList() {
+        this.listOpen = false;
+    }
+
+    public bool isOpen() {
+        return this.listOpen;
+    }
+
+    // Gesture driver for the frame pump: presses the closed field, toggling
+    // the option list open or shut. Silent: opening is not a selection.
+    public void press() {
+        if (this.listOpen == true) {
+            this.listOpen = false;
+        } else {
+            this.listOpen = true;
+        }
+    }
+
+    public bool isHovered() {
+        return this.hovered;
+    }
+
+    public void setHovered(bool v) {
+        this.hovered = v;
+    }
+
+    public int hoverIndex() {
+        return this.hoverIdx;
+    }
+
+    // Parks the list hover (-1 clears it). Out-of-range rows are silent
+    // no-ops. Silent: hovering is not a selection.
+    public void setHoverIndex(int i) {
+        if (i < -1) {
+            return;
+        }
+        if (i >= this.optTotal) {
+            return;
+        }
+        this.hoverIdx = i;
+    }
+
+    public void onSelect(void () handler) {
+        this.selectHandler = handler;
+        this.hasSelect = true;
+    }
+
+    void draw() {
+        GuiTheme th = currentTheme();
+        this.bg = th.surface();
+        if (this.enabled() == false) {
+            this.fg = th.textDim();
+        } else {
+            this.fg = th.foreground();
+        }
+        if (this.listOpen == true) {
+            this.line = th.accent();
+        } else {
+            if (this.hovered == true) {
+                this.line = th.accent();
+            } else {
+                this.line = th.border();
+            }
+        }
+    }
+
+    GuiColor drawBg() {
+        return this.bg;
+    }
+
+    GuiColor drawFg() {
+        return this.fg;
+    }
+
+    GuiColor drawLine() {
+        return this.line;
+    }
+
+    // Solid body of this control for the fill pass: the same watertight
+    // perimeter strokeRect outlines, emitted as triangle-list vertices.
+    int fillOn(int[] staging, int vtx, int fbW, int fbH) {
+        if (this.visible() == false) {
+            return vtx;
+        }
+        return drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+    }
+
+    int pushSeg(int[] staging, int vtx, int cap, int fbW, int fbH, double x0, double y0, double x1, double y1) {
+        return drawLineSeg(staging, vtx, cap, fbW, fbH, x0, y0, x1, y1);
+    }
+
+    int strokeRect(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
+        return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
+    }
+
+    int paintOn(int[] staging, int vtx, int fbW, int fbH) {
+        this.draw();
+        if (this.visible() == false) {
+            return vtx;
+        }
+        int cap = staging.length;
+        if (fbW <= 0) {
+            return vtx;
+        }
+        if (fbH <= 0) {
+            return vtx;
+        }
+        int bx = this.x();
+        int by = this.y();
+        int bw = this.width();
+        int bh = this.height();
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, bw, bh, this.cornerRadius());
+        int ty = by + bh / 2 - 7;
+        if (ty < by) {
+            ty = by;
+        }
+        vtx = drawText(staging, vtx, this.selected(), bx + GUI_PADDING, ty, 2, fbW, fbH, cap);
+        string mut mark = "v";
+        if (this.listOpen == true) {
+            mark = "^";
+        }
+        vtx = drawText(staging, vtx, mark, bx + bw - GUI_PADDING - 8, ty, 2, fbW, fbH, cap);
+        if (this.listOpen == false) {
+            return vtx;
+        }
+        int rowH = bh;
+        if (rowH < 20) {
+            rowH = 20;
+        }
+        for (int i = 0; i < this.optTotal; i++) {
+            int ry = by + bh + i * rowH;
+            vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, ry, bw, rowH, this.cornerRadius());
+            if (i == this.hoverIdx) {
+                if (bw > 4) {
+                    if (rowH > 4) {
+                        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx + 1, ry + 1, bw - 2, rowH - 2, this.cornerRadius());
+                    }
+                }
+            }
+            string mut rowText = this.options[i];
+            if (i == this.selIdx) {
+                rowText = "> " + rowText;
+            }
+            int rty = ry + rowH / 2 - 7;
+            if (rty < ry) {
+                rty = ry;
+            }
+            vtx = drawText(staging, vtx, rowText, bx + GUI_PADDING, rty, 2, fbW, fbH, cap);
+        }
+        return vtx;
+    }
+
+    public void destroy() {
+        this.options = [""];
+        this.optTotal = 0;
+        this.selIdx = -1;
+        this.listOpen = false;
+        this.hovered = false;
+        this.hoverIdx = -1;
+        this.hasSelect = false;
+        this.selectHandler = (void () { });
+        this.draw();
+    }
+
+    public GuiColor fillColor() {
+        GuiTheme look = currentTheme();
+        return look.surface();
+    }
+}

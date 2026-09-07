@@ -1,0 +1,578 @@
+mod export gui;
+
+// slider.sr -- Slider (single value or dual two-handle range) plus
+// ProgressBar.
+//
+// Both controls are pure Silver state plus void () events: no natives, no
+// sibling imports, no region markers. Geometry comes from Control through
+// super(x, y, w, h). Depends ONLY on SPEC S6 foundations (Control, GuiColor,
+// GuiTheme, currentTheme()) plus the vulkan.qs shape emitters
+// (drawLineSeg, drawRoundRectStroke, drawRoundRectFill). The frame pump reads
+// fillColor() every frame, resolved from currentTheme() -- never a hardcoded
+// channel value -- and issues the rounded vulkan.qs draws itself.
+//
+// Event rule: handlers are void () only. They read control state (value(),
+// value2()) instead of receiving payloads. Programmatic sets (setValue,
+// setValue2) clamp through clampValue and fire the stored handler only when
+// the clamped value differs from the current one, so scripted and headless
+// drivers observe the same event every user drag produces. setFromX maps a
+// click or drag x into a value through setValue, so it fires under the same
+// rule. setDual flips the second-handle mode without firing: a mode change
+// is not a value change. Drag sessions run through setDragging(true) on
+// press and setDragging(false) on release; the pump reads dragging().
+// ProgressBar exposes no events; setValue and setMaximum clamp silently.
+//
+// Draw protocol (same as button.sr and box.sr): draw() resolves the current
+// theme into cached GuiColor roles (never hardcoded RGB); paintOn() appends
+// line-list outline verts and fillOn() appends triangle-list body verts,
+// both clamped to staging.length and skipped while hidden. The frame pump
+// uploads the staging buffer and reads drawBg()/drawFg()/drawLine() for its
+// fill and uniform passes. Draw helpers are methods (receiver dispatch keeps
+// them file-local with no global-name cost); this file declares no free
+// functions. Memory safety: destroy() is null-safe and idempotent; one
+// unconditional teardown block covers partial setup.
+
+class Slider : Control {
+    private int minV;
+    private int maxV;
+    private int val;
+    private int val2;
+    private bool dualFlag;
+    void () changeHandler;
+    private bool hasChange;
+    private bool hoverFlag;
+    private bool dragFlag;
+    GuiColor bg;
+    GuiColor fg;
+    GuiColor line;
+
+    construct(int lo, int hi, int start) {
+        super(0, 0, 200, 28);
+        int mut lowV = lo;
+        int mut highV = hi;
+        if (highV < lowV) {
+            int swapTmp = lowV;
+            lowV = highV;
+            highV = swapTmp;
+        }
+        this.minV = lowV;
+        this.maxV = highV;
+        this.val = start;
+        if (this.val < this.minV) {
+            this.val = this.minV;
+        }
+        if (this.val > this.maxV) {
+            this.val = this.maxV;
+        }
+        this.val2 = this.val;
+        this.dualFlag = false;
+        this.hasChange = false;
+        this.hoverFlag = false;
+        this.dragFlag = false;
+        this.draw();
+    }
+
+    public int min() {
+        return this.minV;
+    }
+
+    public int max() {
+        return this.maxV;
+    }
+
+    public int value() {
+        return this.val;
+    }
+
+    // Shared clamp helper, also handy for the frame pump when it converts
+    // a drag position into a value before calling setValue.
+    public int clampValue(int v) {
+        if (v < this.minV) {
+            return this.minV;
+        }
+        if (v > this.maxV) {
+            return this.maxV;
+        }
+        return v;
+    }
+
+    public void setValue(int v) {
+        int nv = this.clampValue(v);
+        if (nv == this.val) {
+            return;
+        }
+        this.val = nv;
+        if (this.hasChange) {
+            this.changeHandler();
+        }
+    }
+
+    public int value2() {
+        return this.val2;
+    }
+
+    public void setValue2(int v) {
+        int nv = this.clampValue(v);
+        if (nv == this.val2) {
+            return;
+        }
+        this.val2 = nv;
+        if (this.hasChange) {
+            this.changeHandler();
+        }
+    }
+
+    public bool dual() {
+        return this.dualFlag;
+    }
+
+    public void setDual(bool v) {
+        this.dualFlag = v;
+    }
+
+    public void onChange(void () handler) {
+        this.changeHandler = handler;
+        this.hasChange = true;
+    }
+
+    public bool dragging() {
+        return this.dragFlag;
+    }
+
+    public void setDragging(bool v) {
+        this.dragFlag = v;
+    }
+
+    public bool isHovered() {
+        return this.hoverFlag;
+    }
+
+    public void setHovered(bool v) {
+        this.hoverFlag = v;
+    }
+
+    // Gesture driver for the frame pump: maps an absolute click or drag x
+    // into a value across the control width, then stores through setValue
+    // so clamping and the fire-on-change rule stay in one place. A zero or
+    // negative width cannot scale, so the press is a silent no-op. A
+    // collapsed range parks at min.
+    public void setFromX(int x) {
+        int w = this.width();
+        if (w <= 0) {
+            return;
+        }
+        int span = this.maxV - this.minV;
+        if (span <= 0) {
+            this.setValue(this.minV);
+            return;
+        }
+        int rel = x - this.x();
+        if (rel < 0) {
+            rel = 0;
+        }
+        if (rel > w) {
+            rel = w;
+        }
+        int v = this.minV + rel * span / w;
+        this.setValue(v);
+    }
+
+    // Centered 6px track bar; short controls shrink the track instead of
+    // pushing it outside the rect.
+    public int trackHeight() {
+        int h = this.height();
+        if (h < 6) {
+            return h;
+        }
+        return 6;
+    }
+
+    public int trackY() {
+        return this.y() + this.height() / 2 - this.trackHeight() / 2;
+    }
+
+    // Accent fill span for the primary value, in pixels from the leading
+    // edge. Collapsed ranges and empty widths fill nothing.
+    public int fillWidth() {
+        int w = this.width();
+        if (w <= 0) {
+            return 0;
+        }
+        int span = this.maxV - this.minV;
+        if (span <= 0) {
+            return 0;
+        }
+        int off = this.val - this.minV;
+        if (off < 0) {
+            off = 0;
+        }
+        if (off > span) {
+            off = span;
+        }
+        return off * w / span;
+    }
+
+    // Same span for the second handle; the pump positions the dual knob
+    // from this while the accent fill still follows fillWidth().
+    public int fillWidth2() {
+        int w = this.width();
+        if (w <= 0) {
+            return 0;
+        }
+        int span = this.maxV - this.minV;
+        if (span <= 0) {
+            return 0;
+        }
+        int off = this.val2 - this.minV;
+        if (off < 0) {
+            off = 0;
+        }
+        if (off > span) {
+            off = span;
+        }
+        return off * w / span;
+    }
+
+    // Thumb knob edge: 12px at rest, 16px while hovered or dragging so the
+    // hovered handle reads enlarged next frame.
+    public int thumbSize() {
+        if (this.hoverFlag == true) {
+            return 16;
+        }
+        if (this.dragFlag == true) {
+            return 16;
+        }
+        return 12;
+    }
+
+    public int thumbY() {
+        int ty = this.y() + this.height() / 2 - this.thumbSize() / 2;
+        if (ty < this.y()) {
+            ty = this.y();
+        }
+        return ty;
+    }
+
+    // Primary knob leading edge, centered on the fill edge and clamped
+    // inside the control so end stops never hang past the track.
+    public int thumbX() {
+        int w = this.width();
+        int ts = this.thumbSize();
+        int fw = this.fillWidth();
+        int tx = this.x() + fw - ts / 2;
+        if (tx < this.x()) {
+            tx = this.x();
+        }
+        if (tx + ts > this.x() + w) {
+            tx = this.x() + w - ts;
+        }
+        if (tx < this.x()) {
+            tx = this.x();
+        }
+        return tx;
+    }
+
+    // Second knob leading edge for dual mode; same clamp as thumbX().
+    public int thumbX2() {
+        int w = this.width();
+        int ts = this.thumbSize();
+        int fw = this.fillWidth2();
+        int tx = this.x() + fw - ts / 2;
+        if (tx < this.x()) {
+            tx = this.x();
+        }
+        if (tx + ts > this.x() + w) {
+            tx = this.x() + w - ts;
+        }
+        if (tx < this.x()) {
+            tx = this.x();
+        }
+        return tx;
+    }
+
+    void draw() {
+        GuiTheme th = currentTheme();
+        this.bg = th.surface();
+        this.fg = th.accent();
+        if (this.hoverFlag == true) {
+            this.line = th.accent();
+        } else {
+            if (this.dragFlag == true) {
+                this.line = th.accent();
+            } else {
+                this.line = th.border();
+            }
+        }
+    }
+
+    GuiColor drawBg() {
+        return this.bg;
+    }
+
+    GuiColor drawFg() {
+        return this.fg;
+    }
+
+    GuiColor drawLine() {
+        return this.line;
+    }
+
+    // Solid bodies for the fill pass: track plus accent fill plus thumb
+    // knob fills (the second knob only while dual), emitted as
+    // triangle-list vertices.
+    int fillOn(int[] staging, int vtx, int fbW, int fbH) {
+        if (this.visible() == false) {
+            return vtx;
+        }
+        if (fbW <= 0) {
+            return vtx;
+        }
+        if (fbH <= 0) {
+            return vtx;
+        }
+        int cap = staging.length;
+        int th = this.trackHeight();
+        if (th <= 0) {
+            return vtx;
+        }
+        if (this.width() <= 0) {
+            return vtx;
+        }
+        int ty = this.trackY();
+        vtx = drawRoundRectFill(staging, vtx, cap, fbW, fbH, this.x(), ty, this.width(), th, this.cornerRadius());
+        int fw = this.fillWidth();
+        if (fw > 0) {
+            vtx = drawRoundRectFill(staging, vtx, cap, fbW, fbH, this.x(), ty, fw, th, this.cornerRadius());
+        }
+        int ts = this.thumbSize();
+        if (ts > 0) {
+            if (this.height() > 0) {
+                int tx = this.thumbX();
+                int tyy = this.thumbY();
+                vtx = drawRoundRectFill(staging, vtx, cap, fbW, fbH, tx, tyy, ts, ts, ts / 2);
+                if (this.dualFlag == true) {
+                    int tx2 = this.thumbX2();
+                    vtx = drawRoundRectFill(staging, vtx, cap, fbW, fbH, tx2, tyy, ts, ts, ts / 2);
+                }
+            }
+        }
+        return vtx;
+    }
+
+    int pushSeg(int[] staging, int vtx, int cap, int fbW, int fbH, double x0, double y0, double x1, double y1) {
+        return drawLineSeg(staging, vtx, cap, fbW, fbH, x0, y0, x1, y1);
+    }
+
+    int strokeRect(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
+        return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
+    }
+
+    int paintOn(int[] staging, int vtx, int fbW, int fbH) {
+        this.draw();
+        if (this.visible() == false) {
+            return vtx;
+        }
+        int cap = staging.length;
+        if (fbW <= 0) {
+            return vtx;
+        }
+        if (fbH <= 0) {
+            return vtx;
+        }
+        if (this.width() <= 0) {
+            return vtx;
+        }
+        if (this.height() <= 0) {
+            return vtx;
+        }
+        int th = this.trackHeight();
+        if (th <= 0) {
+            return vtx;
+        }
+        int ty = this.trackY();
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, this.x(), ty, this.width(), th, this.cornerRadius());
+        int fw = this.fillWidth();
+        if (fw > 0) {
+            vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, this.x(), ty, fw, th, this.cornerRadius());
+        }
+        int ts = this.thumbSize();
+        int tx = this.thumbX();
+        int tyy = this.thumbY();
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, tx, tyy, ts, ts, ts / 2);
+        if (this.dualFlag == true) {
+            int tx2 = this.thumbX2();
+            vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, tx2, tyy, ts, ts, ts / 2);
+        }
+        return vtx;
+    }
+
+    public void destroy() {
+        this.minV = 0;
+        this.maxV = 100;
+        this.val = 0;
+        this.val2 = 0;
+        this.dualFlag = false;
+        this.hasChange = false;
+        this.hoverFlag = false;
+        this.dragFlag = false;
+        this.draw();
+    }
+
+    public GuiColor fillColor() {
+        GuiTheme look = currentTheme();
+        return look.accent();
+    }
+}
+
+class ProgressBar : Control {
+    private int barValue;
+    private int barMax;
+    GuiColor bg;
+    GuiColor fg;
+    GuiColor line;
+
+    construct(int x, int y, int w, int h) {
+        super(x, y, w, h);
+        this.barValue = 0;
+        this.barMax = 100;
+        this.draw();
+    }
+
+    public int value() {
+        return this.barValue;
+    }
+
+    public void setValue(int v) {
+        if (v < 0) {
+            v = 0;
+        }
+        if (v > this.barMax) {
+            v = this.barMax;
+        }
+        this.barValue = v;
+    }
+
+    public int maximum() {
+        return this.barMax;
+    }
+
+    public void setMaximum(int m) {
+        if (m < 1) {
+            m = 1;
+        }
+        this.barMax = m;
+        if (this.barValue > this.barMax) {
+            this.barValue = this.barMax;
+        }
+    }
+
+    // Accent fill span in pixels from the leading edge. Empty, full, and
+    // degenerate inputs clamp to 0 or the full width.
+    public int fillWidth() {
+        int w = this.width();
+        if (w <= 0) {
+            return 0;
+        }
+        if (this.barMax <= 0) {
+            return 0;
+        }
+        if (this.barValue <= 0) {
+            return 0;
+        }
+        if (this.barValue >= this.barMax) {
+            return w;
+        }
+        return this.barValue * w / this.barMax;
+    }
+
+    void draw() {
+        GuiTheme th = currentTheme();
+        this.bg = th.surface();
+        this.fg = th.accent();
+        this.line = th.border();
+    }
+
+    GuiColor drawBg() {
+        return this.bg;
+    }
+
+    GuiColor drawFg() {
+        return this.fg;
+    }
+
+    GuiColor drawLine() {
+        return this.line;
+    }
+
+    // Solid bodies for the fill pass: track plus accent proportion fill,
+    // emitted as triangle-list vertices.
+    int fillOn(int[] staging, int vtx, int fbW, int fbH) {
+        if (this.visible() == false) {
+            return vtx;
+        }
+        if (fbW <= 0) {
+            return vtx;
+        }
+        if (fbH <= 0) {
+            return vtx;
+        }
+        int cap = staging.length;
+        if (this.width() <= 0) {
+            return vtx;
+        }
+        if (this.height() <= 0) {
+            return vtx;
+        }
+        vtx = drawRoundRectFill(staging, vtx, cap, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+        int fw = this.fillWidth();
+        if (fw > 0) {
+            vtx = drawRoundRectFill(staging, vtx, cap, fbW, fbH, this.x(), this.y(), fw, this.height(), this.cornerRadius());
+        }
+        return vtx;
+    }
+
+    int pushSeg(int[] staging, int vtx, int cap, int fbW, int fbH, double x0, double y0, double x1, double y1) {
+        return drawLineSeg(staging, vtx, cap, fbW, fbH, x0, y0, x1, y1);
+    }
+
+    int strokeRect(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
+        return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
+    }
+
+    int paintOn(int[] staging, int vtx, int fbW, int fbH) {
+        this.draw();
+        if (this.visible() == false) {
+            return vtx;
+        }
+        int cap = staging.length;
+        if (fbW <= 0) {
+            return vtx;
+        }
+        if (fbH <= 0) {
+            return vtx;
+        }
+        if (this.width() <= 0) {
+            return vtx;
+        }
+        if (this.height() <= 0) {
+            return vtx;
+        }
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+        int fw = this.fillWidth();
+        if (fw > 0) {
+            vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, this.x(), this.y(), fw, this.height(), this.cornerRadius());
+        }
+        return vtx;
+    }
+
+    public void destroy() {
+        this.barValue = 0;
+        this.barMax = 100;
+        this.draw();
+    }
+
+    public GuiColor fillColor() {
+        GuiTheme look = currentTheme();
+        return look.accent();
+    }
+}

@@ -1,0 +1,117 @@
+mod export gui;
+
+// control.sr -- Control base: rect, visible, enabled, child tree.
+//
+// Every widget in the library inherits this class (class X : Control) and
+// calls super(x, y, w, h) first in its constructor. Geometry is plain ints;
+// negative widths/heights are clamped to zero so every instance stays
+// drawable. The child list starts empty (Control[] kids = []): push on an
+// uninitialized array faults, so the constructor always allocates it.
+//
+// Events: Control itself exposes none; interactive subclasses store their
+// own void () handlers and invoke them with zero arguments (handlers read
+// state instead of receiving payloads). Method names repeat freely across
+// classes (receiver-typed dispatch); this file declares NO free functions,
+// so the flat-dispatch rule needs no audit here.
+//
+// Memory safety: remove() rebuilds into an oversized fresh array instead
+// of shifting in place; childAt() returns null past the ends (callers
+// null-check); add()/remove() ignore null children.
+
+class Control {
+    private int cx;
+    private int cy;
+    private int cw;
+    private int ch;
+    private bool visFlag;
+    private bool enFlag;
+    private int radOverride;
+    private Control[] kids;
+
+    construct(int x, int y, int w, int h) {
+        if (w < 0) { w = 0; }
+        if (h < 0) { h = 0; }
+        this.cx = x;
+        this.cy = y;
+        this.cw = w;
+        this.ch = h;
+        this.visFlag = true;
+        this.enFlag = true;
+        this.radOverride = -1;
+        this.kids = [];
+    }
+
+    // Corner radius this control draws with. Resolution order: an override
+    // set on this control, else the live look default. Subclasses that want
+    // a different shape (a rule, a flat canvas) call setCornerRadius in
+    // their constructor rather than overriding this, so the caller can still
+    // change it afterwards.
+    public int cornerRadius() {
+        if (this.radOverride >= 0) { return this.radOverride; }
+        return defaultCornerRadius();
+    }
+
+    // Pin this control's radius. 0 is a square corner; negative clamps to 0.
+    // The draw emitters clamp the upper end to half the shorter side, so an
+    // oversized value yields the roundest shape the rect allows.
+    public void setCornerRadius(int r) {
+        if (r < 0) { r = 0; }
+        this.radOverride = r;
+    }
+
+    // Drop the override and follow the look default again.
+    public void useDefaultCornerRadius() { this.radOverride = -1; }
+
+    // True when this control carries its own radius rather than the default.
+    public bool hasCornerRadius() { return this.radOverride >= 0; }
+
+    public int x() { return this.cx; }
+
+    public int y() { return this.cy; }
+
+    public int width() { return this.cw; }
+
+    public int height() { return this.ch; }
+
+    public void setPosition(int x, int y) {
+        this.cx = x;
+        this.cy = y;
+    }
+
+    public void setSize(int w, int h) {
+        if (w < 0) { w = 0; }
+        if (h < 0) { h = 0; }
+        this.cw = w;
+        this.ch = h;
+    }
+
+    public bool visible() { return this.visFlag; }
+
+    public void setVisible(bool v) { this.visFlag = v; }
+
+    public bool enabled() { return this.enFlag; }
+
+    public void setEnabled(bool v) { this.enFlag = v; }
+
+    public void add(Control child) {
+        if (child == null) { return; }
+        this.kids.push(child);
+    }
+
+    public void remove(Control child) {
+        if (child == null) { return; }
+        Control[] kept = [];
+        for (int i = 0; i < this.kids.length; i++) {
+            if (this.kids[i] == child) { continue; }
+            kept.push(this.kids[i]);
+        }
+        this.kids = kept;
+    }
+
+    public int childCount() { return this.kids.length; }
+
+    public Control childAt(int i) {
+        if (i < 0 || i >= this.kids.length) { return null; }
+        return this.kids[i];
+    }
+}

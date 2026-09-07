@@ -1,0 +1,585 @@
+mod export gui;
+
+// textinput.sr -- TextBox (single-line kinds text|password|email|numeric)
+// + TextArea (multi-line). Kind dispatch is whole-string == only, never
+// per-char flag chains. Password display masks via "*" atlas glyphs: the
+// pump renders displayText() with vulkan.qs drawAtlasText (see paintMaskOn);
+// the stroke path below uses drawText with the same mask string.
+//
+// Depends ONLY on SPEC S6 foundations (Control, GuiColor, GuiTheme,
+// currentTheme()) plus the vulkan.qs API (drawRoundRectStroke, drawRoundRectFill, drawText,
+// drawAtlasText, FontAtlas). No sibling imports. No #on regions,
+// no os.name(), no vk* grants, no new natives. Events are void ()-only.
+// Free helpers: textBoxFilterDigits, textBoxMaskFor (both builtin-only, so
+// they stand alone with no cross-module names).
+
+// Keep ASCII digits; drop every other char (bind s[i] to a local first).
+string textBoxFilterDigits(string s) {
+    string mut out = "";
+    int n = s.length;
+    for (int i = 0; i < n; i++) {
+        string ch = s[i];
+        if (ch == "0" || ch == "1" || ch == "2" || ch == "3" || ch == "4" || ch == "5" || ch == "6" || ch == "7" || ch == "8" || ch == "9") {
+            out = out + ch;
+        }
+    }
+    return out;
+}
+
+// One mask glyph per char; the glyph ships in the vulkan.qs font atlas.
+string textBoxMaskFor(string s) {
+    return "*".repeat(s.length);
+}
+
+class TextBox : Control {
+    string kindName;
+    string value;
+    string hint;
+    void () changeCb;
+    void () submitCb;
+    bool focused;
+    int caretPos;
+    GuiColor bg;
+    GuiColor fg;
+    GuiColor line;
+    construct(string kind) {
+        super(0, 0, 200, 28);
+        this.setPosition(0, 0);
+        this.setSize(200, 28);
+        if (kind == "text") {
+            this.kindName = kind;
+        } else {
+            if (kind == "password") {
+                this.kindName = kind;
+            } else {
+                if (kind == "email") {
+                    this.kindName = kind;
+                } else {
+                    if (kind == "numeric") {
+                        this.kindName = kind;
+                    } else {
+                        this.kindName = "text";
+                    }
+                }
+            }
+        }
+        this.value = "";
+        this.hint = "";
+        this.changeCb = (void () { });
+        this.submitCb = (void () { });
+        this.focused = false;
+        this.caretPos = 0;
+        this.draw();
+    }
+    string kind() {
+        return this.kindName;
+    }
+    string text() {
+        return this.value;
+    }
+    void setText(string t) {
+        string mut next = t;
+        if (this.kindName == "numeric") {
+            next = textBoxFilterDigits(t);
+        }
+        if (this.value == next) {
+            return;
+        }
+        this.value = next;
+        string cur = this.value;
+        int n = cur.length;
+        this.caretPos = n;
+        if (this.changeCb != null) {
+            this.changeCb();
+        }
+    }
+    string displayText() {
+        if (this.kindName == "password") {
+            return textBoxMaskFor(this.value);
+        }
+        return this.value;
+    }
+    bool isValid() {
+        if (this.kindName == "email") {
+            if (this.value.contains("@")) {
+                return true;
+            }
+            return false;
+        }
+        return true;
+    }
+    void onChange(void () handler) {
+        this.changeCb = handler;
+    }
+    void onSubmit(void () handler) {
+        this.submitCb = handler;
+    }
+    void submit() {
+        if (this.submitCb != null) {
+            this.submitCb();
+        }
+    }
+    bool isFocused() {
+        return this.focused;
+    }
+    void setFocused(bool v) {
+        this.focused = v;
+    }
+    int caretIndex() {
+        return this.caretPos;
+    }
+    void setCaretIndex(int i) {
+        string cur = this.value;
+        int n = cur.length;
+        if (i < 0) {
+            i = 0;
+        }
+        if (i > n) {
+            i = n;
+        }
+        this.caretPos = i;
+    }
+    string placeholder() {
+        return this.hint;
+    }
+    void setPlaceholder(string p) {
+        this.hint = p;
+    }
+    void appendText(string s) {
+        string mut add = s;
+        if (this.kindName == "numeric") {
+            add = textBoxFilterDigits(s);
+        }
+        if (add == "") {
+            return;
+        }
+        string cur = this.value;
+        int n = cur.length;
+        int mut c = this.caretPos;
+        if (c < 0) {
+            c = 0;
+        }
+        if (c > n) {
+            c = n;
+        }
+        this.caretPos = c;
+        string left = cur.slice(0, c);
+        string right = cur.slice(c, n);
+        string mut next = left + add;
+        next = next + right;
+        if (cur == next) {
+            return;
+        }
+        this.value = next;
+        int alen = add.length;
+        int mut nc = c;
+        for (int k = 0; k < alen; k++) {
+            nc++;
+        }
+        string cur2 = this.value;
+        int n2 = cur2.length;
+        if (nc > n2) {
+            nc = n2;
+        }
+        if (nc < 0) {
+            nc = 0;
+        }
+        this.caretPos = nc;
+        if (this.changeCb != null) {
+            this.changeCb();
+        }
+    }
+    void backspace() {
+        string cur = this.value;
+        int n = cur.length;
+        int mut c = this.caretPos;
+        if (c < 0) {
+            c = 0;
+        }
+        if (c > n) {
+            c = n;
+        }
+        this.caretPos = c;
+        if (c <= 0) {
+            return;
+        }
+        if (n <= 0) {
+            return;
+        }
+        int mut m = c;
+        m--;
+        string left = cur.slice(0, m);
+        string right = cur.slice(c, n);
+        string next = left + right;
+        this.value = next;
+        this.caretPos = m;
+        if (this.changeCb != null) {
+            this.changeCb();
+        }
+    }
+    void clearInput() {
+        if (this.value == "") {
+            this.caretPos = 0;
+            return;
+        }
+        this.value = "";
+        this.caretPos = 0;
+        if (this.changeCb != null) {
+            this.changeCb();
+        }
+    }
+    void draw() {
+        GuiTheme th = currentTheme();
+        this.bg = th.surface();
+        if (this.enabled() == false) {
+            this.fg = th.textDim();
+        } else {
+            if (this.value == "") {
+                this.fg = th.textDim();
+            } else {
+                this.fg = th.foreground();
+            }
+        }
+        if (this.focused == true) {
+            this.line = th.accent();
+        } else {
+            this.line = th.border();
+        }
+    }
+    GuiColor drawBg() {
+        return this.bg;
+    }
+    GuiColor drawFg() {
+        return this.fg;
+    }
+    GuiColor drawLine() {
+        return this.line;
+    }
+
+    // Solid body of this control for the fill pass: the same watertight
+    // perimeter strokeRect outlines, emitted as triangle-list vertices.
+    int fillOn(int[] staging, int vtx, int fbW, int fbH) {
+        if (this.visible() == false) {
+            return vtx;
+        }
+        return drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+    }
+    int pushSeg(int[] staging, int vtx, int cap, int fbW, int fbH, double x0, double y0, double x1, double y1) {
+        return drawLineSeg(staging, vtx, cap, fbW, fbH, x0, y0, x1, y1);
+    }
+    int strokeRect(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
+        return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
+    }
+    int paintOn(int[] staging, int vtx, int fbW, int fbH) {
+        this.draw();
+        if (this.visible() == false) {
+            return vtx;
+        }
+        int cap = staging.length;
+        if (fbW <= 0) {
+            return vtx;
+        }
+        if (fbH <= 0) {
+            return vtx;
+        }
+        int bx = this.x();
+        int by = this.y();
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, this.width(), this.height(), this.cornerRadius());
+        int ty = by + this.height() / 2 - 7;
+        if (ty < by) {
+            ty = by;
+        }
+        string cur = this.value;
+        string shown = this.displayText();
+        if (cur == "") {
+            if (this.hint == "") {
+            } else {
+                shown = this.hint;
+            }
+        }
+        vtx = drawText(staging, vtx, shown, bx + GUI_PADDING, ty, 2, fbW, fbH, cap);
+        if (this.focused == true) {
+            int n = cur.length;
+            int mut c = this.caretPos;
+            if (c < 0) {
+                c = 0;
+            }
+            if (c > n) {
+                c = n;
+            }
+            int cx = bx + GUI_PADDING + c * 8;
+            double dx = cx;
+            double dy = ty;
+            double ex = cx;
+            double ey = ty + 14;
+            vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, dx, dy, ex, ey);
+        }
+        return vtx;
+    }
+    int paintMaskOn(int[] staging, int vtx, FontAtlas atlas, int fbW, int fbH) {
+        this.draw();
+        if (this.visible() == false) {
+            return vtx;
+        }
+        int cap = staging.length;
+        if (fbW <= 0) {
+            return vtx;
+        }
+        if (fbH <= 0) {
+            return vtx;
+        }
+        int ty = this.y() + this.height() / 2 - 7;
+        if (ty < this.y()) {
+            ty = this.y();
+        }
+        vtx = drawAtlasText(staging, vtx, atlas, this.displayText(), this.x() + GUI_PADDING, ty, fbW, fbH, cap);
+        return vtx;
+    }
+    void destroy() {
+        this.value = "";
+        this.hint = "";
+        this.changeCb = (void () { });
+        this.submitCb = (void () { });
+        this.focused = false;
+        this.caretPos = 0;
+        this.draw();
+    }
+}
+
+class TextArea : Control {
+    string value;
+    void () changeCb;
+    bool focused;
+    int topLine;
+    GuiColor bg;
+    GuiColor fg;
+    GuiColor line;
+    construct(int x, int y, int w, int h) {
+        super(x, y, w, h);
+        this.setPosition(x, y);
+        this.setSize(w, h);
+        this.value = "";
+        this.changeCb = (void () { });
+        this.focused = false;
+        this.topLine = 0;
+        this.draw();
+    }
+    string text() {
+        return this.value;
+    }
+    void setText(string t) {
+        if (this.value == t) {
+            return;
+        }
+        this.value = t;
+        string cur = this.value;
+        string[] lines = cur.split("\n");
+        int n = lines.length;
+        int mut off = this.topLine;
+        if (off < 0) {
+            off = 0;
+        }
+        if (off >= n) {
+            int mut m = n;
+            m--;
+            if (m < 0) {
+                m = 0;
+            }
+            off = m;
+        }
+        this.topLine = off;
+        if (this.changeCb != null) {
+            this.changeCb();
+        }
+    }
+    void onChange(void () handler) {
+        this.changeCb = handler;
+    }
+    bool isFocused() {
+        return this.focused;
+    }
+    void setFocused(bool v) {
+        this.focused = v;
+    }
+    int lineOffset() {
+        return this.topLine;
+    }
+    void setLineOffset(int i) {
+        string cur = this.value;
+        string[] lines = cur.split("\n");
+        int n = lines.length;
+        if (i < 0) {
+            i = 0;
+        }
+        if (i >= n) {
+            int mut m = n;
+            m--;
+            if (m < 0) {
+                m = 0;
+            }
+            i = m;
+        }
+        this.topLine = i;
+    }
+    int lineCount() {
+        string cur = this.value;
+        string[] lines = cur.split("\n");
+        int n = lines.length;
+        return n;
+    }
+    int lineFit() {
+        int fit = this.height() / 18;
+        if (fit < 1) {
+            fit = 1;
+        }
+        return fit;
+    }
+    void appendText(string s) {
+        if (s == "") {
+            return;
+        }
+        string cur = this.value;
+        string next = cur + s;
+        if (cur == next) {
+            return;
+        }
+        this.value = next;
+        if (this.changeCb != null) {
+            this.changeCb();
+        }
+    }
+    void backspace() {
+        string cur = this.value;
+        int n = cur.length;
+        if (n <= 0) {
+            return;
+        }
+        int mut last = n;
+        last--;
+        string next = cur.slice(0, last);
+        if (cur == next) {
+            return;
+        }
+        this.value = next;
+        string cur2 = this.value;
+        string[] lines = cur2.split("\n");
+        int nl = lines.length;
+        int mut off = this.topLine;
+        if (off < 0) {
+            off = 0;
+        }
+        if (off >= nl) {
+            int mut m = nl;
+            m--;
+            if (m < 0) {
+                m = 0;
+            }
+            off = m;
+        }
+        this.topLine = off;
+        if (this.changeCb != null) {
+            this.changeCb();
+        }
+    }
+    void clearInput() {
+        if (this.value == "") {
+            this.topLine = 0;
+            return;
+        }
+        this.value = "";
+        this.topLine = 0;
+        if (this.changeCb != null) {
+            this.changeCb();
+        }
+    }
+    void draw() {
+        GuiTheme th = currentTheme();
+        this.bg = th.surface();
+        if (this.enabled() == false) {
+            this.fg = th.textDim();
+        } else {
+            this.fg = th.foreground();
+        }
+        if (this.focused == true) {
+            this.line = th.accent();
+        } else {
+            this.line = th.border();
+        }
+    }
+    GuiColor drawBg() {
+        return this.bg;
+    }
+    GuiColor drawFg() {
+        return this.fg;
+    }
+    GuiColor drawLine() {
+        return this.line;
+    }
+
+    // Solid body of this control for the fill pass: the same watertight
+    // perimeter strokeRect outlines, emitted as triangle-list vertices.
+    int fillOn(int[] staging, int vtx, int fbW, int fbH) {
+        if (this.visible() == false) {
+            return vtx;
+        }
+        return drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+    }
+    int pushSeg(int[] staging, int vtx, int cap, int fbW, int fbH, double x0, double y0, double x1, double y1) {
+        return drawLineSeg(staging, vtx, cap, fbW, fbH, x0, y0, x1, y1);
+    }
+    int strokeRect(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
+        return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
+    }
+    int paintOn(int[] staging, int vtx, int fbW, int fbH) {
+        this.draw();
+        if (this.visible() == false) {
+            return vtx;
+        }
+        int cap = staging.length;
+        if (fbW <= 0) {
+            return vtx;
+        }
+        if (fbH <= 0) {
+            return vtx;
+        }
+        int bx = this.x();
+        int by = this.y();
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, this.width(), this.height(), this.cornerRadius());
+        string cur = this.value;
+        string[] lines = cur.split("\n");
+        int n = lines.length;
+        int mut off = this.topLine;
+        if (off < 0) {
+            off = 0;
+        }
+        if (off >= n) {
+            int mut m = n;
+            m--;
+            if (m < 0) {
+                m = 0;
+            }
+            off = m;
+        }
+        int fit = this.lineFit();
+        int rem = n - off;
+        if (fit > rem) {
+            fit = rem;
+        }
+        for (int i = 0; i < fit; i++) {
+            int idx = off + i;
+            if (idx >= n) {
+            } else {
+                string ln = lines[idx];
+                vtx = drawText(staging, vtx, ln, bx + GUI_PADDING, by + 6 + i * 18, 2, fbW, fbH, cap);
+            }
+        }
+        return vtx;
+    }
+    void destroy() {
+        this.value = "";
+        this.changeCb = (void () { });
+        this.focused = false;
+        this.topLine = 0;
+        this.draw();
+    }
+}

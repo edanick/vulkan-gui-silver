@@ -1,0 +1,157 @@
+mod export gui;
+
+// label.sr -- Label: plain text run, or accent link with underline when
+// link() is non-empty. Empty link always means a plain label.
+//
+// Depends ONLY on SPEC S6 foundations (Control, GuiColor, GuiTheme,
+// currentTheme()) plus the vulkan.qs API (drawLineSeg, drawText). No sibling
+// imports: the gui.qs bundle merges every src/*.sr flat. No #on regions,
+// no os.name(), no vk* grants, no new natives. This file declares no free
+// functions at all; the underline helper is a method.
+//
+// Events are void ()-only (DOCS/259): onLinkOpen stores the handler address
+// plus a flag, and openLink() invokes it with zero arguments. The widget
+// never touches the network: the pump opens link() inside its own handler.
+
+class Label : Control {
+    string value;
+    string url;
+    void () linkCb;
+    bool hasLinkCb;
+    bool hovered;
+    GuiColor fg;
+    GuiColor line;
+    construct(string text) {
+        super(0, 0, 200, 20);
+        // Text run, not a filled surface: no corner to round by default.
+        this.setCornerRadius(0);
+        this.setPosition(0, 0);
+        this.setSize(200, 20);
+        this.value = text;
+        this.url = "";
+        this.linkCb = (void () { });
+        this.hasLinkCb = false;
+        this.hovered = false;
+        this.draw();
+    }
+    string text() {
+        return this.value;
+    }
+    void setText(string t) {
+        this.value = t;
+    }
+    string link() {
+        return this.url;
+    }
+    void setLink(string u) {
+        this.url = u;
+    }
+    bool isLink() {
+        if (this.url == "") {
+            return false;
+        }
+        return true;
+    }
+    void onLinkOpen(void () handler) {
+        this.linkCb = handler;
+        this.hasLinkCb = true;
+    }
+    void openLink() {
+        if (this.hasLinkCb == true) {
+            if (this.linkCb != null) {
+                this.linkCb();
+            }
+        }
+    }
+    bool isHovered() {
+        return this.hovered;
+    }
+    void setHovered(bool v) {
+        this.hovered = v;
+    }
+    void draw() {
+        GuiTheme th = currentTheme();
+        if (this.enabled() == false) {
+            this.fg = th.textDim();
+            this.line = th.textDim();
+        } else {
+            if (this.url == "") {
+                this.fg = th.foreground();
+                this.line = th.foreground();
+            } else {
+                if (this.hovered == true) {
+                    GuiColor base = th.accent();
+                    int rr = base.r() + 35;
+                    int gg = base.g() + 35;
+                    int bb = base.b() + 35;
+                    this.fg = new GuiColor(rr, gg, bb, base.a());
+                    this.line = this.fg;
+                } else {
+                    this.fg = th.accent();
+                    this.line = th.accent();
+                }
+            }
+        }
+    }
+    GuiColor drawBg() {
+        return this.fg;
+    }
+    GuiColor drawFg() {
+        return this.fg;
+    }
+    GuiColor drawLine() {
+        return this.line;
+    }
+
+    // Transparent body: a label draws no fill over its parent, so the fill
+    // pass emits nothing and returns the cursor unchanged.
+    int fillOn(int[] staging, int vtx, int fbW, int fbH) {
+        if (this.visible() == false) {
+            return vtx;
+        }
+        return vtx;
+    }
+    int pushSeg(int[] staging, int vtx, int cap, int fbW, int fbH, double x0, double y0, double x1, double y1) {
+        return drawLineSeg(staging, vtx, cap, fbW, fbH, x0, y0, x1, y1);
+    }
+    int paintOn(int[] staging, int vtx, int fbW, int fbH) {
+        this.draw();
+        if (this.visible() == false) {
+            return vtx;
+        }
+        int cap = staging.length;
+        if (fbW <= 0) {
+            return vtx;
+        }
+        if (fbH <= 0) {
+            return vtx;
+        }
+        int lx = this.x();
+        int ly = this.y();
+        int ty = ly + this.height() / 2 - 7;
+        if (ty < ly) {
+            ty = ly;
+        }
+        vtx = drawText(staging, vtx, this.value, lx, ty, 2, fbW, fbH, cap);
+        if (this.url == "") {
+            return vtx;
+        }
+        int uy = ly + this.height() - 3;
+        if (uy < ly) {
+            uy = ly;
+        }
+        double dx = lx;
+        double dy = uy;
+        double ex = lx + this.width();
+        vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, dx, dy, ex, dy);
+        return vtx;
+    }
+    void destroy() {
+        this.value = "";
+        this.url = "";
+        this.linkCb = (void () { });
+        this.hasLinkCb = false;
+        this.hovered = false;
+        this.draw();
+    }
+}

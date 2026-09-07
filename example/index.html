@@ -1,0 +1,783 @@
+<!DOCTYPE html>
+<!-- ==========================================================================
+  Silver gui.qs — modern controls gallery ("Opaque Mac")
+  vulkan-gui-silver/example/index.html  (styling lives in styles.css)
+
+  Visual brief: macOS 26 Tahoe "Liquid Glass" SHAPES (traffic lights, 8-14px
+  rounding, pill toggles, SF font stack) with Ubuntu Yaru OPACITY — every
+  panel is a solid fill, zero translucency/blur (no backdrop-filter anywhere).
+
+  SPEC.md S6 coverage map (class -> section in this file):
+    GuiColor/rgb()/rgba() ......... #sec-color     (color.sr)
+    GuiFont ....................... #sec-font      (font.sr)
+    GuiTheme/themeDark/Light/... .. #sec-theme     (theme.sr)
+    Control ....................... #sec-frame     (control.sr)
+    GuiView ....................... view switcher  (view.sr)
+    GuiWindow ..................... #sec-frame     (window.sr)
+    TitleBar + TITLE_ALIGN_* ...... titlebar       (titlebar.sr)
+    GuiApp ........................ #sec-frame     (app.sr)
+    Box / HorizontalLine .......... #sec-box       (box.sr)
+    GuiButton ..................... #sec-button    (button.sr)
+    Label ......................... #sec-box       (label.sr)
+    TextBox / TextArea ............ #sec-text      (textinput.sr)
+    CheckBox/RadioButton/Toggle ... #sec-select    (toggle.sr)
+    ListView/CheckList/Tree/Table . #sec-lists     (list.sr)
+    TabControl / TabView .......... #sec-tabs      (tab.sr)
+    DropDownMenu .................. menubar        (dropdown_menu.sr)
+    DropDownSelector .............. #sec-pickers   (dropdown_selector.sr)
+    ColorPicker / DateTimePicker .. #sec-pickers   (picker.sr)
+    Slider / ProgressBar .......... #sec-sliders   (slider.sr)
+    Popup / Tooltip ............... #sec-dialogs   (popup.sr)
+    Canvas ........................ #sec-box       (canvas.sr)
+    GuiImageView / SVGView ........ #sec-media     (image.sr)
+    ClipboardCopyControl .......... #sec-button    (clipboard.sr)
+  Events are void()-only per SPEC S7: handlers read state (checked(),
+  selected(), text(), value()) instead of receiving payloads.
+=========================================================================== -->
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Silver App — gui.qs controls gallery</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="desktop">
+
+  <!-- DropDownMenu (SPEC dropdown_menu.sr): horizontal menu BAR, opens down.
+       Never a native menu — here a CSS-only dropdown off each top item. -->
+  <nav class="menubar" aria-label="Menu bar (DropDownMenu)">
+    <span class="logo"><span class="dot"></span>Silver</span>
+    <div class="menu"><button>File</button>
+      <div class="drop">
+        <a href="#sec-frame">New Window <span class="k">Ctrl+N</span></a>
+        <a href="#sec-text">Open… <span class="k">Ctrl+O</span></a>
+        <div class="sep"></div>
+        <a href="#sec-dialogs">Close Window <span class="k">Ctrl+W</span></a>
+      </div>
+    </div>
+    <div class="menu"><button>Edit</button>
+      <div class="drop">
+        <a href="#sec-text">Cut <span class="k">Ctrl+X</span></a>
+        <a href="#sec-text">Copy <span class="k">Ctrl+C</span></a>
+        <a href="#sec-text">Paste <span class="k">Ctrl+V</span></a>
+      </div>
+    </div>
+    <div class="menu"><button>View</button>
+      <div class="drop">
+        <a href="#sec-theme">Dark / Light <span class="k">S6</span></a>
+        <a href="#sec-tabs">Next Tab <span class="k">Ctrl+Tab</span></a>
+      </div>
+    </div>
+    <div class="menu"><button>Window</button>
+      <div class="drop">
+        <a href="#sec-frame">Home <span class="k">1</span></a>
+        <a href="#sec-frame">Settings <span class="k">2</span></a>
+        <a href="#sec-frame">About <span class="k">3</span></a>
+      </div>
+    </div>
+    <span class="spacer"></span>
+    <span class="status"><span>Wi-Fi</span><span>100% <span class="battery"></span></span><span>09:41</span></span>
+  </nav>
+
+  <!-- GuiWindow (window.sr) + TitleBar (titlebar.sr): custom-drawn, identical
+       on Windows/Linux. Traffic lights left, title TITLE_ALIGN_* centered. -->
+  <section class="win" aria-label="GuiWindow demo">
+    <div class="titlebar">
+      <div class="traffic" aria-hidden="true"><i class="c"></i><i class="m"></i><i class="x"></i></div>
+      <div class="wintitle" id="wintitle"><span class="appicon">S</span><span>Silver App — controls gallery</span></div>
+      <div class="win-actions"><button title="Minimize">–</button><button title="Maximize">+</button><button title="Close">×</button></div>
+    </div>
+
+    <!-- GuiApp event loop + GuiView swapping + theme/radius/title controls -->
+    <div class="toolbar">
+      <div class="group" role="group" aria-label="GuiView switcher (showView)">
+        <span class="lbl">View</span>
+        <div class="seg" id="viewseg">
+          <button data-view="home" aria-pressed="true">Home</button>
+          <button data-view="settings" aria-pressed="false">Settings</button>
+          <button data-view="about" aria-pressed="false">About</button>
+        </div>
+      </div>
+      <div class="group" role="group" aria-label="Theme (setTheme)">
+        <span class="lbl">Theme</span>
+        <div class="seg" id="themeseg">
+          <button data-set-theme="light" aria-pressed="true">Light</button>
+          <button data-set-theme="dark" aria-pressed="false">Dark</button>
+        </div>
+      </div>
+      <div class="group" role="group" aria-label="Corner radius (setDefaultCornerRadius)">
+        <span class="lbl">Radius</span>
+        <div class="seg" id="radiusseg">
+          <button data-radius="0" aria-pressed="false">0</button>
+          <button data-radius="4" aria-pressed="false">4</button>
+          <button data-radius="8" aria-pressed="true">8</button>
+          <button data-radius="10" aria-pressed="false">10</button>
+          <button data-radius="16" aria-pressed="false">16</button>
+        </div>
+      </div>
+      <div class="group" role="group" aria-label="Title alignment (TITLE_ALIGN_*)">
+        <span class="lbl">Title</span>
+        <div class="seg" id="alignseg">
+          <button data-align="align-left" aria-pressed="false">Left</button>
+          <button data-align="" aria-pressed="true">Center</button>
+          <button data-align="align-right" aria-pressed="false">Right</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="viewdemo" id="sec-frame">
+      <div class="viewpanes">
+        <div class="viewpane active" data-pane="home">
+          <h3>Home <code>GuiView(0, 0, 800, 600)</code> — <code>win.showView(home)</code></h3>
+          <p>Control base (<code>control.sr</code>): x/y/width/height, visible, enabled, parent/children.
+             <code>GuiApp.run()</code> pumps frames; <code>detectSystemTheme()</code> runs once at start, then everything is data-driven.</p>
+        </div>
+        <div class="viewpane" data-pane="settings">
+          <h3>Settings — state belongs to the view, switching back restores it</h3>
+          <p>Views never own surfaces. Pick a theme or radius above, flip to Home, flip back: the panes keep their state.</p>
+        </div>
+        <div class="viewpane" data-pane="about">
+          <h3>About — one bundle <code>build/gui.qs</code>, module <code>gui</code></h3>
+          <p>Consumers write <code>import * from gui;</code>. All pixels are vulkan.qs draws; no OS-native button, edit, list or dialog is ever instantiated.</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="gallery">
+      <!-- Look data: color.sr / font.sr / theme.sr -->
+      <div class="card" id="sec-color">
+        <h2><span class="cls">GuiColor</span> + <code>rgb()</code> / <code>rgba()</code></h2>
+        <p class="sub">color.sr — borders are a lighter shade of their own fill (S5).</p>
+        <div class="stack">
+          <div class="colorswatch"><i style="background:#eff1f4"></i>background <code>#EFF1F4</code></div>
+          <div class="colorswatch"><i style="background:#202027"></i>foreground <code>#202027</code></div>
+          <div class="colorswatch"><i style="background:#0a6cd6"></i>accent <code>#0A6CD6</code></div>
+          <div class="colorswatch"><i style="background:#ffffff;border-color:#dcdfe4"></i>surface <code>#FFFFFF</code></div>
+          <div class="colorswatch"><i style="background:#3c3c44"></i>border <code>#3C3C44</code> on dark</div>
+          <div class="colorswatch"><i style="background:#6f6f78"></i>textDim <code>#6F6F78</code></div>
+          <div class="hint">Draw sites read <code>currentTheme()</code> — never hardcoded RGB literals.</div>
+        </div>
+      </div>
+
+      <div class="card" id="sec-font">
+        <h2><span class="cls">GuiFont</span> <code>("SF Pro", 13)</code></h2>
+        <p class="sub">font.sr — bold / italic flags, sized typeface runs.</p>
+        <div class="stack">
+          <div class="fontbig">Agile fox 0123456789</div>
+          <div><b>Bold semibold title</b> · <i>italic emphasis</i></div>
+          <div class="fontsmall">12px secondary / caption — <code>setBold()</code> · <code>setItalic()</code></div>
+        </div>
+      </div>
+
+      <div class="card" id="sec-theme">
+        <h2><span class="cls">GuiTheme</span> Dark / Light</h2>
+        <p class="sub">theme.sr — <code>themeDark()</code> · <code>themeLight()</code> · <code>setTheme()</code>.</p>
+        <div class="row">
+          <button class="btn" data-set-theme="light">Light</button>
+          <button class="btn" data-set-theme="dark">Dark</button>
+        </div>
+        <p class="hint">Same pixels everywhere: metrics come from theme data, no per-frame OS queries.</p>
+      </div>
+
+      <!-- Box / Label / Canvas / HorizontalLine -->
+      <div class="card" id="sec-box">
+        <h2><span class="cls">Box</span> · <span class="cls">Label</span> · <span class="cls">Canvas</span></h2>
+        <p class="sub">box.sr · label.sr · canvas.sr — plain label vs link label.</p>
+        <div class="stack">
+          <div class="boxdemo">Box — generic rounded container for grouping controls.</div>
+          <div class="row"><span class="label-plain">Plain label text</span><a class="label-link">Link label (onLinkOpen)</a></div>
+          <div class="canvasdemo" role="img" aria-label="Canvas: custom vulkan.qs draws"></div>
+          <div class="hint">Canvas <code>onDraw</code> handler re-issues vulkan.qs draws. <code>HorizontalLine</code> below is a sharp 1-px element:</div>
+          <hr class="hline">
+        </div>
+      </div>
+
+      <!-- Buttons + clipboard -->
+      <div class="card" id="sec-button">
+        <h2><span class="cls">GuiButton</span> · <span class="cls">ClipboardCopyControl</span></h2>
+        <p class="sub">button.sr · clipboard.sr — <code>onClick</code> / one-shot <code>copy()</code> + <code>onCopy</code>.</p>
+        <div class="row">
+          <button class="btn primary">Click Me</button>
+          <button class="btn">Cancel</button>
+          <button class="btn danger">Delete</button>
+          <button class="btn" disabled>Disabled</button>
+        </div>
+        <div class="hint">Clipboard: one-shot copy, no monitoring.</div>
+        <div class="cliprow">
+          <input class="text" id="cliptext" value="hello silver 🦊" readonly>
+          <button class="btn iconbtn" id="copybtn" aria-label="Copy" title="Copy"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M10.5 5.5v-2a2 2 0 0 0-2-2h-5a2 2 0 0 0-2 2v5a2 2 0 0 0 2 2h2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><rect x="5.5" y="5.5" width="9" height="9" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></button>
+        </div>
+        <div class="hint" id="copyhint">Press Copy — reads <code>text()</code> inside the handler.</div>
+      </div>
+
+      <!-- Text inputs -->
+      <div class="card" id="sec-text">
+        <h2><span class="cls">TextBox</span> kinds · <span class="cls">TextArea</span></h2>
+        <p class="sub">textinput.sr — kind is a whole-string check: text / password / email / numeric.</p>
+        <div class="stack">
+          <div class="field"><label class="flabel" for="t1">text</label><input class="text" id="t1" value="Silver App"></div>
+          <div class="field"><label class="flabel" for="t2">password (masked via atlas glyphs)</label><input class="text" id="t2" type="password" value="s3cret"></div>
+          <div class="field"><label class="flabel" for="t3">email (validated on submit)</label><input class="text invalid" id="t3" type="email" value="not-an-email"></div>
+          <div class="field"><label class="flabel" for="t4">numeric (digits filtered)</label><input class="text" id="t4" inputmode="numeric" value="42"></div>
+          <div class="field"><label class="flabel" for="ta">TextArea (onChange)</label><textarea class="area" id="ta">Multi-line notes…</textarea></div>
+        </div>
+      </div>
+
+      <!-- Selection controls -->
+      <div class="card" id="sec-select">
+        <h2><span class="cls">CheckBox</span> · <span class="cls">RadioButton</span> · <span class="cls">ToggleSwitch</span></h2>
+        <p class="sub">toggle.sr — custom div builds (no native inputs); handlers read <code>checked()</code> / <code>selected()</code> / <code>on()</code>.</p>
+        <div class="stack">
+          <div class="ccheck" id="ck1" role="checkbox" tabindex="0" aria-checked="true"><span class="cbox" aria-hidden="true"></span><span>Enable notifications <code>onChange</code></span></div>
+          <div class="ccheck" id="ck2" role="checkbox" tabindex="0" aria-checked="false"><span class="cbox" aria-hidden="true"></span><span>Launch at login</span></div>
+          <div class="hint" id="ck-out">checked(): notifications=true, login=false</div>
+          <div class="cradiogroup" role="radiogroup" aria-label="Theme group">
+            <div class="cradio" role="radio" tabindex="0" aria-checked="true"><span class="rdot" aria-hidden="true"></span><span>Light</span></div>
+            <div class="cradio" role="radio" tabindex="-1" aria-checked="false"><span class="rdot" aria-hidden="true"></span><span>Dark</span></div>
+            <div class="cradio" role="radio" tabindex="-1" aria-checked="false"><span class="rdot" aria-hidden="true"></span><span>System</span></div>
+          </div>
+          <div class="hint" id="rd-out">selected(): Light</div>
+          <div class="row">
+            <div class="ctoggle" id="tg1" role="switch" tabindex="0" aria-checked="true"><span class="pill" aria-hidden="true"></span><span>Wi-Fi <code>onToggle</code></span></div>
+            <div class="ctoggle" id="tg2" role="switch" tabindex="0" aria-checked="false"><span class="pill" aria-hidden="true"></span><span>Bluetooth</span></div>
+          </div>
+          <div class="hint" id="tg-out">on(): wifi=true, bluetooth=false</div>
+        </div>
+      </div>
+
+      <!-- Sliders + progress -->
+      <div class="card" id="sec-sliders">
+        <h2><span class="cls">Slider</span> 1-value / 2-value · <span class="cls">ProgressBar</span></h2>
+        <p class="sub">slider.sr — custom div builds (no native range inputs): <code>min()/max()/value()</code> + <code>value2()/dual()</code>. Drag, click, or focus + arrows.</p>
+        <div class="stack">
+          <div class="field"><span class="flabel" id="l1">Volume — <span id="v1">65</span></span>
+            <div class="slider" id="s1" role="slider" tabindex="0" aria-labelledby="l1" aria-valuemin="0" aria-valuemax="100" aria-valuenow="65" data-min="0" data-max="100" data-value="65"><div class="strack"><div class="sfill"></div></div><div class="sthumb"></div></div></div>
+          <div class="field"><span class="flabel" id="l2">Range (dual) — <span id="v2">20 – 80</span></span>
+            <div class="dslider" id="s2" data-min="0" data-max="100" data-lo="20" data-hi="80"><div class="strack"><div class="srange"></div></div><div class="sthumb lo" role="slider" tabindex="0" aria-label="Range start" aria-valuemin="0" aria-valuemax="100" aria-valuenow="20"></div><div class="sthumb hi" role="slider" tabindex="0" aria-label="Range end" aria-valuemin="0" aria-valuemax="100" aria-valuenow="80"></div></div></div>
+          <div class="field"><span class="flabel">Download 65 / 100</span><div class="pbar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="65"><div class="pfill" style="width:65%"></div></div></div>
+          <div class="field"><span class="flabel">Working…</span><div class="pbar indet" role="progressbar" aria-label="Working"><div class="pfill" style="width:40%"></div></div></div>
+        </div>
+      </div>
+
+      <!-- Lists + tree + table -->
+      <div class="card" id="sec-lists">
+        <h2><span class="cls">ListView</span> · <span class="cls">CheckListView</span> · <span class="cls">TreeView</span></h2>
+        <p class="sub">list.sr — <code>onSelect</code> / <code>onChange</code>; paths like <code>src/gui.sr</code>.</p>
+        <div class="stack">
+          <ul class="listview" id="lv"><li>Finder</li><li class="selected">Terminal</li><li>TextEdit</li><li>Music</li></ul>
+          <ul class="checklist">
+            <li><div class="ccheck" role="checkbox" tabindex="0" aria-checked="true"><span class="cbox" aria-hidden="true"></span><span>rust-toolchain</span></div></li>
+            <li><div class="ccheck" role="checkbox" tabindex="0" aria-checked="true"><span class="cbox" aria-hidden="true"></span><span>vulkan-sdk</span></div></li>
+            <li><div class="ccheck" role="checkbox" tabindex="0" aria-checked="false"><span class="cbox" aria-hidden="true"></span><span>molten-vk (later)</span></div></li>
+          </ul>
+          <ul class="tree">
+            <li>src
+              <ul class="tree"><li>gui.sr</li><li class="sel"><span>theme.sr</span></li><li>button.sr</li></ul>
+            </li>
+            <li>build<ul class="tree"><li>gui.qs</li></ul></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="card wide" id="sec-table">
+        <h2><span class="cls">Table</span> <code>setColumns / addRow / cellAt</code> · spreadsheet sheet</h2>
+        <p class="sub">list.sr — record table beside a spreadsheet-style sheet: lettered columns, numbered rows, full cell lines, name box + formula bar.</p>
+        <div class="tableduo">
+        <div class="tblwrap"><table class="grid" id="tbl">
+          <tr><th>Name</th><th>Size</th><th>Kind</th></tr>
+          <tr><td>gui.sr</td><td>4 KB</td><td>facade</td></tr>
+          <tr class="sel"><td>theme.sr</td><td>9 KB</td><td>look data</td></tr>
+          <tr><td>button.sr</td><td>6 KB</td><td>widget</td></tr>
+        </table></div>
+        <div class="sheet">
+          <div class="formbar"><span class="namebox" id="cellref">B2</span><span class="fx">fx</span><span class="fval" id="cellval">9 KB</span></div>
+          <div class="sheetgrid" id="sheet" role="grid" aria-label="Spreadsheet sheet">
+            <span class="shead"></span><span class="shead">A</span><span class="shead">B</span><span class="shead">C</span><span class="shead">D</span>
+            <span class="shead">1</span><span role="gridcell" tabindex="0" data-c="A" data-r="1">gui.sr</span><span role="gridcell" tabindex="0" data-c="B" data-r="1">4 KB</span><span role="gridcell" tabindex="0" data-c="C" data-r="1">facade</span><span role="gridcell" tabindex="0" data-c="D" data-r="1">src</span>
+            <span class="shead">2</span><span role="gridcell" tabindex="0" data-c="A" data-r="2">theme.sr</span><span role="gridcell" tabindex="0" data-c="B" data-r="2" class="sel">9 KB</span><span role="gridcell" tabindex="0" data-c="C" data-r="2">look data</span><span role="gridcell" tabindex="0" data-c="D" data-r="2">src</span>
+            <span class="shead">3</span><span role="gridcell" tabindex="0" data-c="A" data-r="3">button.sr</span><span role="gridcell" tabindex="0" data-c="B" data-r="3">6 KB</span><span role="gridcell" tabindex="0" data-c="C" data-r="3">widget</span><span role="gridcell" tabindex="0" data-c="D" data-r="3">src</span>
+            <span class="shead">4</span><span role="gridcell" tabindex="0" data-c="A" data-r="4">slider.sr</span><span role="gridcell" tabindex="0" data-c="B" data-r="4">7 KB</span><span role="gridcell" tabindex="0" data-c="C" data-r="4">widget</span><span role="gridcell" tabindex="0" data-c="D" data-r="4">src</span>
+            <span class="shead">5</span><span role="gridcell" tabindex="0" data-c="A" data-r="5">canvas.sr</span><span role="gridcell" tabindex="0" data-c="B" data-r="5">3 KB</span><span role="gridcell" tabindex="0" data-c="C" data-r="5">view</span><span role="gridcell" tabindex="0" data-c="D" data-r="5">src</span>
+          </div>
+        </div>
+        </div>
+      </div>
+
+      <!-- Tabs -->
+      <div class="card" id="sec-tabs">
+        <h2><span class="cls">TabControl</span> + <span class="cls">TabView</span></h2>
+        <p class="sub">tab.sr — page host driven by the tab strip (<code>onTabChange</code>).</p>
+        <div class="tabs" role="tablist">
+          <button role="tab" aria-selected="true" data-tab="0">General</button>
+          <button role="tab" aria-selected="false" data-tab="1">Display</button>
+          <button role="tab" aria-selected="false" data-tab="2">Sound</button>
+        </div>
+        <div class="tabpage active" data-page="0">General page — language, appearance, sidebar size.</div>
+        <div class="tabpage" data-page="1">Display page — brightness slider lives in <a href="#sec-sliders" class="label-link">Sliders</a>.</div>
+        <div class="tabpage" data-page="2">Sound page — output volume + alert tone.</div>
+      </div>
+
+      <!-- Pickers + selector -->
+      <div class="card" id="sec-pickers">
+        <h2><span class="cls">DropDownSelector</span> · <span class="cls">ColorPicker</span> · <span class="cls">DateTimePicker</span></h2>
+        <p class="sub">dropdown_selector.sr · picker.sr — modern custom div select (read-only press-to-pick field, not a menu bar).</p>
+        <div class="stack">
+          <div class="field"><span class="flabel" id="dsel-lbl">Output device</span>
+            <div class="cselect" id="dsel" data-value="Built-in Speakers">
+              <button type="button" class="csel-btn" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="dsel-lbl dsel-val"><span id="dsel-val">Built-in Speakers</span><span class="chev" aria-hidden="true"></span></button>
+              <ul class="csel-list" role="listbox" aria-labelledby="dsel-lbl">
+                <li role="option" aria-selected="true" class="sel" data-v="Built-in Speakers">Built-in Speakers</li>
+                <li role="option" aria-selected="false" data-v="Headphones">Headphones</li>
+                <li role="option" aria-selected="false" data-v="HDMI Monitor">HDMI Monitor</li>
+              </ul>
+            </div>
+            <div class="hint">selected(): <span id="dsel-out">Built-in Speakers</span></div></div>
+          <div class="field"><span class="flabel" id="cp-lbl">Accent color (<code>picked()</code>)</span>
+            <div class="cpick" id="cpick" data-color="#0A6CD6">
+              <button type="button" class="csw" id="csw" aria-haspopup="dialog" aria-expanded="false" aria-labelledby="cp-lbl" title="Choose color"><span class="csw-fill" id="csw-fill"></span></button>
+              <button type="button" class="swatch" data-preset="#0A6CD6" style="background:#0a6cd6" aria-label="Preset blue"></button>
+              <button type="button" class="swatch" data-preset="#E65C22" style="background:#e65c22" aria-label="Preset orange"></button>
+              <button type="button" class="swatch" data-preset="#2BB84D" style="background:#2bb84d" aria-label="Preset green"></button>
+              <button type="button" class="swatch" data-preset="#7C5CFF" style="background:#7c5cff" aria-label="Preset purple"></button>
+              <div class="cpop" role="dialog" aria-label="Choose color">
+                <div class="sv" id="sv"><div class="sv-sat"></div><div class="sv-val"></div><div class="sv-dot" id="sv-dot"></div></div>
+                <div class="hueslider" id="hue" role="slider" tabindex="0" aria-label="Hue" aria-valuemin="0" aria-valuemax="360" aria-valuenow="215"><div class="hue-thumb" id="hue-thumb"></div></div>
+                <div class="cp-foot"><span class="cp-preview" id="cp-preview"></span><code id="cp-hex">#0A6CD6</code><button type="button" class="btn primary cp-done" id="cp-done">Done</button></div>
+              </div>
+            </div>
+            <div class="hint">picked(): <span id="cp-out">#0A6CD6</span></div></div>
+          <div class="field"><span class="flabel" id="dt-lbl">Meeting time (<code>value()</code>)</span>
+            <div class="cdt" id="dt">
+              <button type="button" class="cdt-btn" aria-haspopup="dialog" aria-expanded="false" aria-labelledby="dt-lbl dt-val"><span class="cdt-val" id="dt-val">Mon, Sep 7, 2026 · 09:41</span><span class="cal-ic" aria-hidden="true"></span></button>
+              <div class="cal" role="dialog" aria-label="Choose date and time">
+                <div class="cal-head"><button type="button" class="cal-nav" id="cal-prev" aria-label="Previous month">‹</button><span class="cal-title" id="cal-title">September 2026</span><button type="button" class="cal-nav" id="cal-next" aria-label="Next month">›</button></div>
+                <div class="cal-grid cal-dow"><span>Mo</span><span>Tu</span><span>We</span><span>Th</span><span>Fr</span><span>Sa</span><span>Su</span></div>
+                <div class="cal-grid cal-days" id="cal-days"></div>
+                <div class="cal-time">
+                  <div class="tstep"><button type="button" data-t="h+" aria-label="Hour up">+</button><span id="t-h">09</span><button type="button" data-t="h-" aria-label="Hour down">−</button></div>
+                  <span class="tcolon">:</span>
+                  <div class="tstep"><button type="button" data-t="m+" aria-label="Minute up">+</button><span id="t-m">41</span><button type="button" data-t="m-" aria-label="Minute down">−</button></div>
+                  <button type="button" class="btn primary cal-done" id="cal-done">Done</button>
+                </div>
+              </div>
+            </div>
+            <div class="hint">value(): <span id="dt-out">2026-09-07T09:41</span></div></div>
+        </div>
+      </div>
+
+      <!-- Media -->
+      <div class="card" id="sec-media">
+        <h2><span class="cls">GuiImageView</span> · <span class="cls">SVGView</span> (flat subset)</h2>
+        <p class="sub">image.sr — textured quad vs flat paths/shapes, no filters or animation.</p>
+        <div class="stack">
+          <div class="imgview"><span>wallpaper.png — textured quad</span></div>
+          <svg class="svgview" viewBox="0 0 200 80" role="img" aria-label="SVGView flat shapes">
+            <rect x="10" y="14" width="52" height="52" rx="10" fill="#0a6cd6"/>
+            <circle cx="105" cy="40" r="26" fill="#2bb84d"/>
+            <path d="M150 62 L175 18 L200 62 Z" fill="#f0b429"/>
+          </svg>
+        </div>
+      </div>
+
+      <!-- Dialogs -->
+      <div class="card" id="sec-dialogs">
+        <h2><span class="cls">Popup</span> modal + toast · <span class="cls">Tooltip</span></h2>
+        <p class="sub">popup.sr — <code>showModal / showToast / dismiss</code>, centered, rounded.</p>
+        <div class="row">
+          <button class="btn primary" id="modalbtn">Show modal</button>
+          <button class="btn" id="toastbtn">Show toast</button>
+        </div>
+        <div class="modalback" id="modalback"><div class="modal">
+          <h3>Update available</h3><p>Silver 0.2.0 is ready — modal popup blocks the view until dismissed.</p>
+          <div class="row"><button class="btn primary" id="modaldone">Install</button><button class="btn" id="modaldismiss">Later</button></div>
+        </div></div>
+        <div class="toast" id="toast">Saved — toast auto-dismisses after a few seconds.</div>
+        <p class="hint">Hover for tooltip: <span class="tip" tabindex="0">password field<span class="bubble">Must be 8+ characters</span></span> (attach(target)).</p>
+      </div>
+
+    </div>
+  </section>
+
+  <footer class="footer">
+    <b>Opaque-mac notes.</b> Shapes follow macOS 26 Tahoe (rounded cards, traffic lights, pill switches, SF stack);
+    fills stay fully opaque like Ubuntu Yaru — no blur, no translucency, so the same pixels ship on every OS.
+    Radius <code>0/4/8/10/16</code> mirrors <code>setDefaultCornerRadius()</code> (default 8); title <code>Left/Center/Right</code> mirrors
+    <code>TITLE_ALIGN_*</code>; theme <code>Light/Dark</code> mirrors <code>setTheme()</code>. There is no macOS 27 yet —
+    this projects the Tahoe direction forward without its glass.
+  </footer>
+</div>
+
+<script>
+// GuiView swapping (showView) — panes keep their state like real views.
+document.getElementById('viewseg').addEventListener('click', function (e) {
+  var b = e.target.closest('button'); if (!b) return;
+  document.querySelectorAll('#viewseg button').forEach(function (x) { x.setAttribute('aria-pressed', x === b ? 'true' : 'false'); });
+  document.querySelectorAll('.viewpane').forEach(function (p) { p.classList.toggle('active', p.dataset.pane === b.dataset.view); });
+});
+// Theme (setTheme) — one data attribute re-skins every non-overridden control.
+document.querySelectorAll('[data-set-theme]').forEach(function (b) {
+  b.addEventListener('click', function () {
+    document.documentElement.dataset.theme = b.dataset.setTheme;
+    document.querySelectorAll('#themeseg button').forEach(function (x) { x.setAttribute('aria-pressed', x.dataset.setTheme === b.dataset.setTheme ? 'true' : 'false'); });
+  });
+});
+// Corner radius (setDefaultCornerRadius) — live look default for all cards.
+document.getElementById('radiusseg').addEventListener('click', function (e) {
+  var b = e.target.closest('button'); if (!b) return;
+  document.querySelectorAll('#radiusseg button').forEach(function (x) { x.setAttribute('aria-pressed', x === b ? 'true' : 'false'); });
+  document.documentElement.style.setProperty('--radius', b.dataset.radius + 'px');
+});
+// Title alignment (TITLE_ALIGN_*).
+document.getElementById('alignseg').addEventListener('click', function (e) {
+  var b = e.target.closest('button'); if (!b) return;
+  document.querySelectorAll('#alignseg button').forEach(function (x) { x.setAttribute('aria-pressed', x === b ? 'true' : 'false'); });
+  document.getElementById('wintitle').className = 'wintitle ' + b.dataset.align;
+});
+// Tabs (TabControl drives TabView).
+document.querySelectorAll('.tabs button').forEach(function (b) {
+  b.addEventListener('click', function () {
+    document.querySelectorAll('.tabs button').forEach(function (x) { x.setAttribute('aria-selected', x === b ? 'true' : 'false'); });
+    document.querySelectorAll('.tabpage').forEach(function (p) { p.classList.toggle('active', p.dataset.page === b.dataset.tab); });
+  });
+});
+// Popup modal + toast.
+var back = document.getElementById('modalback'), toast = document.getElementById('toast'), timer = null;
+document.getElementById('modalbtn').addEventListener('click', function () { back.classList.add('open'); });
+document.getElementById('modaldismiss').addEventListener('click', function () { back.classList.remove('open'); });
+document.getElementById('modaldone').addEventListener('click', function () { back.classList.remove('open'); });
+document.getElementById('toastbtn').addEventListener('click', function () {
+  toast.classList.add('show'); clearTimeout(timer);
+  timer = setTimeout(function () { toast.classList.remove('show'); }, 2600);
+});
+// Custom Slider (single): div track + fill + thumb. Handlers read value()
+// like a void() handler reading state — drag, click, or arrows/Home/End.
+(function () {
+  var el = document.getElementById('s1'), out = document.getElementById('v1');
+  var min = +el.dataset.min, max = +el.dataset.max, val = +el.dataset.value;
+  var fill = el.querySelector('.sfill'), thumb = el.querySelector('.sthumb');
+  function render() {
+    var p = (val - min) / (max - min) * 100;
+    fill.style.width = p + '%'; thumb.style.left = p + '%';
+    el.setAttribute('aria-valuenow', val); out.textContent = val;
+  }
+  function fromEvent(e) {
+    var r = el.getBoundingClientRect();
+    var p = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+    val = Math.round(min + p * (max - min)); render();
+  }
+  var drag = false;
+  el.addEventListener('pointerdown', function (e) { drag = true; el.setPointerCapture(e.pointerId); fromEvent(e); });
+  el.addEventListener('pointermove', function (e) { if (drag) fromEvent(e); });
+  el.addEventListener('pointerup', function () { drag = false; });
+  el.addEventListener('pointercancel', function () { drag = false; });
+  el.addEventListener('keydown', function (e) {
+    if (e.key === 'ArrowRight' || e.key === 'ArrowUp') { val = Math.min(max, val + 1); render(); e.preventDefault(); }
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') { val = Math.max(min, val - 1); render(); e.preventDefault(); }
+    else if (e.key === 'Home') { val = min; render(); e.preventDefault(); }
+    else if (e.key === 'End') { val = max; render(); e.preventDefault(); }
+  });
+  render();
+})();
+// Custom dual Slider: two thumbs share one track, clamped so lo <= hi.
+(function () {
+  var el = document.getElementById('s2'), out = document.getElementById('v2');
+  var min = +el.dataset.min, max = +el.dataset.max;
+  var lo = +el.dataset.lo, hi = +el.dataset.hi;
+  var range = el.querySelector('.srange');
+  var tlo = el.querySelector('.sthumb.lo'), thi = el.querySelector('.sthumb.hi');
+  function render() {
+    var a = (lo - min) / (max - min) * 100, b = (hi - min) / (max - min) * 100;
+    range.style.left = a + '%'; range.style.right = (100 - b) + '%';
+    tlo.style.left = a + '%'; thi.style.left = b + '%';
+    tlo.setAttribute('aria-valuenow', lo); thi.setAttribute('aria-valuenow', hi);
+    out.textContent = lo + ' – ' + hi;
+  }
+  function pos(e) {
+    var r = el.getBoundingClientRect();
+    var p = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+    return Math.round(min + p * (max - min));
+  }
+  function key(thumb, isLo) {
+    thumb.addEventListener('keydown', function (e) {
+      var v = isLo ? lo : hi, d = 0;
+      if (e.key === 'ArrowRight' || e.key === 'ArrowUp') d = 1;
+      else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') d = -1;
+      else return;
+      e.preventDefault(); v = Math.max(min, Math.min(max, v + d));
+      if (isLo) lo = Math.min(v, hi); else hi = Math.max(v, lo);
+      render();
+    });
+  }
+  [[tlo, true], [thi, false]].forEach(function (pair) {
+    var thumb = pair[0], isLo = pair[1];
+    thumb.addEventListener('pointerdown', function (e) {
+      e.stopPropagation(); thumb.setPointerCapture(e.pointerId);
+      function mv(ev) { var v = pos(ev); if (isLo) lo = Math.min(v, hi); else hi = Math.max(v, lo); render(); }
+      function up() { thumb.removeEventListener('pointermove', mv); thumb.removeEventListener('pointerup', up); }
+      thumb.addEventListener('pointermove', mv); thumb.addEventListener('pointerup', up);
+    });
+    key(thumb, isLo);
+  });
+  el.addEventListener('pointerdown', function (e) { // track click: move nearest thumb
+    var v = pos(e);
+    if (Math.abs(v - lo) <= Math.abs(v - hi)) lo = Math.min(v, hi); else hi = Math.max(v, lo);
+    render();
+  });
+  render();
+})();
+// Modern custom DropDownSelector: div button + div listbox.
+(function () {
+  var root = document.getElementById('dsel');
+  var btn = root.querySelector('.csel-btn'), val = document.getElementById('dsel-val'), out = document.getElementById('dsel-out');
+  var opts = Array.prototype.slice.call(root.querySelectorAll('[role="option"]'));
+  function open() { root.classList.add('open'); btn.setAttribute('aria-expanded', 'true'); }
+  function close() { root.classList.remove('open'); btn.setAttribute('aria-expanded', 'false'); }
+  function cur() { for (var i = 0; i < opts.length; i++) if (opts[i].getAttribute('aria-selected') === 'true') return i; return 0; }
+  function pick(li) {
+    opts.forEach(function (o) { var on = o === li; o.setAttribute('aria-selected', on ? 'true' : 'false'); o.classList.toggle('sel', on); });
+    root.dataset.value = li.dataset.v; val.textContent = li.dataset.v; out.textContent = li.dataset.v;
+  }
+  btn.addEventListener('click', function () { root.classList.contains('open') ? close() : open(); });
+  btn.addEventListener('keydown', function (e) {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); pick(opts[(cur() + (e.key === 'ArrowDown' ? 1 : opts.length - 1)) % opts.length]); open(); }
+    else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); root.classList.contains('open') ? close() : open(); }
+  });
+  opts.forEach(function (li) { li.addEventListener('click', function () { pick(li); close(); btn.focus(); }); });
+  document.addEventListener('click', function (e) { if (!root.contains(e.target)) close(); });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') close(); });
+})();
+// Custom CheckBoxes (selection card + check list): click / Space / Enter.
+(function () {
+  function refresh() {
+    document.getElementById('ck-out').textContent =
+      'checked(): notifications=' + (document.getElementById('ck1').getAttribute('aria-checked') === 'true') +
+      ', login=' + (document.getElementById('ck2').getAttribute('aria-checked') === 'true');
+  }
+  document.querySelectorAll('.ccheck').forEach(function (c) {
+    c.addEventListener('click', function () {
+      c.setAttribute('aria-checked', c.getAttribute('aria-checked') === 'true' ? 'false' : 'true');
+      refresh();
+    });
+    c.addEventListener('keydown', function (e) { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); c.click(); } });
+  });
+  refresh();
+})();
+// Custom RadioButtons: roving tabindex, arrows move within the group.
+(function () {
+  var opts = Array.prototype.slice.call(document.querySelectorAll('.cradiogroup .cradio'));
+  var out = document.getElementById('rd-out');
+  function pick(el) {
+    opts.forEach(function (o) { var on = o === el; o.setAttribute('aria-checked', on ? 'true' : 'false'); o.tabIndex = on ? 0 : -1; });
+    out.textContent = 'selected(): ' + el.textContent.trim();
+  }
+  opts.forEach(function (o, i) {
+    o.addEventListener('click', function () { pick(o); });
+    o.addEventListener('keydown', function (e) {
+      var j = null;
+      if (e.key === 'ArrowRight' || e.key === 'ArrowDown') j = (i + 1) % opts.length;
+      else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') j = (i - 1 + opts.length) % opts.length;
+      else if (e.key === ' ') { e.preventDefault(); pick(o); return; }
+      else return;
+      e.preventDefault(); pick(opts[j]); opts[j].focus();
+    });
+  });
+})();
+// Custom ToggleSwitches (role=switch): click / Space / Enter.
+(function () {
+  function refresh() {
+    document.getElementById('tg-out').textContent =
+      'on(): wifi=' + (document.getElementById('tg1').getAttribute('aria-checked') === 'true') +
+      ', bluetooth=' + (document.getElementById('tg2').getAttribute('aria-checked') === 'true');
+  }
+  document.querySelectorAll('.ctoggle').forEach(function (t) {
+    t.addEventListener('click', function () {
+      t.setAttribute('aria-checked', t.getAttribute('aria-checked') === 'true' ? 'false' : 'true');
+      refresh();
+    });
+    t.addEventListener('keydown', function (e) { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); t.click(); } });
+  });
+  refresh();
+})();
+// ListView single-select + Table row select (div/JS-driven highlighting).
+document.getElementById('lv').addEventListener('click', function (e) {
+  var li = e.target.closest('li'); if (!li) return;
+  this.querySelectorAll('li').forEach(function (x) { x.classList.toggle('selected', x === li); });
+});
+document.getElementById('tbl').addEventListener('click', function (e) {
+  var tr = e.target.closest('tr'); if (!tr || tr.querySelector('th')) return;
+  this.querySelectorAll('tr').forEach(function (x) { x.classList.toggle('sel', x === tr); });
+});
+// Spreadsheet sheet: click / arrows move the selected cell, name box +
+// formula bar mirror cellAt() reads.
+(function () {
+  var grid = document.getElementById('sheet');
+  var ref = document.getElementById('cellref'), val = document.getElementById('cellval');
+  var cells = Array.prototype.slice.call(grid.querySelectorAll('[role="gridcell"]'));
+  function at(c, r) {
+    for (var i = 0; i < cells.length; i++) if (cells[i].dataset.c === c && cells[i].dataset.r === String(r)) return cells[i];
+    return null;
+  }
+  function pick(c, focus) {
+    cells.forEach(function (x) { x.classList.toggle('sel', x === c); });
+    ref.textContent = c.dataset.c + c.dataset.r; val.textContent = c.textContent;
+    if (focus) c.focus();
+  }
+  cells.forEach(function (c) {
+    c.addEventListener('click', function () { pick(c, false); });
+    c.addEventListener('focus', function () { pick(c, false); });
+    c.addEventListener('keydown', function (e) {
+      var r = +c.dataset.r, col = c.dataset.c.charCodeAt(0), t = null;
+      if (e.key === 'ArrowRight') t = at(String.fromCharCode(Math.min(col + 1, 68)), r);
+      else if (e.key === 'ArrowLeft') t = at(String.fromCharCode(Math.max(col - 1, 65)), r);
+      else if (e.key === 'ArrowDown') t = at(c.dataset.c, Math.min(r + 1, 5));
+      else if (e.key === 'ArrowUp') t = at(c.dataset.c, Math.max(r - 1, 1));
+      else return;
+      e.preventDefault(); if (t) pick(t, true);
+    });
+  });
+})();
+// Custom DateTimePicker: div field button + month calendar + time steppers.
+(function () {
+  var root = document.getElementById('dt');
+  var btn = root.querySelector('.cdt-btn'), label = document.getElementById('dt-val'), out = document.getElementById('dt-out');
+  var title = document.getElementById('cal-title'), days = document.getElementById('cal-days');
+  var tH = document.getElementById('t-h'), tM = document.getElementById('t-m');
+  var MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  var MO = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  var WD = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  var sel = new Date(2026, 8, 7, 9, 41);
+  var view = new Date(sel.getFullYear(), sel.getMonth(), 1);
+  function pad(n) { return (n < 10 ? '0' : '') + n; }
+  function sameDay(a, b) { return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate(); }
+  function syncText() {
+    label.textContent = WD[sel.getDay()] + ', ' + MO[sel.getMonth()] + ' ' + sel.getDate() + ', ' + sel.getFullYear() + ' · ' + pad(sel.getHours()) + ':' + pad(sel.getMinutes());
+    out.textContent = sel.getFullYear() + '-' + pad(sel.getMonth() + 1) + '-' + pad(sel.getDate()) + 'T' + pad(sel.getHours()) + ':' + pad(sel.getMinutes());
+    tH.textContent = pad(sel.getHours()); tM.textContent = pad(sel.getMinutes());
+  }
+  function render() {
+    title.textContent = MONTHS[view.getMonth()] + ' ' + view.getFullYear();
+    days.innerHTML = '';
+    var first = (new Date(view.getFullYear(), view.getMonth(), 1).getDay() + 6) % 7; // Monday-first
+    var dim = new Date(view.getFullYear(), view.getMonth(), 0).getDate();
+    var din = new Date(view.getFullYear(), view.getMonth() + 1, 0).getDate();
+    var today = new Date();
+    for (var i = 0; i < 42; i++) {
+      var b = document.createElement('button'); b.type = 'button';
+      var dn, off;
+      if (i < first) { dn = dim - first + 1 + i; off = -1; }
+      else if (i < first + din) { dn = i - first + 1; off = 0; }
+      else { dn = i - first - din + 1; off = 1; }
+      b.textContent = dn;
+      var d = new Date(view.getFullYear(), view.getMonth() + off, dn);
+      if (off !== 0) b.classList.add('dim');
+      if (sameDay(d, today)) b.classList.add('today');
+      if (sameDay(d, sel)) b.classList.add('sel');
+      (function (dd) { b.addEventListener('click', function () { sel.setFullYear(dd.getFullYear(), dd.getMonth(), dd.getDate()); syncText(); render(); }); })(d);
+      days.appendChild(b);
+      if (i >= first + din - 1 && (i + 1) % 7 === 0) break; // stop at the end of the closing week row
+    }
+    syncText();
+  }
+  function open() { root.classList.add('open'); btn.setAttribute('aria-expanded', 'true'); }
+  function close() { root.classList.remove('open'); btn.setAttribute('aria-expanded', 'false'); }
+  btn.addEventListener('click', function () { root.classList.contains('open') ? close() : open(); });
+  document.getElementById('cal-prev').addEventListener('click', function () { view = new Date(view.getFullYear(), view.getMonth() - 1, 1); render(); });
+  document.getElementById('cal-next').addEventListener('click', function () { view = new Date(view.getFullYear(), view.getMonth() + 1, 1); render(); });
+  document.getElementById('cal-done').addEventListener('click', function () { close(); btn.focus(); });
+  root.querySelectorAll('.tstep button').forEach(function (s) {
+    s.addEventListener('click', function () {
+      var h = sel.getHours(), m = sel.getMinutes(), k = s.dataset.t;
+      if (k === 'h+') h = (h + 1) % 24; else if (k === 'h-') h = (h + 23) % 24;
+      else if (k === 'm+') m = (m + 1) % 60; else m = (m + 59) % 60;
+      sel.setHours(h, m); syncText();
+    });
+  });
+  document.addEventListener('click', function (e) { if (!root.contains(e.target)) close(); });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') close(); });
+  render();
+})();
+// Custom ColorPicker: square trigger opens a popup with an SV square
+// (hold + move the circle) and a hue slider. picked() reads the hex.
+(function () {
+  var root = document.getElementById('cpick');
+  var btn = document.getElementById('csw'), fill = document.getElementById('csw-fill');
+  var sv = document.getElementById('sv'), dot = document.getElementById('sv-dot');
+  var hue = document.getElementById('hue'), hthumb = document.getElementById('hue-thumb');
+  var prev = document.getElementById('cp-preview'), hex = document.getElementById('cp-hex'), out = document.getElementById('cp-out');
+  var H = 215, S = 100, V = 84;
+  function to2(n) { var s = Math.round(n).toString(16).toUpperCase(); return s.length < 2 ? '0' + s : s; }
+  function hsv2rgb(h, s, v) {
+    s /= 100; v /= 100;
+    var c = v * s, x = c * (1 - Math.abs((h / 60) % 2 - 1)), m = v - c, r, g, b;
+    if (h < 60) { r = c; g = x; b = 0; } else if (h < 120) { r = x; g = c; b = 0; }
+    else if (h < 180) { r = 0; g = c; b = x; } else if (h < 240) { r = 0; g = x; b = c; }
+    else if (h < 300) { r = x; g = 0; b = c; } else { r = c; g = 0; b = x; }
+    return [(r + m) * 255, (g + m) * 255, (b + m) * 255];
+  }
+  function hex2hsv(hx) {
+    var r = parseInt(hx.slice(1, 3), 16) / 255, g = parseInt(hx.slice(3, 5), 16) / 255, b = parseInt(hx.slice(5, 7), 16) / 255;
+    var mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn, h = 0;
+    if (d) { if (mx === r) h = ((g - b) / d) % 6; else if (mx === g) h = (b - r) / d + 2; else h = (r - g) / d + 4; h *= 60; if (h < 0) h += 360; }
+    return [h, mx ? d / mx * 100 : 0, mx * 100];
+  }
+  function apply() {
+    var c = hsv2rgb(H, S, V);
+    var hx = '#' + to2(c[0]) + to2(c[1]) + to2(c[2]);
+    sv.style.background = 'hsl(' + Math.round(H) + ',100%,50%)';
+    dot.style.left = S + '%'; dot.style.top = (100 - V) + '%';
+    hthumb.style.left = (H / 360 * 100) + '%';
+    hue.setAttribute('aria-valuenow', Math.round(H));
+    fill.style.background = hx; prev.style.background = hx;
+    hex.textContent = hx; out.textContent = hx; root.dataset.color = hx;
+  }
+  function svFromEvent(e) {
+    var r = sv.getBoundingClientRect();
+    S = Math.max(0, Math.min(100, (e.clientX - r.left) / r.width * 100));
+    V = 100 - Math.max(0, Math.min(100, (e.clientY - r.top) / r.height * 100));
+    apply();
+  }
+  var svDrag = false;
+  sv.addEventListener('pointerdown', function (e) { svDrag = true; sv.setPointerCapture(e.pointerId); svFromEvent(e); });
+  sv.addEventListener('pointermove', function (e) { if (svDrag) svFromEvent(e); });
+  sv.addEventListener('pointerup', function () { svDrag = false; });
+  sv.addEventListener('pointercancel', function () { svDrag = false; });
+  function hueFromEvent(e) {
+    var r = hue.getBoundingClientRect();
+    H = Math.max(0, Math.min(360, (e.clientX - r.left) / r.width * 360));
+    if (H === 360) H = 0;
+    apply();
+  }
+  var hueDrag = false;
+  hue.addEventListener('pointerdown', function (e) { hueDrag = true; hue.setPointerCapture(e.pointerId); hueFromEvent(e); });
+  hue.addEventListener('pointermove', function (e) { if (hueDrag) hueFromEvent(e); });
+  hue.addEventListener('pointerup', function () { hueDrag = false; });
+  hue.addEventListener('pointercancel', function () { hueDrag = false; });
+  hue.addEventListener('keydown', function (e) {
+    if (e.key === 'ArrowRight' || e.key === 'ArrowUp') { H = (H + 2) % 360; apply(); e.preventDefault(); }
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') { H = (H + 358) % 360; apply(); e.preventDefault(); }
+  });
+  root.querySelectorAll('.swatch').forEach(function (s) {
+    s.addEventListener('click', function () {
+      var c = hex2hsv(s.dataset.preset); H = c[0]; S = c[1]; V = c[2]; apply();
+    });
+  });
+  function open() { root.classList.add('open'); btn.setAttribute('aria-expanded', 'true'); }
+  function close() { root.classList.remove('open'); btn.setAttribute('aria-expanded', 'false'); }
+  btn.addEventListener('click', function () { root.classList.contains('open') ? close() : open(); });
+  document.getElementById('cp-done').addEventListener('click', function () { close(); btn.focus(); });
+  document.addEventListener('click', function (e) { if (!root.contains(e.target)) close(); });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') close(); });
+  (function init() { var c = hex2hsv(root.dataset.color || '#0A6CD6'); H = c[0]; S = c[1]; V = c[2]; apply(); })();
+})();
+// Clipboard one-shot copy.
+document.getElementById('copybtn').addEventListener('click', function () {
+  var t = document.getElementById('cliptext'), h = document.getElementById('copyhint');
+  function done(ok) { h.textContent = ok ? 'Copied — onCopy fired.' : 'Copy blocked — select the text manually.'; }
+  t.select();
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t.value).then(function () { done(true); }, function () { done(document.execCommand && document.execCommand('copy')); });
+  else done(document.execCommand && document.execCommand('copy'));
+});
+</script>
+</body>
+</html>

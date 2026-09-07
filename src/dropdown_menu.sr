@@ -1,0 +1,405 @@
+mod export gui;
+
+// dropdown_menu.sr -- DropDownMenu: the menu BAR (File, Edit, and friends).
+//
+// This control is a horizontal bar of top-level menus opening downward. It
+// is NEVER a native menu: every pixel is a vulkan.qs draw issued by the
+// frame pump. Pure Silver state plus a void () event: no natives, no
+// sibling imports, no region markers. Geometry comes from Control through
+// super(x, y, w, h). The pump reads fillColor() plus drawBg()/drawFg()/
+// drawLine() every frame, resolved from currentTheme() -- never a hardcoded
+// channel value. Draw protocol matches button.sr: draw() caches theme roles,
+// fillOn() emits the bar plus open panel bodies, paintOn() emits outlines
+// plus text runs clamped to staging.length and skipped while hidden.
+//
+// Event rule: the handler is void () only. It reads control state
+// (selected(), selectedMenu()) instead of receiving a payload. Only picking
+// an item fires onSelect: opening or closing a menu (pressMenu, closeMenu)
+// is silent, and out-of-range presses are silent no-ops.
+//
+// Storage: menu names live in menuNames with one trailing spare slot (the
+// backing length is always menuTotal + 1, never an exact fit). Items live in
+// two parallel arrays -- itemTexts plus the owning menu index per item --
+// with the same one-spare-slot rule. addMenu is idempotent: re-adding an
+// existing name (whole-string ==) is a no-op. addMenuItem auto-creates a
+// missing menu so headless drivers can add items in any order.
+//
+// Open/close state machine: openMenu holds the open top-level index, -1
+// means closed. pressMenu(m) toggles: opening a closed menu, closing the
+// open one, switching straight to another menu. pressItem(m, k) picks the
+// k-th item within menu m, records the selected path, closes the menu,
+// clears hover, and fires onSelect exactly once. closeMenu() parks the
+// state at -1 and clears hover; it is idempotent. Hover (hoverMenu plus
+// hoverItem as the k-th row within that menu, both -1 when none) only
+// affects paintOn highlight outlines; it never fires events.
+
+class DropDownMenu : Control {
+    private string[] menuNames;
+    private int menuTotal;
+    private string[] itemTexts;
+    private int[] itemMenus;
+    private int itemTotal;
+    private int openMenu;
+    private int selMenu;
+    private int selItem;
+    private string selText;
+    void () selectHandler;
+    private bool hasSelect;
+    private int hoverMenu;
+    private int hoverItem;
+    GuiColor bg;
+    GuiColor fg;
+    GuiColor line;
+    GuiColor hi;
+
+    construct(int x, int y, int w, int h) {
+        super(x, y, w, h);
+        this.setPosition(x, y);
+        this.setSize(w, h);
+        this.menuNames = [""];
+        this.menuTotal = 0;
+        this.itemTexts = [""];
+        this.itemMenus = [-1];
+        this.itemTotal = 0;
+        this.openMenu = -1;
+        this.selMenu = -1;
+        this.selItem = -1;
+        this.selText = "";
+        this.hasSelect = false;
+        this.hoverMenu = -1;
+        this.hoverItem = -1;
+        this.draw();
+    }
+
+    // Menu lookup by whole-string ==; -1 when absent. Shared by addMenu,
+    // addMenuItem, and the frame pump.
+    public int menuIndexOf(string name) {
+        for (int i = 0; i < this.menuTotal; i++) {
+            string cur = this.menuNames[i];
+            if (cur == name) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    public void addMenu(string name) {
+        if (this.menuIndexOf(name) != -1) {
+            return;
+        }
+        this.menuNames[this.menuTotal] = name;
+        this.menuNames.add("");
+        this.menuTotal = this.menuTotal + 1;
+    }
+
+    public void addMenuItem(string menu, string item) {
+        int mut m = this.menuIndexOf(menu);
+        if (m == -1) {
+            this.addMenu(menu);
+            m = this.menuIndexOf(menu);
+        }
+        this.itemTexts[this.itemTotal] = item;
+        this.itemMenus[this.itemTotal] = m;
+        this.itemTexts.add("");
+        this.itemMenus.add(-1);
+        this.itemTotal = this.itemTotal + 1;
+    }
+
+    // Gesture driver for the frame pump: opens menu m, or closes it when it
+    // is already open. Silent: opening is not a selection.
+    public void pressMenu(int m) {
+        if (m < 0) {
+            return;
+        }
+        if (m >= this.menuTotal) {
+            return;
+        }
+        if (this.openMenu == m) {
+            this.openMenu = -1;
+        } else {
+            this.openMenu = m;
+        }
+        this.hoverMenu = -1;
+        this.hoverItem = -1;
+    }
+
+    public int openDropMenu() {
+        return this.openMenu;
+    }
+
+    public void closeMenu() {
+        this.openMenu = -1;
+        this.hoverMenu = -1;
+        this.hoverItem = -1;
+    }
+
+    // Gesture driver for the frame pump: picks the k-th item (zero-based
+    // within menu m), closes the open menu, and fires onSelect exactly
+    // once. Out-of-range picks are silent no-ops.
+    public void pressItem(int m, int k) {
+        if (m < 0) {
+            return;
+        }
+        if (m >= this.menuTotal) {
+            return;
+        }
+        if (k < 0) {
+            return;
+        }
+        int mut seen = -1;
+        for (int i = 0; i < this.itemTotal; i++) {
+            int owner = this.itemMenus[i];
+            if (owner == m) {
+                seen++;
+                if (seen == k) {
+                    string picked = this.itemTexts[i];
+                    this.selMenu = m;
+                    this.selItem = i;
+                    this.selText = picked;
+                    this.openMenu = -1;
+                    this.hoverMenu = -1;
+                    this.hoverItem = -1;
+                    if (this.hasSelect) {
+                        this.selectHandler();
+                    }
+                    return;
+                }
+            }
+        }
+    }
+
+    public string selected() {
+        return this.selText;
+    }
+
+    public string selectedMenu() {
+        if (this.selMenu < 0) {
+            return "";
+        }
+        if (this.selMenu >= this.menuTotal) {
+            return "";
+        }
+        string cur = this.menuNames[this.selMenu];
+        return cur;
+    }
+
+    public void onSelect(void () handler) {
+        this.selectHandler = handler;
+        this.hasSelect = true;
+    }
+
+    // Hover driver for the frame pump: parks the highlight on the k-th row
+    // of menu m. Out-of-range hovers are silent no-ops; clearHover() parks
+    // both at -1. Hover never fires events.
+    public void setHover(int m, int k) {
+        if (m < 0) {
+            return;
+        }
+        if (m >= this.menuTotal) {
+            return;
+        }
+        if (k < 0) {
+            return;
+        }
+        if (k >= this.itemCountIn(m)) {
+            return;
+        }
+        this.hoverMenu = m;
+        this.hoverItem = k;
+    }
+
+    public void clearHover() {
+        this.hoverMenu = -1;
+        this.hoverItem = -1;
+    }
+
+    public int hoveredMenu() {
+        return this.hoverMenu;
+    }
+
+    public int hoveredItem() {
+        return this.hoverItem;
+    }
+
+    // Rows owned by menu m.
+    public int itemCountIn(int m) {
+        int n = 0;
+        for (int i = 0; i < this.itemTotal; i++) {
+            int owner = this.itemMenus[i];
+            if (owner == m) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    // Global item slot for the k-th row of menu m; -1 when absent.
+    public int slotFor(int m, int k) {
+        if (k < 0) {
+            return -1;
+        }
+        int mut seen = -1;
+        for (int i = 0; i < this.itemTotal; i++) {
+            int owner = this.itemMenus[i];
+            if (owner == m) {
+                seen++;
+                if (seen == k) {
+                    return i;
+                }
+            }
+        }
+        return -1;
+    }
+
+    public void destroy() {
+        this.menuNames = [""];
+        this.menuTotal = 0;
+        this.itemTexts = [""];
+        this.itemMenus = [-1];
+        this.itemTotal = 0;
+        this.openMenu = -1;
+        this.selMenu = -1;
+        this.selItem = -1;
+        this.selText = "";
+        this.hasSelect = false;
+        this.hoverMenu = -1;
+        this.hoverItem = -1;
+        this.draw();
+    }
+
+    public GuiColor fillColor() {
+        GuiTheme look = currentTheme();
+        return look.surface();
+    }
+
+    void draw() {
+        GuiTheme th = currentTheme();
+        this.bg = th.surface();
+        if (this.enabled() == false) {
+            this.fg = th.textDim();
+        } else {
+            this.fg = th.foreground();
+        }
+        this.line = th.border();
+        this.hi = th.accent();
+    }
+
+    GuiColor drawBg() {
+        return this.bg;
+    }
+
+    GuiColor drawFg() {
+        return this.fg;
+    }
+
+    GuiColor drawLine() {
+        return this.line;
+    }
+
+    GuiColor drawHi() {
+        return this.hi;
+    }
+
+    // Solid body of this control for the fill pass: the bar plus, while a
+    // menu is open, the dropdown panel below it.
+    int fillOn(int[] staging, int vtx, int fbW, int fbH) {
+        if (this.visible() == false) {
+            return vtx;
+        }
+        vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+        if (this.openMenu < 0) {
+            return vtx;
+        }
+        if (this.openMenu >= this.menuTotal) {
+            return vtx;
+        }
+        int n = this.itemCountIn(this.openMenu);
+        if (n <= 0) {
+            return vtx;
+        }
+        int px = this.x() + this.openMenu * 96;
+        int py = this.y() + this.height();
+        vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, px, py, 180, n * 22 + 8, this.cornerRadius());
+        return vtx;
+    }
+
+    int pushSeg(int[] staging, int vtx, int cap, int fbW, int fbH, double x0, double y0, double x1, double y1) {
+        return drawLineSeg(staging, vtx, cap, fbW, fbH, x0, y0, x1, y1);
+    }
+
+    int strokeRect(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
+        return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
+    }
+
+    int paintOn(int[] staging, int vtx, int fbW, int fbH) {
+        this.draw();
+        if (this.visible() == false) {
+            return vtx;
+        }
+        int cap = staging.length;
+        if (fbW <= 0) {
+            return vtx;
+        }
+        if (fbH <= 0) {
+            return vtx;
+        }
+        int bx = this.x();
+        int by = this.y();
+        int bw = this.width();
+        int bh = this.height();
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, bw, bh, this.cornerRadius());
+        for (int i = 0; i < this.menuTotal; i++) {
+            string cur = this.menuNames[i];
+            int tx = bx + 8 + i * 96;
+            int ty = by + bh / 2 - 7;
+            if (ty < by) {
+                ty = by;
+            }
+            vtx = drawText(staging, vtx, cur, tx, ty, 2, fbW, fbH, cap);
+            if (i == this.openMenu) {
+                vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, tx - 4, by + 2, 88, bh - 4, 4);
+            } else {
+                if (i == this.hoverMenu) {
+                    vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, tx - 4, by + 2, 88, bh - 4, 4);
+                } else {
+                    if (i == this.selMenu) {
+                        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, tx - 4, by + 2, 88, bh - 4, 4);
+                    }
+                }
+            }
+        }
+        if (this.openMenu < 0) {
+            return vtx;
+        }
+        if (this.openMenu >= this.menuTotal) {
+            return vtx;
+        }
+        int n = this.itemCountIn(this.openMenu);
+        if (n <= 0) {
+            return vtx;
+        }
+        int px = bx + this.openMenu * 96;
+        int py = by + bh;
+        int pw = 180;
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, px, py, pw, n * 22 + 8, this.cornerRadius());
+        int mut k = 0;
+        for (int i = 0; i < this.itemTotal; i++) {
+            int owner = this.itemMenus[i];
+            if (owner == this.openMenu) {
+                string txt = this.itemTexts[i];
+                int iy = py + 4 + k * 22;
+                vtx = drawText(staging, vtx, txt, px + 8, iy, 2, fbW, fbH, cap);
+                if (k == this.hoverItem) {
+                    if (this.hoverMenu == this.openMenu) {
+                        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, px + 2, iy - 2, pw - 4, 20, 4);
+                    }
+                }
+                if (i == this.selItem) {
+                    vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, px + 2, iy - 2, pw - 4, 20, 4);
+                }
+                k++;
+            }
+        }
+        return vtx;
+    }
+}

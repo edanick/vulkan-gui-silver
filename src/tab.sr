@@ -1,0 +1,344 @@
+mod export gui;
+
+// tab.sr -- TabControl plus TabView.
+//
+// TabControl is the tab strip: it owns the ordered tab names and the active
+// index. TabView is the page host driven by a TabControl: setTabs links a
+// strip, and showPage forwards to the linked strip so both stay in sync.
+// Both controls are pure Silver state plus a void () event: no natives, no
+// sibling imports, no region markers. Geometry comes from Control through
+// super(x, y, w, h). The frame pump reads fillColor() every frame, resolved
+// live from currentTheme() -- never a hardcoded channel value -- and issues
+// the rounded vulkan.qs draws itself. draw() caches the same theme roles
+// for the fill/uniform passes (drawBg/drawFg/drawLine/drawAccent); paintOn()
+// appends outline plus stroke-text verts clamped to staging.length and
+// fillOn() appends the triangle-list body. Draw helpers are methods
+// (receiver dispatch, no global-name cost); this file declares no free
+// functions.
+//
+// Event rule: the handler is void () only. It reads control state
+// (activeTab()) instead of receiving a payload. Programmatic sets
+// (setActiveTab, and TabView.showPage through its link) notify the stored
+// handler on change only, so scripted and headless drivers observe the same
+// event every user gesture produces. Out-of-range sets are silent no-ops.
+// Setting the already-active index is a silent no-op: no event fires. The
+// first added tab becomes active without firing: activation events report
+// user and scripted switches, not construction.
+//
+// Hover is bare state with no event: hoverTab() reads the hovered index
+// (-1 means none) and setHoverTab() stores it; out-of-range hovers are
+// silent no-ops. The strip draws the active tab on the surface role with an
+// accent underline; hover does not change the cached roles.
+//
+// Storage: tab names live in one array with a single trailing spare slot
+// (the backing length is always tabTotal + 1, never an exact fit).
+// TabView never owns its linked strip: destroy() drops the link and parks
+// the page at -1 while the strip itself is untouched. destroy() on either
+// class is null-safe and idempotent.
+
+class TabControl : Control {
+    private string[] tabs;
+    private int tabTotal;
+    private int active;
+    private int hoverIdx;
+    void () tabHandler;
+    private bool hasTab;
+    GuiColor bg;
+    GuiColor fg;
+    GuiColor line;
+    GuiColor accentFill;
+
+    construct(int x, int y, int w, int h) {
+        super(x, y, w, h);
+        this.setPosition(x, y);
+        this.setSize(w, h);
+        this.tabs = [""];
+        this.tabTotal = 0;
+        this.active = -1;
+        this.hoverIdx = -1;
+        this.tabHandler = (void () { });
+        this.hasTab = false;
+        this.draw();
+    }
+
+    public void addTab(string name) {
+        this.tabs[this.tabTotal] = name;
+        this.tabs.add("");
+        if (this.tabTotal == 0) {
+            this.active = 0;
+        }
+        int mut next = this.tabTotal;
+        next++;
+        this.tabTotal = next;
+    }
+
+    public int activeTab() {
+        return this.active;
+    }
+
+    public void setActiveTab(int i) {
+        if (i < 0) {
+            return;
+        }
+        if (i >= this.tabTotal) {
+            return;
+        }
+        if (i == this.active) {
+            return;
+        }
+        this.active = i;
+        if (this.hasTab) {
+            this.tabHandler();
+        }
+    }
+
+    public int tabCount() {
+        return this.tabTotal;
+    }
+
+    public string tabAt(int i) {
+        if (i < 0) {
+            return "";
+        }
+        if (i >= this.tabTotal) {
+            return "";
+        }
+        string nm = this.tabs[i];
+        return nm;
+    }
+
+    public int hoverTab() {
+        return this.hoverIdx;
+    }
+
+    public void setHoverTab(int i) {
+        if (i < -1) {
+            return;
+        }
+        if (i >= this.tabTotal) {
+            return;
+        }
+        this.hoverIdx = i;
+    }
+
+    public void onTabChange(void () handler) {
+        this.tabHandler = handler;
+        this.hasTab = true;
+    }
+
+    void draw() {
+        GuiTheme th = currentTheme();
+        this.bg = th.surface();
+        if (this.enabled() == false) {
+            this.fg = th.textDim();
+        } else {
+            this.fg = th.foreground();
+        }
+        this.line = th.border();
+        this.accentFill = th.accent();
+    }
+
+    GuiColor drawBg() {
+        return this.bg;
+    }
+
+    GuiColor drawFg() {
+        return this.fg;
+    }
+
+    GuiColor drawLine() {
+        return this.line;
+    }
+
+    GuiColor drawAccent() {
+        return this.accentFill;
+    }
+
+    int fillOn(int[] staging, int vtx, int fbW, int fbH) {
+        if (this.visible() == false) {
+            return vtx;
+        }
+        return drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+    }
+
+    int pushSeg(int[] staging, int vtx, int cap, int fbW, int fbH, double x0, double y0, double x1, double y1) {
+        return drawLineSeg(staging, vtx, cap, fbW, fbH, x0, y0, x1, y1);
+    }
+
+    int strokeRect(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
+        return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
+    }
+
+    int paintOn(int[] staging, int vtx, int fbW, int fbH) {
+        this.draw();
+        if (this.visible() == false) {
+            return vtx;
+        }
+        int cap = staging.length;
+        if (fbW <= 0) {
+            return vtx;
+        }
+        if (fbH <= 0) {
+            return vtx;
+        }
+        int bx = this.x();
+        int by = this.y();
+        int bw = this.width();
+        int bh = this.height();
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, bw, bh, this.cornerRadius());
+        if (this.tabTotal == 0) {
+            return vtx;
+        }
+        int tabW = bw / this.tabTotal;
+        if (tabW < 1) {
+            tabW = 1;
+        }
+        for (int i = 0; i < this.tabTotal; i++) {
+            string nm = this.tabs[i];
+            int tabX = bx + i * tabW;
+            int ty = by + bh / 2 - 7;
+            if (ty < by) {
+                ty = by;
+            }
+            vtx = drawText(staging, vtx, nm, tabX + GUI_PADDING, ty, 2, fbW, fbH, cap);
+            if (i == this.active) {
+                double dx = tabX;
+                double dy = by + bh - 2;
+                double ex = tabX + tabW;
+                vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, dx, dy, ex, dy);
+            }
+        }
+        return vtx;
+    }
+
+    public void destroy() {
+        this.tabs = [""];
+        this.tabTotal = 0;
+        this.active = -1;
+        this.hoverIdx = -1;
+        this.tabHandler = (void () { });
+        this.hasTab = false;
+        this.draw();
+    }
+
+    public GuiColor fillColor() {
+        GuiTheme look = currentTheme();
+        return look.surface();
+    }
+}
+
+class TabView : Control {
+    private TabControl linked;
+    private bool hasLink;
+    private int page;
+    GuiColor bg;
+    GuiColor fg;
+    GuiColor line;
+
+    construct(int x, int y, int w, int h) {
+        super(x, y, w, h);
+        this.setPosition(x, y);
+        this.setSize(w, h);
+        this.hasLink = false;
+        this.page = -1;
+        this.draw();
+    }
+
+    public void setTabs(TabControl t) {
+        if (t == null) {
+            return;
+        }
+        this.linked = t;
+        this.hasLink = true;
+        this.page = t.activeTab();
+    }
+
+    // Shows page i. With a linked strip this forwards to the strip, so the
+    // strip's onTabChange handler fires and the page mirrors the strip's
+    // guarded active index. Without a link the page is stored as given.
+    public void showPage(int i) {
+        if (this.hasLink) {
+            this.linked.setActiveTab(i);
+            this.page = this.linked.activeTab();
+        } else {
+            this.page = i;
+        }
+    }
+
+    public int activePage() {
+        return this.page;
+    }
+
+    public bool linkedTabs() {
+        return this.hasLink;
+    }
+
+    void draw() {
+        GuiTheme th = currentTheme();
+        this.bg = th.background();
+        if (this.enabled() == false) {
+            this.fg = th.textDim();
+        } else {
+            this.fg = th.foreground();
+        }
+        this.line = th.border();
+    }
+
+    GuiColor drawBg() {
+        return this.bg;
+    }
+
+    GuiColor drawFg() {
+        return this.fg;
+    }
+
+    GuiColor drawLine() {
+        return this.line;
+    }
+
+    int fillOn(int[] staging, int vtx, int fbW, int fbH) {
+        if (this.visible() == false) {
+            return vtx;
+        }
+        return drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+    }
+
+    int pushSeg(int[] staging, int vtx, int cap, int fbW, int fbH, double x0, double y0, double x1, double y1) {
+        return drawLineSeg(staging, vtx, cap, fbW, fbH, x0, y0, x1, y1);
+    }
+
+    int strokeRect(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
+        return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
+    }
+
+    int paintOn(int[] staging, int vtx, int fbW, int fbH) {
+        this.draw();
+        if (this.visible() == false) {
+            return vtx;
+        }
+        int cap = staging.length;
+        if (fbW <= 0) {
+            return vtx;
+        }
+        if (fbH <= 0) {
+            return vtx;
+        }
+        int bx = this.x();
+        int by = this.y();
+        int bw = this.width();
+        int bh = this.height();
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, bw, bh, this.cornerRadius());
+        return vtx;
+    }
+
+    public void destroy() {
+        this.hasLink = false;
+        this.page = -1;
+        this.draw();
+    }
+
+    public GuiColor fillColor() {
+        GuiTheme look = currentTheme();
+        return look.background();
+    }
+}

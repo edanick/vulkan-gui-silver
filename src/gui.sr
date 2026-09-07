@@ -1,0 +1,57 @@
+mod export gui;
+
+// gui.sr -- facade of the gui module: module declaration plus the look-layer
+// index and the bundle notes. This file carries NO logic, NO classes, NO
+// free functions, and NO native grants.
+//
+// The GUI library is pure Silver rendered through vulkan.qs. It declares
+// zero native grants of its own: the single vulkan1 grant set lives in
+// vulkan.qs, and this manifest re-declares that module only so consumers
+// resolve it per target OS (vulkan-1.dll on Windows, libvulkan.so.1 on
+// Linux). Windowing natives (Win32/X11 handles) belong to the window layer
+// and are declared the same manifest way when that layer lands.
+//
+// Bundle model (same split model as vulkan-silver S8): every src/*.sr file
+// declares mod export gui, compilation merges all module items flat, and
+// cross-module calls resolve by bare name plus arity. Rule: every
+// top-level free-function name MUST stay globally unique across all
+// modules. Method names are exempt (receiver-typed dispatch). Internal
+// helpers use the gui-prefixed convention (guiColorHexByte and friends);
+// future modules MUST keep that convention and audit before each release.
+// Region markers are FORBIDDEN in all src files: bundle sources lex raw
+// and never preprocess, so one marker breaks every consumer build.
+// OS differences live in per-OS DATA constants picked by the caller;
+// there is no OS-name branching anywhere in this library.
+//
+// Look-layer index (CORE LOOK foundation, landed):
+//   color.sr  (GuiColor plus rgb()/rgba() helpers)
+//   font.sr   (GuiFont)
+//   theme.sr  (GuiTheme plus themeDark()/themeLight()/detectSystemTheme()
+//              plus setTheme()/currentTheme() plus GUI_* look metrics)
+// Widget layers (one file per area, each class custom-drawn every frame
+// through vulkan.qs draw calls only):
+//   control.sr           (Control base: rect, visible, enabled, tree)
+//   app.sr               (GuiApp event loop plus frame pump)
+//   view.sr              (GuiView screen tree, swappable at runtime)
+//   window.sr            (GuiWindow handle plus chrome plus active view)
+//   titlebar.sr          (TitleBar plus TITLE_ALIGN_* constants)
+//   box.sr               (Box plus HorizontalLine)
+//   button.sr            (GuiButton)
+//   label.sr             (Label, plain plus link)
+//   textinput.sr         (TextBox plus TextArea)
+//   toggle.sr            (CheckBox plus RadioButton plus ToggleSwitch)
+//   list.sr              (ListView plus CheckListView plus TreeView plus Table)
+//   tab.sr               (TabControl plus TabView page host)
+//   dropdown_menu.sr     (DropDownMenu bar: File, Edit, and friends)
+//   dropdown_selector.sr (DropDownSelector: read-only press-to-pick field)
+//   picker.sr            (ColorPicker plus DateTimePicker)
+//   slider.sr            (Slider single/dual plus ProgressBar)
+//   popup.sr             (Popup modal/toast plus Tooltip)
+//   canvas.sr            (Canvas custom vulkan.qs draws)
+//   image.sr             (GuiImageView plus SVGView flat subset)
+//   clipboard.sr         (ClipboardCopyControl one-shot copy)
+//
+// Look, theme, and event rules (from SPEC S7): same pixels everywhere,
+// rounded by default, every control reads the current theme instead of
+// hardcoding channel values at draw sites, and every event handler is a
+// void () callback with zero arguments that reads control state.

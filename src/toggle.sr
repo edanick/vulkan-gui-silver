@@ -1,0 +1,590 @@
+mod export gui;
+
+// toggle.sr -- CheckBox plus RadioButton plus ToggleSwitch.
+//
+// All three controls are pure Silver state plus void () events: no natives,
+// no sibling imports, no region markers. Geometry comes from Control through
+// super(x, y, w, h). CheckBox and RadioButton default to a label-sized rect;
+// ToggleSwitch takes an explicit rect. The frame pump reads drawBg(),
+// drawFg(), drawLine() and fillColor() every frame, resolved live from
+// currentTheme() -- never a hardcoded channel value -- and issues the
+// rounded vulkan.qs draws itself (drawRoundRectStroke, drawRoundRectFill,
+// drawLineSeg, drawText).
+//
+// Event rule: handlers are void () only. They read control state
+// (checked(), selected(), on()) instead of receiving payloads. Programmatic
+// sets (setChecked, setSelected, setOn) notify the stored handler, so
+// scripted and headless drivers observe the same event every user gesture
+// produces. CheckBox.setChecked and ToggleSwitch.setOn fire only on change;
+// RadioButton.setSelected(true) clears same-group peers silently, then
+// selects itself and fires its own handler exactly once.
+//
+// Draw protocol (same as button.sr and box.sr): draw() resolves the current
+// theme into cached GuiColor roles; paintOn() appends outline plus
+// stroke-text verts clamped to staging.length and skipped while hidden;
+// fillOn() appends the triangle-list body; pushSeg() and strokeRect() are
+// thin method wrappers over the vulkan.qs shape emitters so no free
+// function names are spent. CheckBox draws a rounded box plus a two-seg
+// checkmark when checked; RadioButton draws a circle plus a filled dot when
+// selected; ToggleSwitch draws a rounded track plus a sliding knob by state.
+// Hover adds a ring (box, circle, track); disabled dims text through
+// textDim and falls back to surface and border fills.
+//
+// RadioButton groups: every instance registers into the module-global peer
+// list at construction (element stores and push mutate through the handle
+// without reassigning the global, the same pattern theme.sr uses for its
+// live-theme slot). setSelected(true) clears same-group peers -- matched by
+// whole-string == on group() -- silently, then selects itself and fires its
+// own handler exactly once. destroy() is null-safe and idempotent; the peer
+// slot is retained and harmless because a destroyed peer simply reads as
+// unselected.
+
+// Module-global peer registry for radio-group exclusivity. Entries are
+// appended at construction and never removed; destroy() only clears the
+// entry's own selection flag, so every slot stays a valid object.
+RadioButton[] radioGroupPeers = [];
+
+class CheckBox : Control {
+    private string boxText;
+    private bool isChecked;
+    void () changeHandler;
+    private bool hasChange;
+    private bool hovered;
+    GuiColor bg;
+    GuiColor fg;
+    GuiColor line;
+
+    construct(string text) {
+        super(0, 0, 200, 24);
+        this.setPosition(0, 0);
+        this.setSize(200, 24);
+        this.boxText = text;
+        this.isChecked = false;
+        this.changeHandler = (void () { });
+        this.hasChange = false;
+        this.hovered = false;
+        this.draw();
+    }
+
+    public string text() {
+        return this.boxText;
+    }
+
+    public bool checked() {
+        return this.isChecked;
+    }
+
+    public void setChecked(bool v) {
+        if (this.isChecked == v) {
+            return;
+        }
+        this.isChecked = v;
+        if (this.hasChange == true) {
+            if (this.changeHandler != null) {
+                this.changeHandler();
+            }
+        }
+    }
+
+    public void onChange(void () handler) {
+        this.changeHandler = handler;
+        this.hasChange = true;
+    }
+
+    public bool isHovered() {
+        return this.hovered;
+    }
+
+    public void setHovered(bool v) {
+        this.hovered = v;
+    }
+
+    public void draw() {
+        GuiTheme th = currentTheme();
+        if (this.isChecked == true) {
+            this.bg = th.accent();
+        } else {
+            this.bg = th.surface();
+        }
+        if (this.enabled() == false) {
+            this.fg = th.textDim();
+        } else {
+            this.fg = th.foreground();
+        }
+        if (this.enabled() == false) {
+            this.line = th.border();
+        } else {
+            if (this.hovered == true) {
+                this.line = th.accent();
+            } else {
+                if (this.isChecked == true) {
+                    this.line = th.accent();
+                } else {
+                    this.line = th.border();
+                }
+            }
+        }
+    }
+
+    public GuiColor drawBg() {
+        return this.bg;
+    }
+
+    public GuiColor drawFg() {
+        return this.fg;
+    }
+
+    public GuiColor drawLine() {
+        return this.line;
+    }
+
+    public GuiColor fillColor() {
+        GuiTheme look = currentTheme();
+        if (this.isChecked == true) {
+            return look.accent();
+        }
+        return look.surface();
+    }
+
+    int fillOn(int[] staging, int vtx, int fbW, int fbH) {
+        if (this.visible() == false) {
+            return vtx;
+        }
+        return drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+    }
+
+    int pushSeg(int[] staging, int vtx, int cap, int fbW, int fbH, double x0, double y0, double x1, double y1) {
+        return drawLineSeg(staging, vtx, cap, fbW, fbH, x0, y0, x1, y1);
+    }
+
+    int strokeRect(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
+        return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
+    }
+
+    int paintOn(int[] staging, int vtx, int fbW, int fbH) {
+        this.draw();
+        if (this.visible() == false) {
+            return vtx;
+        }
+        int cap = staging.length;
+        if (fbW <= 0) {
+            return vtx;
+        }
+        if (fbH <= 0) {
+            return vtx;
+        }
+        int bx = this.x();
+        int by = this.y();
+        int bw = this.width();
+        int bh = this.height();
+        int boxS = 16;
+        if (bh < 16) {
+            boxS = bh;
+        }
+        if (boxS < 1) {
+            boxS = 1;
+        }
+        int boxX = bx + 2;
+        int boxY = by + bh / 2 - boxS / 2;
+        if (boxY < by) {
+            boxY = by;
+        }
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, boxX, boxY, boxS, boxS, this.cornerRadius());
+        if (this.isChecked == true) {
+            double cx0 = boxX + 3;
+            double cy0 = boxY + 8;
+            double cx1 = boxX + 7;
+            double cy1 = boxY + 12;
+            double cx2 = boxX + 13;
+            double cy2 = boxY + 4;
+            vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, cx0, cy0, cx1, cy1);
+            vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, cx1, cy1, cx2, cy2);
+        }
+        if (this.enabled() == true) {
+            if (this.hovered == true) {
+                vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, boxX - 2, boxY - 2, boxS + 4, boxS + 4, this.cornerRadius());
+            }
+        }
+        int tx = boxX + boxS + 6;
+        int ty = by + bh / 2 - 7;
+        if (ty < by) {
+            ty = by;
+        }
+        vtx = drawText(staging, vtx, this.boxText, tx, ty, 2, fbW, fbH, cap);
+        return vtx;
+    }
+
+    public void destroy() {
+        this.boxText = "";
+        this.isChecked = false;
+        this.changeHandler = (void () { });
+        this.hasChange = false;
+        this.hovered = false;
+        this.draw();
+    }
+}
+
+class RadioButton : Control {
+    private string radioText;
+    private bool isSel;
+    private string groupName;
+    void () selectHandler;
+    private bool hasSelect;
+    private bool hovered;
+    GuiColor bg;
+    GuiColor fg;
+    GuiColor line;
+
+    construct(string text, string group) {
+        super(0, 0, 200, 24);
+        this.setPosition(0, 0);
+        this.setSize(200, 24);
+        this.radioText = text;
+        this.isSel = false;
+        this.groupName = group;
+        this.selectHandler = (void () { });
+        this.hasSelect = false;
+        this.hovered = false;
+        this.draw();
+        radioGroupPeers.push(this);
+    }
+
+    public string text() {
+        return this.radioText;
+    }
+
+    public bool selected() {
+        return this.isSel;
+    }
+
+    public string group() {
+        return this.groupName;
+    }
+
+    public void setSelected(bool v) {
+        if (v) {
+            for (int i = 0; i < radioGroupPeers.length; i++) {
+                RadioButton peer = radioGroupPeers[i];
+                if (peer.group() == this.groupName) {
+                    peer.clearPeerSelection();
+                }
+            }
+            this.isSel = true;
+        } else {
+            this.isSel = false;
+        }
+        if (this.hasSelect == true) {
+            if (this.selectHandler != null) {
+                this.selectHandler();
+            }
+        }
+    }
+
+    // Group-coordination helper: clears this peer without firing its
+    // handler. Called on siblings during setSelected(true); never fires.
+    public void clearPeerSelection() {
+        this.isSel = false;
+    }
+
+    public void onSelect(void () handler) {
+        this.selectHandler = handler;
+        this.hasSelect = true;
+    }
+
+    public bool isHovered() {
+        return this.hovered;
+    }
+
+    public void setHovered(bool v) {
+        this.hovered = v;
+    }
+
+    public void draw() {
+        GuiTheme th = currentTheme();
+        if (this.isSel == true) {
+            this.bg = th.accent();
+        } else {
+            this.bg = th.surface();
+        }
+        if (this.enabled() == false) {
+            this.fg = th.textDim();
+        } else {
+            this.fg = th.foreground();
+        }
+        if (this.enabled() == false) {
+            this.line = th.border();
+        } else {
+            if (this.hovered == true) {
+                this.line = th.accent();
+            } else {
+                if (this.isSel == true) {
+                    this.line = th.accent();
+                } else {
+                    this.line = th.border();
+                }
+            }
+        }
+    }
+
+    public GuiColor drawBg() {
+        return this.bg;
+    }
+
+    public GuiColor drawFg() {
+        return this.fg;
+    }
+
+    public GuiColor drawLine() {
+        return this.line;
+    }
+
+    public GuiColor fillColor() {
+        GuiTheme look = currentTheme();
+        if (this.isSel == true) {
+            return look.accent();
+        }
+        return look.surface();
+    }
+
+    int fillOn(int[] staging, int vtx, int fbW, int fbH) {
+        if (this.visible() == false) {
+            return vtx;
+        }
+        return drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+    }
+
+    int pushSeg(int[] staging, int vtx, int cap, int fbW, int fbH, double x0, double y0, double x1, double y1) {
+        return drawLineSeg(staging, vtx, cap, fbW, fbH, x0, y0, x1, y1);
+    }
+
+    int strokeRect(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
+        return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
+    }
+
+    int paintOn(int[] staging, int vtx, int fbW, int fbH) {
+        this.draw();
+        if (this.visible() == false) {
+            return vtx;
+        }
+        int cap = staging.length;
+        if (fbW <= 0) {
+            return vtx;
+        }
+        if (fbH <= 0) {
+            return vtx;
+        }
+        int bx = this.x();
+        int by = this.y();
+        int bw = this.width();
+        int bh = this.height();
+        int dotS = 16;
+        if (bh < 16) {
+            dotS = bh;
+        }
+        if (dotS < 1) {
+            dotS = 1;
+        }
+        int dotX = bx + 2;
+        int dotY = by + bh / 2 - dotS / 2;
+        if (dotY < by) {
+            dotY = by;
+        }
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, dotX, dotY, dotS, dotS, this.cornerRadius());
+        if (this.isSel == true) {
+            int inS = dotS / 2;
+            if (inS < 1) {
+                inS = 1;
+            }
+            int inX = dotX + dotS / 2 - inS / 2;
+            int inY = dotY + dotS / 2 - inS / 2;
+            vtx = drawRoundRectFill(staging, vtx, cap, fbW, fbH, inX, inY, inS, inS, inS / 2);
+        }
+        if (this.enabled() == true) {
+            if (this.hovered == true) {
+                vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, dotX - 2, dotY - 2, dotS + 4, dotS + 4, this.cornerRadius());
+            }
+        }
+        int tx = dotX + dotS + 6;
+        int ty = by + bh / 2 - 7;
+        if (ty < by) {
+            ty = by;
+        }
+        vtx = drawText(staging, vtx, this.radioText, tx, ty, 2, fbW, fbH, cap);
+        return vtx;
+    }
+
+    public void destroy() {
+        this.isSel = false;
+        this.selectHandler = (void () { });
+        this.hasSelect = false;
+        this.hovered = false;
+        this.draw();
+    }
+}
+
+class ToggleSwitch : Control {
+    private bool isOn;
+    void () toggleHandler;
+    private bool hasToggle;
+    private bool hovered;
+    GuiColor bg;
+    GuiColor fg;
+    GuiColor line;
+
+    construct(int x, int y, int w, int h) {
+        super(x, y, w, h);
+        this.setPosition(x, y);
+        this.setSize(w, h);
+        this.isOn = false;
+        this.toggleHandler = (void () { });
+        this.hasToggle = false;
+        this.hovered = false;
+        this.draw();
+    }
+
+    public bool on() {
+        return this.isOn;
+    }
+
+    public void setOn(bool v) {
+        if (this.isOn == v) {
+            return;
+        }
+        this.isOn = v;
+        if (this.hasToggle == true) {
+            if (this.toggleHandler != null) {
+                this.toggleHandler();
+            }
+        }
+    }
+
+    public void onToggle(void () handler) {
+        this.toggleHandler = handler;
+        this.hasToggle = true;
+    }
+
+    public bool isHovered() {
+        return this.hovered;
+    }
+
+    public void setHovered(bool v) {
+        this.hovered = v;
+    }
+
+    public void draw() {
+        GuiTheme th = currentTheme();
+        if (this.isOn == true) {
+            this.bg = th.accent();
+        } else {
+            this.bg = th.surface();
+        }
+        if (this.enabled() == false) {
+            this.fg = th.textDim();
+        } else {
+            this.fg = th.foreground();
+        }
+        if (this.enabled() == false) {
+            this.line = th.border();
+        } else {
+            if (this.hovered == true) {
+                this.line = th.accent();
+            } else {
+                if (this.isOn == true) {
+                    this.line = th.accent();
+                } else {
+                    this.line = th.border();
+                }
+            }
+        }
+    }
+
+    public GuiColor drawBg() {
+        return this.bg;
+    }
+
+    public GuiColor drawFg() {
+        return this.fg;
+    }
+
+    public GuiColor drawLine() {
+        return this.line;
+    }
+
+    public GuiColor fillColor() {
+        GuiTheme look = currentTheme();
+        if (this.isOn == true) {
+            return look.accent();
+        }
+        return look.surface();
+    }
+
+    int fillOn(int[] staging, int vtx, int fbW, int fbH) {
+        if (this.visible() == false) {
+            return vtx;
+        }
+        return drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+    }
+
+    int pushSeg(int[] staging, int vtx, int cap, int fbW, int fbH, double x0, double y0, double x1, double y1) {
+        return drawLineSeg(staging, vtx, cap, fbW, fbH, x0, y0, x1, y1);
+    }
+
+    int strokeRect(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
+        return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
+    }
+
+    int paintOn(int[] staging, int vtx, int fbW, int fbH) {
+        this.draw();
+        if (this.visible() == false) {
+            return vtx;
+        }
+        int cap = staging.length;
+        if (fbW <= 0) {
+            return vtx;
+        }
+        if (fbH <= 0) {
+            return vtx;
+        }
+        int bx = this.x();
+        int by = this.y();
+        int bw = this.width();
+        int bh = this.height();
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, bw, bh, this.cornerRadius());
+        int knobS = bh - 4;
+        if (knobS < 1) {
+            knobS = 1;
+        }
+        if (knobS > bw - 4) {
+            knobS = bw - 4;
+        }
+        if (knobS < 1) {
+            knobS = 1;
+        }
+        int knobY = by + 2;
+        if (knobY < by) {
+            knobY = by;
+        }
+        int knobX = bx + 2;
+        if (this.isOn == true) {
+            knobX = bx + bw - knobS - 2;
+            if (knobX < bx) {
+                knobX = bx;
+            }
+        }
+        vtx = drawRoundRectFill(staging, vtx, cap, fbW, fbH, knobX, knobY, knobS, knobS, knobS / 2);
+        if (this.enabled() == true) {
+            if (this.hovered == true) {
+                vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, bw, bh, this.cornerRadius());
+            }
+        }
+        return vtx;
+    }
+
+    public void destroy() {
+        this.isOn = false;
+        this.toggleHandler = (void () { });
+        this.hasToggle = false;
+        this.hovered = false;
+        this.draw();
+    }
+}

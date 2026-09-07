@@ -1,0 +1,155 @@
+mod export gui;
+
+// theme.sr -- GuiTheme look data plus the Dark/Light palettes, the default
+// metrics, and the live-theme slot.
+//
+// Same pixels everywhere: every control reads the current theme instead
+// of hardcoding channel values at draw sites. This file holds the ONLY
+// hardcoded channel values in the look layer (the two palette factories
+// below); everything downstream goes through currentTheme().
+//
+// Theme detection runs ONCE at app start: detectSystemTheme() performs no
+// OS calls of any kind and returns the compiled-in default, which the
+// caller may override with setTheme(). There is no per-frame OS query and
+// no OS-name branching anywhere in this library.
+//
+// Live-theme storage: module globals are read-only (assigning one from a
+// function is a compile error), so the live theme sits in a one-slot
+// object array. Element stores and push mutate through the handle without
+// reassigning the global, which compiles and runs. currentTheme() falls
+// back to a fresh dark theme while the slot is empty, so it never fails.
+
+class GuiTheme {
+    private string tname;
+    private GuiColor tbg;
+    private GuiColor tfg;
+    private GuiColor taccent;
+    private GuiColor tsurface;
+    private GuiColor tborder;
+    private GuiColor tdim;
+
+    construct(string name) {
+        this.tname = name;
+        if (name == "light") {
+            this.tbg = new GuiColor(245, 245, 245, 255);
+            this.tfg = new GuiColor(30, 30, 30, 255);
+            this.taccent = new GuiColor(0, 120, 215, 255);
+            this.tsurface = new GuiColor(255, 255, 255, 255);
+            this.tborder = new GuiColor(200, 200, 200, 255);
+            this.tdim = new GuiColor(110, 110, 118, 255);
+        } else {
+            this.tbg = new GuiColor(18, 18, 20, 255);
+            this.tfg = new GuiColor(242, 242, 242, 255);
+            this.taccent = new GuiColor(0, 120, 215, 255);
+            this.tsurface = new GuiColor(30, 30, 36, 255);
+            this.tborder = new GuiColor(58, 58, 68, 255);
+            this.tdim = new GuiColor(154, 154, 165, 255);
+        }
+    }
+
+    public GuiColor background() { return this.tbg; }
+
+    public GuiColor foreground() { return this.tfg; }
+
+    public GuiColor accent() { return this.taccent; }
+
+    public GuiColor surface() { return this.tsurface; }
+
+    public GuiColor border() { return this.tborder; }
+
+    public GuiColor textDim() { return this.tdim; }
+
+    public string name() { return this.tname; }
+
+    public bool isDark() {
+        if (this.tname == "dark") { return true; }
+        return false;
+    }
+
+    public void setBackground(GuiColor c) { this.tbg = c; }
+
+    public void setForeground(GuiColor c) { this.tfg = c; }
+
+    public void setAccent(GuiColor c) { this.taccent = c; }
+
+    public void setSurface(GuiColor c) { this.tsurface = c; }
+
+    public void setBorder(GuiColor c) { this.tborder = c; }
+
+    public void setTextDim(GuiColor c) { this.tdim = c; }
+}
+
+public GuiTheme themeDark() {
+    return new GuiTheme("dark");
+}
+
+public GuiTheme themeLight() {
+    return new GuiTheme("light");
+}
+
+public GuiTheme detectSystemTheme() {
+    return themeDark();
+}
+
+GuiTheme[] guiThemeSlot = [];
+
+public void setTheme(GuiTheme t) {
+    if (guiThemeSlot.length == 0) {
+        guiThemeSlot.push(t);
+    } else {
+        guiThemeSlot[0] = t;
+    }
+}
+
+public GuiTheme currentTheme() {
+    if (guiThemeSlot.length == 0) {
+        return themeDark();
+    }
+    return guiThemeSlot[0];
+}
+
+// Live corner-radius default, stored the same one-slot way the live theme
+// is (module globals are read-only, so the value cannot live in
+// GUI_CORNER_RADIUS itself). Empty slot means "nobody overrode it", which
+// reads back as the compiled-in GUI_CORNER_RADIUS.
+int[] guiRadiusSlot = [];
+
+// Re-skin every control that has not set its own radius. Negative values
+// clamp to 0 (square); the emitters clamp the upper end per rect, so an
+// oversized radius simply gives the roundest shape that rect allows.
+public void setDefaultCornerRadius(int r) {
+    if (r < 0) {
+        r = 0;
+    }
+    if (guiRadiusSlot.length == 0) {
+        guiRadiusSlot.push(r);
+    } else {
+        guiRadiusSlot[0] = r;
+    }
+}
+
+// Radius a control uses when it has no override of its own.
+public int defaultCornerRadius() {
+    if (guiRadiusSlot.length == 0) {
+        return GUI_CORNER_RADIUS;
+    }
+    return guiRadiusSlot[0];
+}
+
+// ---- Default look metrics (data, not draw code) ----
+// Corner radius, padding, border width, focus ring, and font sizes are
+// constants here so every control shares one look. Read-only int
+// globals: constness by construction.
+
+// Compiled-in corner radius. 8px reads as a soft modern control corner
+// without rounding a 30px-tall field into a pill. It is only the DEFAULT --
+// setDefaultCornerRadius() re-skins every control at once, and
+// Control.setCornerRadius() overrides a single one. vulkan.qs draws the
+// corner as a true circular arc, two subdivisions per pixel of radius, and
+// clamps it to half the shorter side so short controls degrade gracefully.
+int GUI_CORNER_RADIUS = 8;
+int GUI_PADDING = 8;
+int GUI_BORDER_WIDTH = 1;
+int GUI_FOCUS_WIDTH = 2;
+int GUI_FONT_SIZE = 14;
+int GUI_TITLE_SIZE = 18;

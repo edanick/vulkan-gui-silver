@@ -1,0 +1,428 @@
+mod export gui;
+
+// popup.sr -- Popup (modal dialog plus centered toast in one class) plus
+// Tooltip.
+//
+// Both controls are pure Silver state plus void () events: no natives, no
+// sibling imports, no region markers. Popup defaults to a modal dialog
+// rect (360x160); Tooltip defaults to a small floating rect (200x40) that
+// follows its target at pump time. Every fill color is resolved from
+// currentTheme() every frame -- never a hardcoded channel value -- and the
+// pump issues the rounded vulkan.qs draws itself through paintOn().
+// Draw helpers are methods (receiver dispatch, no global-name cost); this
+// file declares no free functions at all.
+//
+// Popup lifetime: showModal() and showToast(ms) raise the popup;
+// dismiss() lowers it and fires onDismiss exactly once per raise, so
+// repeated dismiss() calls are safe no-ops (null-safe, idempotent).
+// showToast clamps negative durations to zero; the millisecond count stays
+// readable through toastMillis() for the pump. modal()/setModal() flip the
+// kind without raising or lowering; shown() reads the raised flag.
+// dismissOnBackdrop()/setDismissOnBackdrop() arm backdrop-click close for
+// non-modal popups only: pressBackdrop() (alias clickBackdrop()) dismisses
+// a shown non-modal popup while the arm holds, and is a silent no-op
+// otherwise. dimBackdrop() (alias hasBackdrop()) is the dim-backdrop flag
+// the pump reads: true only while a modal popup is raised. centerOn()
+// parks the box centered in the given screen, clamped to the origin.
+// Tooltip has no events: showTip() and hideTip() only flip visibility read
+// through tipVisible(). attach() records the target (null clears it),
+// attached() reads the link, and placeAbove() parks the tip above its
+// target with a gap, flipping below when no room holds above.
+
+class Popup : Control {
+    private string noteText;
+    private bool modalFlag;
+    private bool shownFlag;
+    private int toastMs;
+    void () dismissHandler;
+    private bool hasDismiss;
+    private bool backdropClose;
+    private GuiColor bg;
+    private GuiColor fg;
+    private GuiColor line;
+
+    construct(string text) {
+        super(0, 0, 360, 160);
+        this.setPosition(0, 0);
+        this.setSize(360, 160);
+        this.noteText = text;
+        this.modalFlag = true;
+        this.shownFlag = false;
+        this.toastMs = 0;
+        this.dismissHandler = (void () { });
+        this.hasDismiss = false;
+        this.backdropClose = false;
+        this.draw();
+    }
+
+    public string text() {
+        return this.noteText;
+    }
+
+    public void setText(string t) {
+        this.noteText = t;
+    }
+
+    public void showModal() {
+        this.modalFlag = true;
+        this.shownFlag = true;
+    }
+
+    public void showToast(int ms) {
+        if (ms < 0) {
+            ms = 0;
+        }
+        this.modalFlag = false;
+        this.shownFlag = true;
+        this.toastMs = ms;
+    }
+
+    public void dismiss() {
+        if (this.shownFlag == false) {
+            return;
+        }
+        this.shownFlag = false;
+        if (this.hasDismiss == true) {
+            if (this.dismissHandler != null) {
+                this.dismissHandler();
+            }
+        }
+    }
+
+    public bool modal() {
+        return this.modalFlag;
+    }
+
+    public void setModal(bool v) {
+        this.modalFlag = v;
+    }
+
+    public bool shown() {
+        return this.shownFlag;
+    }
+
+    public int toastMillis() {
+        return this.toastMs;
+    }
+
+    public void onDismiss(void () handler) {
+        this.dismissHandler = handler;
+        this.hasDismiss = true;
+    }
+
+    public bool dismissOnBackdrop() {
+        return this.backdropClose;
+    }
+
+    public void setDismissOnBackdrop(bool v) {
+        this.backdropClose = v;
+    }
+
+    public void pressBackdrop() {
+        if (this.shownFlag == false) {
+            return;
+        }
+        if (this.modalFlag == true) {
+            return;
+        }
+        if (this.backdropClose == false) {
+            return;
+        }
+        this.dismiss();
+    }
+
+    public void clickBackdrop() {
+        this.pressBackdrop();
+    }
+
+    public bool dimBackdrop() {
+        if (this.shownFlag == false) {
+            return false;
+        }
+        if (this.modalFlag == false) {
+            return false;
+        }
+        return true;
+    }
+
+    public bool hasBackdrop() {
+        return this.dimBackdrop();
+    }
+
+    public void centerOn(int screenW, int screenH) {
+        int nx = (screenW - this.width()) / 2;
+        int ny = (screenH - this.height()) / 2;
+        if (nx < 0) {
+            nx = 0;
+        }
+        if (ny < 0) {
+            ny = 0;
+        }
+        this.setPosition(nx, ny);
+    }
+
+    public void draw() {
+        GuiTheme th = currentTheme();
+        if (this.modalFlag == true) {
+            this.bg = th.surface();
+        } else {
+            this.bg = th.background();
+        }
+        if (this.enabled() == false) {
+            this.fg = th.textDim();
+        } else {
+            this.fg = th.foreground();
+        }
+        if (this.modalFlag == true) {
+            this.line = th.accent();
+        } else {
+            this.line = th.border();
+        }
+    }
+
+    public GuiColor drawBg() {
+        return this.bg;
+    }
+
+    public GuiColor drawFg() {
+        return this.fg;
+    }
+
+    public GuiColor drawLine() {
+        return this.line;
+    }
+
+    public GuiColor fillColor() {
+        GuiTheme active = currentTheme();
+        if (this.modalFlag == true) {
+            return active.surface();
+        }
+        return active.background();
+    }
+
+    public int fillOn(int[] staging, int vtx, int fbW, int fbH) {
+        if (this.visible() == false) {
+            return vtx;
+        }
+        if (this.shownFlag == false) {
+            return vtx;
+        }
+        return drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+    }
+
+    public int pushSeg(int[] staging, int vtx, int cap, int fbW, int fbH, double x0, double y0, double x1, double y1) {
+        return drawLineSeg(staging, vtx, cap, fbW, fbH, x0, y0, x1, y1);
+    }
+
+    public int strokeRect(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
+        return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
+    }
+
+    public int paintOn(int[] staging, int vtx, int fbW, int fbH) {
+        this.draw();
+        if (this.visible() == false) {
+            return vtx;
+        }
+        if (this.shownFlag == false) {
+            return vtx;
+        }
+        int cap = staging.length;
+        if (fbW <= 0) {
+            return vtx;
+        }
+        if (fbH <= 0) {
+            return vtx;
+        }
+        int bx = this.x();
+        int by = this.y();
+        int bw = this.width();
+        int bh = this.height();
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, bw, bh, this.cornerRadius());
+        string cur = this.noteText;
+        int textLen = cur.length;
+        int fontSize = GUI_FONT_SIZE;
+        int textW = textLen * fontSize * 6 / 10;
+        int tx = bx + (bw - textW) / 2;
+        if (tx < bx + GUI_PADDING) {
+            tx = bx + GUI_PADDING;
+        }
+        int ty = by + (bh - fontSize) / 2;
+        if (ty < by) {
+            ty = by;
+        }
+        vtx = drawText(staging, vtx, cur, tx, ty, 2, fbW, fbH, cap);
+        return vtx;
+    }
+
+    public void destroy() {
+        this.noteText = "";
+        this.modalFlag = true;
+        this.shownFlag = false;
+        this.toastMs = 0;
+        this.dismissHandler = (void () { });
+        this.hasDismiss = false;
+        this.backdropClose = false;
+        this.draw();
+    }
+}
+
+class Tooltip : Control {
+    private string tipText;
+    private Control tipTarget;
+    private bool hasTarget;
+    private bool tipShown;
+    private GuiColor bg;
+    private GuiColor fg;
+    private GuiColor line;
+
+    construct(string text) {
+        super(0, 0, 200, 40);
+        this.setPosition(0, 0);
+        this.setSize(200, 40);
+        this.tipText = text;
+        this.hasTarget = false;
+        this.tipShown = false;
+        this.draw();
+    }
+
+    public void attach(Control target) {
+        if (target == null) {
+            this.hasTarget = false;
+            return;
+        }
+        this.tipTarget = target;
+        this.hasTarget = true;
+    }
+
+    public bool attached() {
+        return this.hasTarget;
+    }
+
+    public string text() {
+        return this.tipText;
+    }
+
+    public void setText(string t) {
+        this.tipText = t;
+    }
+
+    public void showTip() {
+        this.tipShown = true;
+    }
+
+    public void hideTip() {
+        this.tipShown = false;
+    }
+
+    public bool tipVisible() {
+        return this.tipShown;
+    }
+
+    public bool placeAbove(Control target, int screenH) {
+        if (target == null) {
+            return false;
+        }
+        int gap = 6;
+        int tx = target.x();
+        int ty = target.y();
+        int th = target.height();
+        int aboveY = ty - this.height() - gap;
+        if (aboveY >= 0) {
+            this.setPosition(tx, aboveY);
+            return true;
+        } else {
+            int belowY = ty + th + gap;
+            if (screenH > 0) {
+                if (belowY + this.height() > screenH) {
+                    belowY = screenH - this.height();
+                    if (belowY < 0) {
+                        belowY = 0;
+                    }
+                }
+            }
+            this.setPosition(tx, belowY);
+            return false;
+        }
+    }
+
+    public void draw() {
+        GuiTheme th = currentTheme();
+        this.bg = th.surface();
+        if (this.enabled() == false) {
+            this.fg = th.textDim();
+        } else {
+            this.fg = th.foreground();
+        }
+        this.line = th.border();
+    }
+
+    public GuiColor drawBg() {
+        return this.bg;
+    }
+
+    public GuiColor drawFg() {
+        return this.fg;
+    }
+
+    public GuiColor drawLine() {
+        return this.line;
+    }
+
+    public GuiColor fillColor() {
+        GuiTheme active = currentTheme();
+        return active.surface();
+    }
+
+    public int fillOn(int[] staging, int vtx, int fbW, int fbH) {
+        if (this.visible() == false) {
+            return vtx;
+        }
+        if (this.tipShown == false) {
+            return vtx;
+        }
+        return drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+    }
+
+    public int pushSeg(int[] staging, int vtx, int cap, int fbW, int fbH, double x0, double y0, double x1, double y1) {
+        return drawLineSeg(staging, vtx, cap, fbW, fbH, x0, y0, x1, y1);
+    }
+
+    public int strokeRect(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
+        return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
+    }
+
+    public int paintOn(int[] staging, int vtx, int fbW, int fbH) {
+        this.draw();
+        if (this.visible() == false) {
+            return vtx;
+        }
+        if (this.tipShown == false) {
+            return vtx;
+        }
+        int cap = staging.length;
+        if (fbW <= 0) {
+            return vtx;
+        }
+        if (fbH <= 0) {
+            return vtx;
+        }
+        int bx = this.x();
+        int by = this.y();
+        int bw = this.width();
+        int bh = this.height();
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, bw, bh, this.cornerRadius());
+        int ty = by + bh / 2 - 7;
+        if (ty < by) {
+            ty = by;
+        }
+        vtx = drawText(staging, vtx, this.tipText, bx + GUI_PADDING, ty, 2, fbW, fbH, cap);
+        return vtx;
+    }
+
+    public void destroy() {
+        this.tipText = "";
+        this.hasTarget = false;
+        this.tipShown = false;
+        this.draw();
+    }
+}

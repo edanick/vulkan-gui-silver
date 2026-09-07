@@ -1,0 +1,209 @@
+mod export gui;
+
+// button.sr -- GuiButton: rounded, theme-driven push button.
+//
+// Depends ONLY on SPEC S6 foundations (Control, GuiColor, GuiTheme,
+// currentTheme()) plus the vulkan.qs API (drawRoundRectStroke, drawRoundRectFill, drawText, drawLineSeg). No sibling
+// imports: the gui.qs bundle merges every src/*.sr flat. No #on regions,
+// no os.name(), no vk* grants, no new natives. This file declares no free
+// functions at all; draw helpers are methods (receiver dispatch, no
+// global-name cost).
+//
+// Events are void ()-only (DOCS/259): onClick stores the handler address plus
+// a bool-guard flag and click() invokes it with zero arguments; handlers read
+// text()/isHovered()/isPressed()/isFocused() instead of receiving payloads.
+// Disabled buttons never fire: click() returns early while enabled() is false.
+// Same draw protocol as box.sr: draw() resolves theme roles, paintOn()
+// appends outline + stroke-text verts clamped to staging.length, fillOn()
+// appends the triangle-list body, pushSeg/cornerSeg/strokeRect are thin
+// method wrappers over the vulkan.qs shape emitters.
+//
+// Theme roles (every channel comes from currentTheme(), never a hardcoded
+// RGB literal): default surface fill + accent border + foreground label;
+// hover accent-tinted fill (accent/surface midpoint, derived per channel) +
+// accent border + foreground label; pressed accent fill + background-colored
+// label + accent border; disabled surface fill + textDim label + accent
+// border + no events; focused draws a second accent outline ring outside the
+// body via cornerSeg. Corners use cornerRadius() (the GUI_CORNER_RADIUS
+// default until overridden) and insets use GUI_PADDING/GUI_FOCUS_WIDTH.
+//
+// Label placement: vertically centered via (bh - GUI_FONT_SIZE) / 2 and
+// horizontally centered via an approximate text width of
+// 0.6 * fontSize per char (textW = len * fontSize * 6 / 10), clamped to a
+// GUI_PADDING minimum inset so narrow buttons keep text off the edge.
+//
+// Memory safety: no buffers to over-allocate here; destroy() is an
+// unconditional teardown block (clears text, resets the handler to an empty
+// body, drops the guard flag and all state flags, re-resolves theme colors)
+// so it is null-safe and idempotent across partial setup and repeat calls.
+// Style: nested ifs only (never else-if chains), no field-increment counters,
+// whole-string checks only, string length bound to locals before use.
+
+class GuiButton : Control {
+    string value;
+    void () clickCb;
+    bool hasClick;
+    bool hovered;
+    bool pressed;
+    bool focused;
+    GuiColor bg;
+    GuiColor fg;
+    GuiColor line;
+    construct(string text) {
+        super(0, 0, 120, 32);
+        this.setPosition(0, 0);
+        this.setSize(120, 32);
+        this.value = text;
+        this.clickCb = (void () { });
+        this.hasClick = false;
+        this.hovered = false;
+        this.pressed = false;
+        this.focused = false;
+        this.draw();
+    }
+    string text() {
+        return this.value;
+    }
+    void setText(string t) {
+        this.value = t;
+    }
+    void onClick(void () handler) {
+        this.clickCb = handler;
+        this.hasClick = true;
+    }
+    void click() {
+        if (this.enabled() == false) {
+            return;
+        }
+        if (this.hasClick == false) {
+            return;
+        }
+        this.clickCb();
+    }
+    bool isHovered() {
+        return this.hovered;
+    }
+    void setHovered(bool v) {
+        this.hovered = v;
+    }
+    bool isPressed() {
+        return this.pressed;
+    }
+    void setPressed(bool v) {
+        this.pressed = v;
+    }
+    bool isFocused() {
+        return this.focused;
+    }
+    void setFocused(bool v) {
+        this.focused = v;
+    }
+    void draw() {
+        GuiTheme th = currentTheme();
+        if (this.enabled() == false) {
+            this.bg = th.surface();
+            this.fg = th.textDim();
+            this.line = th.accent();
+        } else {
+            if (this.pressed == true) {
+                this.bg = th.accent();
+                this.fg = th.background();
+                this.line = th.accent();
+            } else {
+                if (this.hovered == true) {
+                    GuiColor acc = th.accent();
+                    GuiColor surf = th.surface();
+                    int tintR = (acc.r() + surf.r()) / 2;
+                    int tintG = (acc.g() + surf.g()) / 2;
+                    int tintB = (acc.b() + surf.b()) / 2;
+                    int tintA = (acc.a() + surf.a()) / 2;
+                    this.bg = new GuiColor(tintR, tintG, tintB, tintA);
+                    this.fg = th.foreground();
+                    this.line = th.accent();
+                } else {
+                    this.bg = th.surface();
+                    this.fg = th.foreground();
+                    this.line = th.accent();
+                }
+            }
+        }
+    }
+    GuiColor drawBg() {
+        return this.bg;
+    }
+    GuiColor drawFg() {
+        return this.fg;
+    }
+    GuiColor drawLine() {
+        return this.line;
+    }
+
+    // Solid body of this control for the fill pass: the same watertight
+    // perimeter strokeRect outlines, emitted as triangle-list vertices.
+    int fillOn(int[] staging, int vtx, int fbW, int fbH) {
+        if (this.visible() == false) {
+            return vtx;
+        }
+        return drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+    }
+    int pushSeg(int[] staging, int vtx, int cap, int fbW, int fbH, double x0, double y0, double x1, double y1) {
+        return drawLineSeg(staging, vtx, cap, fbW, fbH, x0, y0, x1, y1);
+    }
+    int strokeRect(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
+        return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
+    }
+    int cornerSeg(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
+        return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
+    }
+    int paintOn(int[] staging, int vtx, int fbW, int fbH) {
+        this.draw();
+        if (this.visible() == false) {
+            return vtx;
+        }
+        int cap = staging.length;
+        if (fbW <= 0) {
+            return vtx;
+        }
+        if (fbH <= 0) {
+            return vtx;
+        }
+        int bx = this.x();
+        int by = this.y();
+        int bw = this.width();
+        int bh = this.height();
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, bw, bh, this.cornerRadius());
+        // Approximate center: text width ~= len * 0.6 * fontSize per char.
+        string cur = this.value;
+        int textLen = cur.length;
+        int fontSize = GUI_FONT_SIZE;
+        int textW = textLen * fontSize * 6 / 10;
+        int tx = bx + (bw - textW) / 2;
+        if (tx < bx + GUI_PADDING) {
+            tx = bx + GUI_PADDING;
+        }
+        int ty = by + (bh - fontSize) / 2;
+        if (ty < by) {
+            ty = by;
+        }
+        vtx = drawText(staging, vtx, cur, tx, ty, 2, fbW, fbH, cap);
+        if (this.focused == true) {
+            if (this.enabled() == true) {
+                int fx = bx - GUI_FOCUS_WIDTH;
+                int fy = by - GUI_FOCUS_WIDTH;
+                int fw = bw + GUI_FOCUS_WIDTH * 2;
+                int fh = bh + GUI_FOCUS_WIDTH * 2;
+                vtx = this.cornerSeg(staging, vtx, cap, fbW, fbH, fx, fy, fw, fh, this.cornerRadius());
+            }
+        }
+        return vtx;
+    }
+    void destroy() {
+        this.value = "";
+        this.clickCb = (void () { });
+        this.hasClick = false;
+        this.hovered = false;
+        this.pressed = false;
+        this.focused = false;
+        this.draw();
+    }
+}

@@ -1,0 +1,52 @@
+mod export gui;
+
+// app.sr -- GuiApp: event loop, start-up theme detection, frame pump.
+//
+// detectSystemTheme() runs ONCE per app, on the first run() call, and the
+// result is installed with setTheme() so every control reads live theme
+// data from currentTheme() afterwards; nothing queries the OS per frame
+// and nothing branches on an OS name. Later run() calls reuse the live
+// theme (a consumer override via setTheme() survives).
+//
+// run() pumps until quit() is called or no window is visible: each pass
+// fires the onFrame handler (when set) and then counts visible windows
+// through guiWindowVisibleCount(). With zero windows run() returns at
+// once, so headless layout tests (geometry/theme/trees, no natives) exit
+// without hanging. The per-window draw and native event work inside each
+// pass goes through vulkan.qs plus the manifest-declared windowing module;
+// this file declares NO natives, NO vk* grants, and NO imports.
+//
+// Handler reachability: anonymous void () bodies cannot capture locals,
+// so handlers touch the app through a module-global handle (method calls
+// through the handle mutate fine; only global reassignment is forbidden).
+
+class GuiApp {
+    private bool quitFlag;
+    private bool themeDone;
+    void () frameHandler;
+    private bool hasFrame;
+
+    construct() {
+        this.quitFlag = false;
+        this.themeDone = false;
+        this.hasFrame = false;
+    }
+
+    public void run() {
+        if (this.themeDone == false) {
+            setTheme(detectSystemTheme());
+            this.themeDone = true;
+        }
+        while (this.quitFlag == false) {
+            if (this.hasFrame) { this.frameHandler(); }
+            if (guiWindowVisibleCount() == 0) { this.quitFlag = true; }
+        }
+    }
+
+    public void quit() { this.quitFlag = true; }
+
+    public void onFrame(void () handler) {
+        this.frameHandler = handler;
+        this.hasFrame = true;
+    }
+}

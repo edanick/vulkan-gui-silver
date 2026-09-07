@@ -1,0 +1,61 @@
+mod export gui;
+
+// color.sr -- GuiColor look data plus the rgb()/rgba() helpers.
+//
+// A color is four clamped 0..255 channels. The constructor clamps every
+// channel into range, so out-of-range input is safe by construction and
+// every instance is always drawable. Pure Silver: no natives here.
+
+class GuiColor {
+    private int cr;
+    private int cg;
+    private int cb;
+    private int ca;
+
+    construct(int r, int g, int b, int a) {
+        if (r < 0) { r = 0; }
+        if (r > 255) { r = 255; }
+        if (g < 0) { g = 0; }
+        if (g > 255) { g = 255; }
+        if (b < 0) { b = 0; }
+        if (b > 255) { b = 255; }
+        if (a < 0) { a = 0; }
+        if (a > 255) { a = 255; }
+        this.cr = r;
+        this.cg = g;
+        this.cb = b;
+        this.ca = a;
+    }
+
+    public int r() { return this.cr; }
+
+    public int g() { return this.cg; }
+
+    public int b() { return this.cb; }
+
+    public int a() { return this.ca; }
+
+    public string toHex() {
+        return "#" + guiColorHexByte(this.cr) + guiColorHexByte(this.cg) + guiColorHexByte(this.cb) + guiColorHexByte(this.ca);
+    }
+}
+
+public GuiColor rgb(int r, int g, int b) {
+    return new GuiColor(r, g, b, 255);
+}
+
+public GuiColor rgba(int r, int g, int b, int a) {
+    return new GuiColor(r, g, b, a);
+}
+
+// One channel value as two lowercase hex digits. Internal helper: the
+// gui-prefixed name keeps it out of every other module's way under the
+// flat-dispatch rule (no other module may declare this name).
+public string guiColorHexByte(int v) {
+    string digits = "0123456789abcdef";
+    int hi = (v >> 4) & 15;
+    int lo = v & 15;
+    string hc = digits[hi];
+    string lc = digits[lo];
+    return hc + lc;
+}

@@ -1,0 +1,226 @@
+mod export gui;
+
+// clipboard.sr -- ClipboardCopyControl: one-shot copy staging, button-like.
+//
+// Pure Silver state plus a void () event: no natives, no sibling imports,
+// no region markers, and NO clipboard monitoring of any kind. copy() is a
+// single one-shot stage: it snapshots the current text into lastCopy(),
+// raises didCopy(), and fires the onCopy handler, which reads control
+// state (text(), lastCopy()) instead of receiving a payload. The frame
+// pump (or windowing layer) flushes lastCopy() to the OS clipboard once
+// per copy; nothing here polls or watches the clipboard. clearDidCopy()
+// lowers the confirmation flash while keeping lastCopy() readable, so the
+// pump never loses a staged payload.
+//
+// Look: a button-like rounded control with a copy icon-ish glyph (two
+// overlapping sheet outlines at the leading edge) plus a text label. While
+// didCopy() holds, the label shows the "copied" confirmation until cleared.
+// Hover/pressed tints match GuiButton (accent fill, theme-contrast text).
+// Every fill color is resolved live from currentTheme() every frame --
+// never a hardcoded channel value -- and the pump issues the rounded
+// vulkan.qs draws itself through paintOn() (see Canvas onDraw).
+
+class ClipboardCopyControl : Control {
+    private string storedText;
+    private string lastCopied;
+    private bool copiedOnce;
+    void () copyHandler;
+    private bool hasCopy;
+    private bool hovered;
+    private bool pressed;
+    private GuiColor bg;
+    private GuiColor fg;
+    private GuiColor line;
+
+    construct(string text) {
+        super(0, 0, 220, 32);
+        this.setPosition(0, 0);
+        this.setSize(220, 32);
+        this.storedText = text;
+        this.lastCopied = "";
+        this.copiedOnce = false;
+        this.copyHandler = (void () { });
+        this.hasCopy = false;
+        this.hovered = false;
+        this.pressed = false;
+        this.draw();
+    }
+
+    public string text() {
+        return this.storedText;
+    }
+
+    public void setText(string t) {
+        this.storedText = t;
+    }
+
+    public void copy() {
+        this.lastCopied = this.storedText;
+        this.copiedOnce = true;
+        if (this.hasCopy) {
+            if (this.copyHandler != null) {
+                this.copyHandler();
+            }
+        }
+    }
+
+    public string lastCopy() {
+        return this.lastCopied;
+    }
+
+    public bool didCopy() {
+        return this.copiedOnce;
+    }
+
+    public void clearDidCopy() {
+        this.copiedOnce = false;
+    }
+
+    public void onCopy(void () handler) {
+        this.copyHandler = handler;
+        this.hasCopy = true;
+    }
+
+    public bool isHovered() {
+        return this.hovered;
+    }
+
+    public void setHovered(bool v) {
+        this.hovered = v;
+    }
+
+    public bool isPressed() {
+        return this.pressed;
+    }
+
+    public void setPressed(bool v) {
+        this.pressed = v;
+    }
+
+    public void draw() {
+        GuiTheme th = currentTheme();
+        if (this.pressed == true) {
+            this.bg = th.accent();
+            this.fg = th.background();
+            this.line = th.accent();
+        } else {
+            if (this.hovered == true) {
+                this.bg = th.accent();
+                this.fg = th.background();
+                this.line = th.accent();
+            } else {
+                this.bg = th.surface();
+                if (this.enabled() == false) {
+                    this.fg = th.textDim();
+                } else {
+                    if (this.copiedOnce == true) {
+                        this.fg = th.accent();
+                    } else {
+                        this.fg = th.foreground();
+                    }
+                }
+                this.line = th.accent();
+            }
+        }
+    }
+
+    public GuiColor drawBg() {
+        return this.bg;
+    }
+
+    public GuiColor drawFg() {
+        return this.fg;
+    }
+
+    public GuiColor drawLine() {
+        return this.line;
+    }
+
+    public GuiColor fillColor() {
+        GuiTheme active = currentTheme();
+        GuiColor out = active.surface();
+        if (this.pressed == true) {
+            out = active.accent();
+        } else {
+            if (this.hovered == true) {
+                out = active.accent();
+            }
+        }
+        return out;
+    }
+
+    // Solid body of this control for the fill pass: the same watertight
+    // perimeter strokeRect outlines, emitted as triangle-list vertices.
+    public int fillOn(int[] staging, int vtx, int fbW, int fbH) {
+        if (this.visible() == false) {
+            return vtx;
+        }
+        return drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+    }
+
+    public int pushSeg(int[] staging, int vtx, int cap, int fbW, int fbH, double x0, double y0, double x1, double y1) {
+        return drawLineSeg(staging, vtx, cap, fbW, fbH, x0, y0, x1, y1);
+    }
+
+    public int strokeRect(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
+        return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
+    }
+
+    public int paintOn(int[] staging, int vtx, int fbW, int fbH) {
+        this.draw();
+        if (this.visible() == false) {
+            return vtx;
+        }
+        int cap = staging.length;
+        if (fbW <= 0) {
+            return vtx;
+        }
+        if (fbH <= 0) {
+            return vtx;
+        }
+        int bx = this.x();
+        int by = this.y();
+        int bw = this.width();
+        int bh = this.height();
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, bw, bh, this.cornerRadius());
+        int ix = bx + GUI_PADDING;
+        int iy = by + bh / 2 - 6;
+        double ix0 = ix;
+        double iy0 = iy;
+        double ix1 = ix + 9;
+        double iy1 = iy + 11;
+        double jx0 = ix + 3;
+        double jy0 = iy - 2;
+        double jx1 = ix + 12;
+        double jy1 = iy + 9;
+        vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, ix0, iy0, ix1, iy0);
+        vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, ix1, iy0, ix1, iy1);
+        vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, ix1, iy1, ix0, iy1);
+        vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, ix0, iy1, ix0, iy0);
+        vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, jx0, jy0, jx1, jy0);
+        vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, jx1, jy0, jx1, jy1);
+        vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, jx0, jy0, jx0, jy1);
+        int tx = ix + 16;
+        int ty = by + bh / 2 - 7;
+        if (ty < by) {
+            ty = by;
+        }
+        if (this.copiedOnce == true) {
+            vtx = drawText(staging, vtx, "copied", tx, ty, 2, fbW, fbH, cap);
+        } else {
+            vtx = drawText(staging, vtx, this.storedText, tx, ty, 2, fbW, fbH, cap);
+        }
+        return vtx;
+    }
+
+    public void destroy() {
+        this.storedText = "";
+        this.lastCopied = "";
+        this.copiedOnce = false;
+        this.copyHandler = (void () { });
+        this.hasCopy = false;
+        this.hovered = false;
+        this.pressed = false;
+        this.draw();
+    }
+}

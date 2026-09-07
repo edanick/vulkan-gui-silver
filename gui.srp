@@ -1,0 +1,40 @@
+{
+    name: "gui",
+    version: "0.1.0",
+    description: "Modern rounded Vulkan-drawn GUI controls",
+    author: "Silver",
+    copyright: "Copyright 2026 Silver",
+    type: "quicksilver",
+    entry: "src/gui.sr",
+    sources: [
+        "src/gui.sr",
+        "src/color.sr",
+        "src/font.sr",
+        "src/theme.sr",
+        "src/control.sr",
+        "src/app.sr",
+        "src/view.sr",
+        "src/window.sr",
+        "src/titlebar.sr",
+        "src/box.sr",
+        "src/button.sr",
+        "src/label.sr",
+        "src/textinput.sr",
+        "src/toggle.sr",
+        "src/list.sr",
+        "src/tab.sr",
+        "src/dropdown_menu.sr",
+        "src/dropdown_selector.sr",
+        "src/picker.sr",
+        "src/slider.sr",
+        "src/popup.sr",
+        "src/canvas.sr",
+        "src/image.sr",
+        "src/clipboard.sr"
+    ],
+    output: "build/gui.qs",
+    imports: ["../vulkan-silver/build/vulkan.qs"],
+    nativeModules: [
+        { module: "vulkan1", windows: "vulkan-1.dll", linux: "libvulkan.so.1" }
+    ]
+}

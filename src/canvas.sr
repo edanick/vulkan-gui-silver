@@ -1,0 +1,116 @@
+mod export gui;
+
+// canvas.sr -- Canvas: free-form vulkan.qs draw surface. The stored void ()
+// handler re-issues vulkan.qs draws with its own context (staging buffers,
+// atlas, framebuffer dims captured from pump-published state); this file
+// declares no such context itself and therefore needs no free helpers.
+//
+// Depends ONLY on SPEC S6 foundations (Control, GuiColor, GuiTheme,
+// currentTheme()) plus the vulkan.qs shape emitters (drawLineSeg,
+// drawRoundRectStroke, drawRoundRectFill). No sibling imports: the gui.qs
+// bundle merges every src/*.sr flat. No #on regions, no os.name(), no vk*
+// grants, no new natives. Events are void ()-only (DOCS/259): onDraw stores
+// the handler address and redraw() invokes it with zero arguments; the
+// handler reads Canvas state instead of receiving payloads. Draw helpers
+// are methods (receiver dispatch keeps them file-local with no global-name
+// cost); this file declares no free functions.
+//
+// Draw protocol (same as box.sr/button.sr): draw() resolves the current
+// theme into cached GuiColor roles (never hardcoded RGB); fillOn() appends
+// the surface backdrop as triangle-list verts and paintOn() appends the
+// subtle border outline as line-list verts, both clamped to staging.length
+// and skipped while hidden. Custom content comes from the handler: paintOn()
+// is a delegation passthrough that first emits the backdrop border and then
+// fires redraw(), so the handler re-issues its own vulkan.qs draws on top.
+// Content is clipped to the rect: clipChildren() reports the flag (default
+// true) and setClipChildren() flips it; the pump applies the scissor, this
+// class only records the intent.
+//
+// Memory safety: the handler slot always holds a callable (empty lambda at
+// construction and after destroy), so redraw() after destroy is a safe
+// no-op; destroy() is null-safe and idempotent.
+
+class Canvas : Control {
+    void () drawCb;
+    bool clipFlag;
+    GuiColor bg;
+    GuiColor line;
+    construct(int x, int y, int w, int h) {
+        super(x, y, w, h);
+        this.setPosition(x, y);
+        this.setSize(w, h);
+        // Free-draw surface: square by default so caller draws own shape.
+        this.setCornerRadius(0);
+        this.drawCb = (void () { });
+        this.clipFlag = true;
+        this.draw();
+    }
+    void onDraw(void () handler) {
+        this.drawCb = handler;
+    }
+    void redraw() {
+        if (this.drawCb != null) {
+            this.drawCb();
+        }
+    }
+    bool clipChildren() {
+        return this.clipFlag;
+    }
+    void setClipChildren(bool v) {
+        this.clipFlag = v;
+    }
+    void draw() {
+        GuiTheme th = currentTheme();
+        this.bg = th.surface();
+        this.line = th.border();
+    }
+    GuiColor drawBg() {
+        return this.bg;
+    }
+    GuiColor drawFg() {
+        return this.bg;
+    }
+    GuiColor drawLine() {
+        return this.line;
+    }
+
+    // Solid backdrop of this surface for the fill pass: the same watertight
+    // perimeter strokeRect outlines, emitted as triangle-list vertices.
+    int fillOn(int[] staging, int vtx, int fbW, int fbH) {
+        if (this.visible() == false) {
+            return vtx;
+        }
+        return drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+    }
+    int pushSeg(int[] staging, int vtx, int cap, int fbW, int fbH, double x0, double y0, double x1, double y1) {
+        return drawLineSeg(staging, vtx, cap, fbW, fbH, x0, y0, x1, y1);
+    }
+    int strokeRect(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
+        return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
+    }
+    int paintOn(int[] staging, int vtx, int fbW, int fbH) {
+        this.draw();
+        if (this.visible() == false) {
+            return vtx;
+        }
+        int cap = staging.length;
+        if (fbW <= 0) {
+            return vtx;
+        }
+        if (fbH <= 0) {
+            return vtx;
+        }
+        int bx = this.x();
+        int by = this.y();
+        int bw = this.width();
+        int bh = this.height();
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, bw, bh, this.cornerRadius());
+        this.redraw();
+        return vtx;
+    }
+    void destroy() {
+        this.drawCb = (void () { });
+        this.clipFlag = true;
+        this.draw();
+    }
+}

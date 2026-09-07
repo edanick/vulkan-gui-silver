@@ -1,0 +1,36 @@
+mod export gui;
+
+// font.sr -- GuiFont look data: typeface run descriptor.
+//
+// A font names a family at a pixel size with bold/italic style flags.
+// Glyph discovery, parsing, and raster come from vulkan.qs; this class
+// only carries the run description that draw calls position. The size is
+// clamped to a minimum of 1 so every instance stays drawable. Style flags
+// default to regular. Pure Silver: no natives here.
+
+class GuiFont {
+    private string ffamily;
+    private int fsize;
+    private bool fbold;
+    private bool fitalic;
+
+    construct(string family, int size) {
+        if (size < 1) { size = 1; }
+        this.ffamily = family;
+        this.fsize = size;
+        this.fbold = false;
+        this.fitalic = false;
+    }
+
+    public string family() { return this.ffamily; }
+
+    public int size() { return this.fsize; }
+
+    public bool bold() { return this.fbold; }
+
+    public bool italic() { return this.fitalic; }
+
+    public void setBold(bool v) { this.fbold = v; }
+
+    public void setItalic(bool v) { this.fitalic = v; }
+}
