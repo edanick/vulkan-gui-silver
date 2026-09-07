@@ -1,37 +1,63 @@
 mod export gui;
 
-// dropdown_selector.sr -- DropDownSelector: a read-only textbox-like field.
+// dropdown_selector.sr -- DropDownSelector: a read-only press-to-pick field.
 //
 // This control is NOT editable and NOT a menu bar. It shows selected() text
-// in a read-only field; a press opens the option list and picking one entry
-// closes the list again. It is NEVER native: every pixel is a vulkan.qs
-// draw issued by the frame pump. Pure Silver state plus a void () event: no
-// natives, no sibling imports, no region markers. Geometry comes from
-// Control through super(x, y, w, h). The pump reads fillColor() every
-// frame, resolved live from currentTheme() -- never a hardcoded channel
-// value -- and uses isOpen() to decide whether the option list is drawn.
+// in a read-only closed field; a press toggles the option list below the
+// field and picking one entry closes the list again. It is NEVER native:
+// every pixel is a vulkan.qs draw issued by the frame pump. Pure Silver
+// state plus a void () event: no natives, no sibling imports, no region
+// markers. Geometry comes from Control through super(x, y, w, h). The pump
+// reads fillColor() plus drawBg()/drawFg()/drawLine() every frame, resolved
+// live from currentTheme() -- never a hardcoded channel value -- and uses
+// isOpen() to decide whether the option list is drawn.
+//
+// Opaque Mac gallery (example/styles.css .cselect + .csel-btn + .csel-list,
+// example/index.html picker card): the closed field is a surface fill plus
+// an sf-border rim at radius 8 (GUI_CORNER_RADIUS) carrying the selected
+// text plus a trailing two-segment chevron; the chevron is a V pointing
+// down while closed and flips to point up while open. Opening the list
+// turns the field rim accent-hi (accentHi()) and drops a popup panel below
+// the field -- a surface fill plus an sf-border rim at radius 8 -- with one
+// 22px row per option plus 5px of padding; the hovered row sits on a
+// surface-2 fill at radius 7 and the selected row reads bold
+// (double-struck text run) with a trailing accent two-segment check (the
+// gallery check mark). Hover parks an accent ring around the closed field.
+// Disabled keeps all fills and rims with a textDim label and fires no
+// events.
 //
 // Event rule: the handler is void () only. It reads control state
-// (selectedIndex(), selected()) instead of receiving a payload.
-// Programmatic sets (setSelected) and gesture picks (pressOption) notify
-// the stored handler, so scripted and headless drivers observe the same
-// event every user gesture produces. setSelected fires only when the index
-// actually changes: re-selecting the current index is silent. Out-of-range
-// sets and picks are silent no-ops that leave the current selection
-// untouched. Opening or closing the list (press, openList, closeList) and
-// moving the hover are silent: only picking a row is a selection.
+// (selectedIndex(), selected()) instead of receiving a payload. Only picks
+// fire onSelect: setSelected fires only when the stored index really
+// changes and pressOption fires only when the pick really changes the
+// selection. Re-selecting the current index, out-of-range sets and picks,
+// opening or closing the list (press, openList, closeList), and moving the
+// hover are all silent. While disabled sets and picks still store and
+// dismiss but never fire, so scripted and headless drivers observe the same
+// state every gesture produces without ever observing an event.
 //
 // Storage: options live in one array with a single trailing spare slot
 // (the backing length is always optTotal + 1, never an exact fit).
 //
-// Draw protocol (same shape as button.sr): draw() resolves the current
-// theme into cached GuiColor roles -- a surface fill, foreground or dimmed
-// text, and a border rim that turns accent while hovered or open -- and
-// paintOn() appends the closed-field outline plus the selected text and a
-// trailing chevron, then one outlined row per option below the field while
-// open, with an inner ring on the hovered row and a "> " mark on the
-// selected row. fillOn() appends the triangle-list body. Every emitter
-// clamps to staging.length and skips while hidden.
+// Draw protocol (same shape as dropdown_menu.sr): draw() resolves the
+// current theme into cached GuiColor roles -- a surface fill, foreground or
+// dimmed text, an sf-border rim that turns accent-hi while open, plus the
+// accent hover-ring role, the surface-2 row-hover role, and the accent
+// check role -- and paintOn() appends the closed-field outline plus the
+// selected text and the two-segment chevron, then the popup panel outline
+// plus one text run per row while open, with a radius-7 pill on the hovered
+// row and a double-struck run plus check on the selected row. fillOn()
+// appends the triangle-list bodies: the field, the open panel, and the
+// hovered row. Every emitter clamps to staging.length and skips while
+// hidden.
+//
+// Memory safety: the option array always oversizes by one; optionAt() and
+// selected() guard both ends; destroy() is one unconditional teardown block
+// (fresh one-slot array, parked indices, cleared flags, emptied handler,
+// re-resolved theme colors) so it is null-safe and idempotent across
+// partial setup and repeat calls. Style: nested ifs only (never else-if
+// chains), field counters move by + 1 (loop and scratch locals use ++),
+// whole-string == checks only, array slots bound to locals before use.
 
 class DropDownSelector : Control {
     private string[] options;
@@ -45,15 +71,21 @@ class DropDownSelector : Control {
     private GuiColor bg;
     private GuiColor fg;
     private GuiColor line;
+    private GuiColor focus;
+    private GuiColor hoverBg;
+    private GuiColor check;
 
     construct(int x, int y, int w, int h) {
         super(x, y, w, h);
+        this.setPosition(x, y);
+        this.setSize(w, h);
         this.options = [""];
         this.optTotal = 0;
         this.selIdx = -1;
         this.listOpen = false;
         this.hovered = false;
         this.hoverIdx = -1;
+        this.selectHandler = (void () { });
         this.hasSelect = false;
         this.draw();
     }
@@ -61,7 +93,7 @@ class DropDownSelector : Control {
     public void addOption(string s) {
         this.options[this.optTotal] = s;
         this.options.add("");
-        this.optTotal++;
+        this.optTotal = this.optTotal + 1;
     }
 
     public int selectedIndex() {
@@ -78,6 +110,9 @@ class DropDownSelector : Control {
         return this.options[this.selIdx];
     }
 
+    // Programmatic pick: stores index i and fires onSelect only when the
+    // stored index really changes. Out-of-range and same-index sets are
+    // silent no-ops. While disabled the set still stores but never fires.
     public void setSelected(int i) {
         if (i < 0) {
             return;
@@ -89,9 +124,16 @@ class DropDownSelector : Control {
             return;
         }
         this.selIdx = i;
-        if (this.hasSelect) {
-            this.selectHandler();
+        if (this.enabled() == false) {
+            return;
         }
+        if (this.hasSelect == false) {
+            return;
+        }
+        if (this.selectHandler == null) {
+            return;
+        }
+        this.selectHandler();
     }
 
     public int optionCount() {
@@ -108,9 +150,11 @@ class DropDownSelector : Control {
         return this.options[i];
     }
 
-    // Gesture driver for the frame pump: picks option i, closes the option
-    // list, and fires onSelect exactly once. Out-of-range picks are silent
-    // no-ops.
+    // Gesture driver for the frame pump: picks option i and dismisses the
+    // option list. Fires onSelect only when the pick really changes the
+    // selection: re-picks dismiss without firing and out-of-range picks are
+    // silent no-ops. While disabled the pick still stores and dismisses but
+    // never fires.
     public void pressOption(int i) {
         if (i < 0) {
             return;
@@ -118,11 +162,22 @@ class DropDownSelector : Control {
         if (i >= this.optTotal) {
             return;
         }
+        if (i == this.selIdx) {
+            this.listOpen = false;
+            return;
+        }
         this.selIdx = i;
         this.listOpen = false;
-        if (this.hasSelect) {
-            this.selectHandler();
+        if (this.enabled() == false) {
+            return;
         }
+        if (this.hasSelect == false) {
+            return;
+        }
+        if (this.selectHandler == null) {
+            return;
+        }
+        this.selectHandler();
     }
 
     public void openList() {
@@ -176,6 +231,64 @@ class DropDownSelector : Control {
         this.hasSelect = true;
     }
 
+    // Gallery metrics: rows stand 22px tall with a radius-7 hover pill; the
+    // popup panel floats 6px below the field with 5px of padding and rounds
+    // at 8. The field itself rounds at cornerRadius().
+    public int rowHeight() {
+        return 22;
+    }
+
+    public int rowRadius() {
+        return 7;
+    }
+
+    public int listGap() {
+        return 6;
+    }
+
+    public int listPad() {
+        return 5;
+    }
+
+    public int panelRadius() {
+        return GUI_CORNER_RADIUS;
+    }
+
+    public int fieldRadius() {
+        return this.cornerRadius();
+    }
+
+    public int listX() {
+        return this.x();
+    }
+
+    public int listY() {
+        return this.y() + this.height() + this.listGap();
+    }
+
+    public int listWidth() {
+        return this.width();
+    }
+
+    public int listHeight() {
+        if (this.optTotal <= 0) {
+            return 0;
+        }
+        return this.optTotal * 22 + this.listPad() * 2;
+    }
+
+    // Text baseline of row i inside the popup panel; out-of-range rows read
+    // as the panel top, mirroring the menu-bar rowY fallback.
+    public int rowY(int i) {
+        if (i < 0) {
+            return this.listY();
+        }
+        if (i >= this.optTotal) {
+            return this.listY();
+        }
+        return this.listY() + this.listPad() + i * 22;
+    }
+
     void draw() {
         GuiTheme th = currentTheme();
         this.bg = th.surface();
@@ -185,14 +298,13 @@ class DropDownSelector : Control {
             this.fg = th.foreground();
         }
         if (this.listOpen == true) {
-            this.line = th.accent();
+            this.line = th.accentHi();
         } else {
-            if (this.hovered == true) {
-                this.line = th.accent();
-            } else {
-                this.line = th.border();
-            }
+            this.line = th.border();
         }
+        this.focus = th.accent();
+        this.hoverBg = th.surface2();
+        this.check = th.accent();
     }
 
     GuiColor drawBg() {
@@ -207,13 +319,56 @@ class DropDownSelector : Control {
         return this.line;
     }
 
-    // Solid body of this control for the fill pass: the same watertight
-    // perimeter strokeRect outlines, emitted as triangle-list vertices.
+    GuiColor drawFocus() {
+        return this.focus;
+    }
+
+    GuiColor drawHover() {
+        return this.hoverBg;
+    }
+
+    GuiColor drawCheck() {
+        return this.check;
+    }
+
+    GuiColor drawPanel() {
+        return this.bg;
+    }
+
+    public GuiColor fillColor() {
+        GuiTheme look = currentTheme();
+        return look.surface();
+    }
+
+    // Solid bodies for the fill pass: the closed field, plus while the list
+    // is open the popup panel below it and the hovered row pill.
     int fillOn(int[] staging, int vtx, int fbW, int fbH) {
         if (this.visible() == false) {
             return vtx;
         }
-        return drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+        vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+        if (this.listOpen == false) {
+            return vtx;
+        }
+        if (this.optTotal <= 0) {
+            return vtx;
+        }
+        int rh = 22;
+        int pad = 5;
+        int px = this.x();
+        int py = this.y() + this.height() + 6;
+        int pw = this.width();
+        int ph = this.optTotal * rh + pad * 2;
+        vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, px, py, pw, ph, GUI_CORNER_RADIUS);
+        if (this.hoverIdx < 0) {
+            return vtx;
+        }
+        if (this.hoverIdx >= this.optTotal) {
+            return vtx;
+        }
+        int hy = py + pad + this.hoverIdx * rh;
+        vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, px + 2, hy - 2, pw - 4, 20, 7);
+        return vtx;
     }
 
     int pushSeg(int[] staging, int vtx, int cap, int fbW, int fbH, double x0, double y0, double x1, double y1) {
@@ -221,6 +376,10 @@ class DropDownSelector : Control {
     }
 
     int strokeRect(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
+        return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
+    }
+
+    int cornerSeg(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
         return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
     }
 
@@ -246,37 +405,68 @@ class DropDownSelector : Control {
             ty = by;
         }
         vtx = drawText(staging, vtx, this.selected(), bx + GUI_PADDING, ty, 2, fbW, fbH, cap);
-        string mut mark = "v";
-        if (this.listOpen == true) {
-            mark = "^";
+        int chX = bx + bw - GUI_PADDING - 10;
+        if (chX < bx) {
+            chX = bx;
         }
-        vtx = drawText(staging, vtx, mark, bx + bw - GUI_PADDING - 8, ty, 2, fbW, fbH, cap);
+        int chY = by + bh / 2 - 2;
+        if (chY < by) {
+            chY = by;
+        }
+        double ax0 = chX;
+        double ay0 = chY;
+        double ax1 = chX + 4;
+        double ay1 = chY + 5;
+        double ax2 = chX + 8;
+        if (this.listOpen == true) {
+            vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, ax0, ay1, ax1, ay0);
+            vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, ax1, ay0, ax2, ay1);
+        } else {
+            vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, ax0, ay0, ax1, ay1);
+            vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, ax1, ay1, ax2, ay0);
+        }
+        if (this.hovered == true) {
+            if (this.enabled() == true) {
+                vtx = this.cornerSeg(staging, vtx, cap, fbW, fbH, bx - 2, by - 2, bw + 4, bh + 4, this.cornerRadius());
+            }
+        }
         if (this.listOpen == false) {
             return vtx;
         }
-        int rowH = bh;
-        if (rowH < 20) {
-            rowH = 20;
+        if (this.optTotal <= 0) {
+            return vtx;
         }
+        int rh = 22;
+        int pad = 5;
+        int px = bx;
+        int py = by + bh + 6;
+        int pw = bw;
+        int ph = this.optTotal * rh + pad * 2;
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, px, py, pw, ph, GUI_CORNER_RADIUS);
         for (int i = 0; i < this.optTotal; i++) {
-            int ry = by + bh + i * rowH;
-            vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, ry, bw, rowH, this.cornerRadius());
+            string opt = this.options[i];
+            int ry = py + pad + i * rh;
             if (i == this.hoverIdx) {
-                if (bw > 4) {
-                    if (rowH > 4) {
-                        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx + 1, ry + 1, bw - 2, rowH - 2, this.cornerRadius());
-                    }
-                }
+                vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, px + 2, ry - 2, pw - 4, 20, 7);
             }
-            string mut rowText = this.options[i];
             if (i == this.selIdx) {
-                rowText = "> " + rowText;
+                vtx = drawText(staging, vtx, opt, px + GUI_PADDING, ry, 2, fbW, fbH, cap);
+                vtx = drawText(staging, vtx, opt, px + GUI_PADDING + 1, ry, 2, fbW, fbH, cap);
+                int ckX = px + pw - GUI_PADDING - 12;
+                if (ckX < px) {
+                    ckX = px;
+                }
+                double kx0 = ckX;
+                double ky0 = ry + 7;
+                double kx1 = ckX + 4;
+                double ky1 = ry + 11;
+                double kx2 = ckX + 11;
+                double ky2 = ry + 2;
+                vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, kx0, ky0, kx1, ky1);
+                vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, kx1, ky1, kx2, ky2);
+            } else {
+                vtx = drawText(staging, vtx, opt, px + GUI_PADDING, ry, 2, fbW, fbH, cap);
             }
-            int rty = ry + rowH / 2 - 7;
-            if (rty < ry) {
-                rty = ry;
-            }
-            vtx = drawText(staging, vtx, rowText, bx + GUI_PADDING, rty, 2, fbW, fbH, cap);
         }
         return vtx;
     }
@@ -291,10 +481,5 @@ class DropDownSelector : Control {
         this.hasSelect = false;
         this.selectHandler = (void () { });
         this.draw();
-    }
-
-    public GuiColor fillColor() {
-        GuiTheme look = currentTheme();
-        return look.surface();
     }
 }

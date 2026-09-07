@@ -15,22 +15,41 @@ mod export gui;
 // value2()) instead of receiving payloads. Programmatic sets (setValue,
 // setValue2) clamp through clampValue and fire the stored handler only when
 // the clamped value differs from the current one, so scripted and headless
-// drivers observe the same event every user drag produces. setFromX maps a
+// drivers observe the same event every user drag produces. While disabled
+// every setter still stores state but never fires. setFromX maps a
 // click or drag x into a value through setValue, so it fires under the same
 // rule. setDual flips the second-handle mode without firing: a mode change
 // is not a value change. Drag sessions run through setDragging(true) on
 // press and setDragging(false) on release; the pump reads dragging().
 // ProgressBar exposes no events; setValue and setMaximum clamp silently.
+// setIndeterminate flips the working state without firing.
+//
+// Theme roles (every channel comes from currentTheme(), never a hardcoded
+// RGB literal): the "Opaque Mac" gallery (styles.css slider plus pbar)
+// gives a 6px track pill in track() plus an accent() fill from the
+// leading edge; dual mode parks two thumbs with an accent() range fill
+// between them. Each thumb is a white (accentInk()) circle with an
+// sf-border (border()) outline for shadow feel; hover plus drag dim the
+// knob toward brightness 97 keeping track plus fill; focused draws a second
+// 2px accent() outline ring offset by 2 outside the body via cornerSeg
+// (GUI_FOCUS_WIDTH offset, drawFocus()). Disabled keeps track plus border
+// with a textDim() fill plus knob and fires no events. ProgressBar is a
+// 10px track() pill plus an accent() proportion fill; indeterminate
+// (isIndeterminate) is an ok-green (ok()) fill at 40 percent width like
+// gallery indet. Corners for the track plus fill use pill 999 clamped by
+// the emitters to the roundest shape the rect allows; thumbs use size
+// divided by 2 for circles.
 //
 // Draw protocol (same as button.sr and box.sr): draw() resolves the current
 // theme into cached GuiColor roles (never hardcoded RGB); paintOn() appends
 // line-list outline verts and fillOn() appends triangle-list body verts,
 // both clamped to staging.length and skipped while hidden. The frame pump
 // uploads the staging buffer and reads drawBg()/drawFg()/drawLine() for its
-// fill and uniform passes. Draw helpers are methods (receiver dispatch keeps
-// them file-local with no global-name cost); this file declares no free
-// functions. Memory safety: destroy() is null-safe and idempotent; one
-// unconditional teardown block covers partial setup.
+// fill and uniform passes plus drawThumb()/drawFocus() for knob plus ring.
+// Draw helpers are methods (receiver dispatch keeps them file-local with no
+// global-name cost); this file declares no free functions. Memory safety:
+// destroy() is null-safe and idempotent; one unconditional teardown block
+// covers partial setup.
 
 class Slider : Control {
     private int minV;
@@ -42,9 +61,12 @@ class Slider : Control {
     private bool hasChange;
     private bool hoverFlag;
     private bool dragFlag;
+    private bool focusFlag;
     GuiColor bg;
     GuiColor fg;
     GuiColor line;
+    GuiColor thumb;
+    GuiColor focus;
 
     construct(int lo, int hi, int start) {
         super(0, 0, 200, 28);
@@ -69,6 +91,7 @@ class Slider : Control {
         this.hasChange = false;
         this.hoverFlag = false;
         this.dragFlag = false;
+        this.focusFlag = false;
         this.draw();
     }
 
@@ -102,6 +125,9 @@ class Slider : Control {
             return;
         }
         this.val = nv;
+        if (this.enabled() == false) {
+            return;
+        }
         if (this.hasChange) {
             this.changeHandler();
         }
@@ -117,6 +143,9 @@ class Slider : Control {
             return;
         }
         this.val2 = nv;
+        if (this.enabled() == false) {
+            return;
+        }
         if (this.hasChange) {
             this.changeHandler();
         }
@@ -149,6 +178,14 @@ class Slider : Control {
 
     public void setHovered(bool v) {
         this.hoverFlag = v;
+    }
+
+    public bool isFocused() {
+        return this.focusFlag;
+    }
+
+    public void setFocused(bool v) {
+        this.focusFlag = v;
     }
 
     // Gesture driver for the frame pump: maps an absolute click or drag x
@@ -233,6 +270,29 @@ class Slider : Control {
         return off * w / span;
     }
 
+    // Dual range fill leading edge in pixels from the control origin: the
+    // smaller of the two handle spans, so the range fill sits between the
+    // knobs while single mode still fills from the leading edge.
+    public int rangeX() {
+        int a = this.fillWidth();
+        int b = this.fillWidth2();
+        if (a < b) {
+            return this.x() + a;
+        }
+        return this.x() + b;
+    }
+
+    // Dual range fill width in pixels: the distance between the two handle
+    // spans. Zero while the handles park together.
+    public int rangeWidth() {
+        int a = this.fillWidth();
+        int b = this.fillWidth2();
+        if (a < b) {
+            return b - a;
+        }
+        return a - b;
+    }
+
     // Thumb knob edge: 12px at rest, 16px while hovered or dragging so the
     // hovered handle reads enlarged next frame.
     public int thumbSize() {
@@ -290,19 +350,45 @@ class Slider : Control {
         return tx;
     }
 
+    public int focusWidth() {
+        return GUI_FOCUS_WIDTH;
+    }
+
+    public int focusOffset() {
+        return 2;
+    }
+
     void draw() {
         GuiTheme th = currentTheme();
-        this.bg = th.surface();
-        this.fg = th.accent();
-        if (this.hoverFlag == true) {
-            this.line = th.accent();
+        GuiColor trackBase = th.track();
+        GuiColor fillBase = th.accent();
+        GuiColor whiteBase = th.accentInk();
+        if (this.enabled() == false) {
+            this.bg = trackBase;
+            this.fg = th.textDim();
+            this.line = th.border();
+            this.thumb = th.textDim();
         } else {
-            if (this.dragFlag == true) {
-                this.line = th.accent();
+            this.bg = trackBase;
+            this.fg = fillBase;
+            this.line = th.border();
+            if (this.hoverFlag == true) {
+                int dimR = whiteBase.r() * 97 / 100;
+                int dimG = whiteBase.g() * 97 / 100;
+                int dimB = whiteBase.b() * 97 / 100;
+                this.thumb = new GuiColor(dimR, dimG, dimB, whiteBase.a());
             } else {
-                this.line = th.border();
+                if (this.dragFlag == true) {
+                    int dimR2 = whiteBase.r() * 97 / 100;
+                    int dimG2 = whiteBase.g() * 97 / 100;
+                    int dimB2 = whiteBase.b() * 97 / 100;
+                    this.thumb = new GuiColor(dimR2, dimG2, dimB2, whiteBase.a());
+                } else {
+                    this.thumb = whiteBase;
+                }
             }
         }
+        this.focus = th.accent();
     }
 
     GuiColor drawBg() {
@@ -315,6 +401,14 @@ class Slider : Control {
 
     GuiColor drawLine() {
         return this.line;
+    }
+
+    GuiColor drawThumb() {
+        return this.thumb;
+    }
+
+    GuiColor drawFocus() {
+        return this.focus;
     }
 
     // Solid bodies for the fill pass: track plus accent fill plus thumb
@@ -339,10 +433,18 @@ class Slider : Control {
             return vtx;
         }
         int ty = this.trackY();
-        vtx = drawRoundRectFill(staging, vtx, cap, fbW, fbH, this.x(), ty, this.width(), th, this.cornerRadius());
-        int fw = this.fillWidth();
-        if (fw > 0) {
-            vtx = drawRoundRectFill(staging, vtx, cap, fbW, fbH, this.x(), ty, fw, th, this.cornerRadius());
+        vtx = drawRoundRectFill(staging, vtx, cap, fbW, fbH, this.x(), ty, this.width(), th, 999);
+        if (this.dualFlag == true) {
+            int rx = this.rangeX();
+            int rw = this.rangeWidth();
+            if (rw > 0) {
+                vtx = drawRoundRectFill(staging, vtx, cap, fbW, fbH, rx, ty, rw, th, 999);
+            }
+        } else {
+            int fw = this.fillWidth();
+            if (fw > 0) {
+                vtx = drawRoundRectFill(staging, vtx, cap, fbW, fbH, this.x(), ty, fw, th, 999);
+            }
         }
         int ts = this.thumbSize();
         if (ts > 0) {
@@ -364,6 +466,10 @@ class Slider : Control {
     }
 
     int strokeRect(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
+        return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
+    }
+
+    int cornerSeg(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
         return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
     }
 
@@ -390,10 +496,18 @@ class Slider : Control {
             return vtx;
         }
         int ty = this.trackY();
-        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, this.x(), ty, this.width(), th, this.cornerRadius());
-        int fw = this.fillWidth();
-        if (fw > 0) {
-            vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, this.x(), ty, fw, th, this.cornerRadius());
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, this.x(), ty, this.width(), th, 999);
+        if (this.dualFlag == true) {
+            int rx = this.rangeX();
+            int rw = this.rangeWidth();
+            if (rw > 0) {
+                vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, rx, ty, rw, th, 999);
+            }
+        } else {
+            int fw = this.fillWidth();
+            if (fw > 0) {
+                vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, this.x(), ty, fw, th, 999);
+            }
         }
         int ts = this.thumbSize();
         int tx = this.thumbX();
@@ -402,6 +516,15 @@ class Slider : Control {
         if (this.dualFlag == true) {
             int tx2 = this.thumbX2();
             vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, tx2, tyy, ts, ts, ts / 2);
+        }
+        if (this.focusFlag == true) {
+            if (this.enabled() == true) {
+                int fx = this.x() - 2;
+                int fy = this.y() - 2;
+                int fw2 = this.width() + 4;
+                int fh2 = this.height() + 4;
+                vtx = this.cornerSeg(staging, vtx, cap, fbW, fbH, fx, fy, fw2, fh2, this.cornerRadius());
+            }
         }
         return vtx;
     }
@@ -415,11 +538,15 @@ class Slider : Control {
         this.hasChange = false;
         this.hoverFlag = false;
         this.dragFlag = false;
+        this.focusFlag = false;
         this.draw();
     }
 
     public GuiColor fillColor() {
         GuiTheme look = currentTheme();
+        if (this.enabled() == false) {
+            return look.textDim();
+        }
         return look.accent();
     }
 }
@@ -427,6 +554,7 @@ class Slider : Control {
 class ProgressBar : Control {
     private int barValue;
     private int barMax;
+    private bool indetFlag;
     GuiColor bg;
     GuiColor fg;
     GuiColor line;
@@ -435,6 +563,7 @@ class ProgressBar : Control {
         super(x, y, w, h);
         this.barValue = 0;
         this.barMax = 100;
+        this.indetFlag = false;
         this.draw();
     }
 
@@ -466,12 +595,38 @@ class ProgressBar : Control {
         }
     }
 
+    public bool isIndeterminate() {
+        return this.indetFlag;
+    }
+
+    public void setIndeterminate(bool v) {
+        this.indetFlag = v;
+    }
+
+    // Centered 10px bar; short controls shrink the bar instead of pushing
+    // it outside the rect.
+    public int barHeight() {
+        int h = this.height();
+        if (h < 10) {
+            return h;
+        }
+        return 10;
+    }
+
+    public int barY() {
+        return this.y() + this.height() / 2 - this.barHeight() / 2;
+    }
+
     // Accent fill span in pixels from the leading edge. Empty, full, and
-    // degenerate inputs clamp to 0 or the full width.
+    // degenerate inputs clamp to 0 or the full width. Indeterminate parks
+    // at 40 percent width like gallery indet.
     public int fillWidth() {
         int w = this.width();
         if (w <= 0) {
             return 0;
+        }
+        if (this.indetFlag == true) {
+            return w * 40 / 100;
         }
         if (this.barMax <= 0) {
             return 0;
@@ -487,8 +642,16 @@ class ProgressBar : Control {
 
     void draw() {
         GuiTheme th = currentTheme();
-        this.bg = th.surface();
-        this.fg = th.accent();
+        this.bg = th.track();
+        if (this.enabled() == false) {
+            this.fg = th.textDim();
+        } else {
+            if (this.indetFlag == true) {
+                this.fg = th.ok();
+            } else {
+                this.fg = th.accent();
+            }
+        }
         this.line = th.border();
     }
 
@@ -523,10 +686,15 @@ class ProgressBar : Control {
         if (this.height() <= 0) {
             return vtx;
         }
-        vtx = drawRoundRectFill(staging, vtx, cap, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+        int bh = this.barHeight();
+        if (bh <= 0) {
+            return vtx;
+        }
+        int by = this.barY();
+        vtx = drawRoundRectFill(staging, vtx, cap, fbW, fbH, this.x(), by, this.width(), bh, 999);
         int fw = this.fillWidth();
         if (fw > 0) {
-            vtx = drawRoundRectFill(staging, vtx, cap, fbW, fbH, this.x(), this.y(), fw, this.height(), this.cornerRadius());
+            vtx = drawRoundRectFill(staging, vtx, cap, fbW, fbH, this.x(), by, fw, bh, 999);
         }
         return vtx;
     }
@@ -557,10 +725,15 @@ class ProgressBar : Control {
         if (this.height() <= 0) {
             return vtx;
         }
-        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+        int bh = this.barHeight();
+        if (bh <= 0) {
+            return vtx;
+        }
+        int by = this.barY();
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, this.x(), by, this.width(), bh, 999);
         int fw = this.fillWidth();
         if (fw > 0) {
-            vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, this.x(), this.y(), fw, this.height(), this.cornerRadius());
+            vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, this.x(), by, fw, bh, 999);
         }
         return vtx;
     }
@@ -568,11 +741,18 @@ class ProgressBar : Control {
     public void destroy() {
         this.barValue = 0;
         this.barMax = 100;
+        this.indetFlag = false;
         this.draw();
     }
 
     public GuiColor fillColor() {
         GuiTheme look = currentTheme();
+        if (this.enabled() == false) {
+            return look.textDim();
+        }
+        if (this.indetFlag == true) {
+            return look.ok();
+        }
         return look.accent();
     }
 }

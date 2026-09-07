@@ -16,7 +16,21 @@ mod export gui;
 // line-list outline vertices and fillOn() appends triangle-list body
 // vertices, both clamped to staging.length and skipped while hidden. The
 // frame pump uploads the staging buffer and reads drawBg()/drawFg()/
-// drawLine() for its fill/uniform passes.
+// drawLine() for its fill/uniform passes (same roles as button.sr:
+// drawBg is the fill, drawFg is the content tone, drawLine is the outline).
+//
+// Theme roles (every channel comes from currentTheme(), never a hardcoded
+// RGB literal): the "Opaque Mac" gallery (example/styles.css .boxdemo,
+// .card; example/index.html #sec-box): Box is a generic rounded grouping
+// container with a subtle surface-2 fill + sf-border outline, radius
+// GUI_CORNER_RADIUS (8) until overridden. Children attach through the
+// inherited Control add()/remove() tree; v1 performs no clipping, so
+// children may paint outside the rounded body. HorizontalLine is the sharp
+// 1px sf-border full-width rule (hr.hline). Disabled dims the container's
+// own border (textDim) and fires no events; containers expose no events and
+// never dim their children. Corners use cornerRadius() (the inherited
+// override, else the live look default), so setCornerRadius() still
+// re-shapes either control.
 //
 // Neither emitter builds geometry itself: both hand off to the vulkan.qs
 // shape API (drawLineSeg / drawRoundRectStroke / drawRoundRectFill in
@@ -38,13 +52,14 @@ class Box : Control {
     }
     void draw() {
         GuiTheme th = currentTheme();
-        this.bg = th.surface();
+        this.bg = th.surface2();
         if (this.enabled() == false) {
             this.fg = th.textDim();
+            this.line = th.textDim();
         } else {
             this.fg = th.foreground();
+            this.line = th.border();
         }
-        this.line = th.border();
     }
     GuiColor drawBg() {
         return this.bg;
@@ -103,7 +118,11 @@ class HorizontalLine : Control {
     }
     void draw() {
         GuiTheme th = currentTheme();
-        this.line = th.border();
+        if (this.enabled() == false) {
+            this.line = th.textDim();
+        } else {
+            this.line = th.border();
+        }
     }
     GuiColor drawBg() {
         return this.line;

@@ -5,19 +5,34 @@ mod export gui;
 // All four controls are pure Silver state plus void () events: no natives,
 // no sibling imports, no region markers. Geometry comes from Control
 // through super(x, y, w, h). The frame pump reads fillColor() every frame,
-// resolved live from currentTheme() -- never a hardcoded channel value --
+// resolved from currentTheme() -- never a hardcoded channel value --
 // and issues the vulkan.qs draws itself. Table grid lines are sharp 1-px
 // elements (the documented exception to the rounded-default rule); list and
 // tree rows use the shared theme metrics.
+//
+// Opaque Mac gallery (example/styles.css lists plus table plus sheet,
+// example/index.html lists plus tableduo): the list container is a
+// surface-2 fill plus an sf-border rim at radius 8 (GUI_CORNER_RADIUS);
+// rows are transparent pills that hover at surface radius 7 and select at
+// accent radius 7 with accent-ink text; the tree indents by depth while the
+// selected node reads the same accent pill; the record-table header row is
+// a surface-2 fill with dim 12px text over 1px grid lines and the selected
+// row reads accent with white text; the spreadsheet sheet beside it cues
+// lettered column headers plus numbered row headers (dim on surface-2)
+// with full cell grid lines, an accent selected cell with white text, and
+// a 2px accent focus outline. Disabled keeps all fills and rims with
+// textDim text and fires no events.
 //
 // Event rule: every handler is void () only. Handlers read control state
 // (selectedIndex()/selected(), itemChecked(), selectedRow()/
 // selectedColumn()) instead of receiving payloads. Gesture drivers
 // (pressItem, pressNode, pressCell) and programmatic sets (setItemChecked,
-// setScrollTop, toggleNode) notify the stored handler only where documented
-// below, so scripted and headless drivers observe the same event every user
-// gesture produces. Out-of-range presses, sets, and reads are silent no-ops
-// returning -1, "", or false as appropriate.
+// setScrollTop, toggleNode) notify the stored handler only on change, so
+// scripted and headless drivers observe the same event every user gesture
+// produces. Re-selecting the current row, cell, or node is silent; while
+// disabled every set still stores state but never fires. Out-of-range
+// presses, sets, and reads are silent no-ops returning -1, "", or false
+// as appropriate.
 //
 // Storage: every item array carries one trailing spare slot (backing length
 // is always count + 1, never an exact fit). Table rows pack flat into one
@@ -41,7 +56,18 @@ mod export gui;
 // accent pass has geometry to recolor. CheckListView draws one checkbox
 // square per row plus an "x" mark when checked. TreeView indents text by
 // depth (slash count in the path) times 12px. Table draws the header row
-// first at even-split column widths, then the scrolled cell window.
+// first at even-split column widths, then the scrolled cell window with
+// full 1px grid lines, a hover cell pill, an accent selected cell, and a
+// 2px accent focus outline around the focused cell.
+//
+// Memory safety: every item array oversizes by one; out-of-range reads
+// return safe defaults; destroy() is one unconditional teardown block
+// (fresh one-slot arrays, parked indices, cleared flags, emptied handler,
+// re-resolved theme colors) so it is null-safe and idempotent across
+// partial setup and repeat calls. Style: nested ifs only (never else-if
+// chains), field counters move by + 1 (loop and scratch locals use ++),
+// whole-string == checks only, array slots and s[i] bound to locals
+// before use.
 
 class ListView : Control {
     private string[] rows;
@@ -51,9 +77,15 @@ class ListView : Control {
     private int hovIdx;
     void () selectHandler;
     private bool hasSelect;
+    private bool focusFlag;
     GuiColor bg;
     GuiColor fg;
     GuiColor line;
+    GuiColor hoverBg;
+    GuiColor selBg;
+    GuiColor selInk;
+    GuiColor focus;
+    GuiColor dim;
 
     construct(int x, int y, int w, int h) {
         super(x, y, w, h);
@@ -62,7 +94,9 @@ class ListView : Control {
         this.selIdx = -1;
         this.topIdx = 0;
         this.hovIdx = -1;
+        this.selectHandler = (void () { });
         this.hasSelect = false;
+        this.focusFlag = false;
         this.draw();
     }
 
@@ -73,7 +107,8 @@ class ListView : Control {
     }
 
     // Gesture driver for the frame pump: selects row i and fires onSelect
-    // exactly once. Out-of-range presses are silent no-ops.
+    // on change only. Same-index re-presses and out-of-range presses are
+    // silent no-ops. While disabled the set still stores but never fires.
     public void pressItem(int i) {
         if (i < 0) {
             return;
@@ -81,10 +116,20 @@ class ListView : Control {
         if (i >= this.rowTotal) {
             return;
         }
-        this.selIdx = i;
-        if (this.hasSelect) {
-            this.selectHandler();
+        if (i == this.selIdx) {
+            return;
         }
+        this.selIdx = i;
+        if (this.enabled() == false) {
+            return;
+        }
+        if (this.hasSelect == false) {
+            return;
+        }
+        if (this.selectHandler == null) {
+            return;
+        }
+        this.selectHandler();
     }
 
     public int selectedIndex() {
@@ -134,6 +179,14 @@ class ListView : Control {
         this.hovIdx = v;
     }
 
+    public bool isFocused() {
+        return this.focusFlag;
+    }
+
+    public void setFocused(bool v) {
+        this.focusFlag = v;
+    }
+
     public int scrollTop() {
         return this.topIdx;
     }
@@ -160,26 +213,55 @@ class ListView : Control {
         return fit;
     }
 
+    // Gallery metrics: rows stand 20px tall; hover and selection pills
+    // round at 7; the container rounds at the panel radius (8). The row
+    // baseline of row i accounts for the scroll window; out-of-range rows
+    // read as the container top.
+    public int rowHeight() {
+        return 20;
+    }
+
+    public int rowRadius() {
+        return 7;
+    }
+
+    public int panelRadius() {
+        return GUI_CORNER_RADIUS;
+    }
+
+    public int rowY(int i) {
+        if (i < 0) {
+            return this.y();
+        }
+        if (i >= this.rowTotal) {
+            return this.y();
+        }
+        int rh = this.rowHeight();
+        return this.y() + 4 + (i - this.topIdx) * rh;
+    }
+
+    public int focusWidth() {
+        return GUI_FOCUS_WIDTH;
+    }
+
+    public int focusOffset() {
+        return 2;
+    }
+
     void draw() {
         GuiTheme th = currentTheme();
-        this.bg = th.surface();
+        this.bg = th.surface2();
         if (this.enabled() == false) {
             this.fg = th.textDim();
         } else {
             this.fg = th.foreground();
         }
         this.line = th.border();
-        if (this.selIdx >= 0) {
-            if (this.selIdx < this.rowTotal) {
-                this.line = th.accent();
-            }
-        } else {
-            if (this.hovIdx >= 0) {
-                if (this.hovIdx < this.rowTotal) {
-                    this.line = th.accent();
-                }
-            }
-        }
+        this.hoverBg = th.surface();
+        this.selBg = th.accent();
+        this.selInk = th.accentInk();
+        this.focus = th.accent();
+        this.dim = th.textDim();
     }
 
     GuiColor drawBg() {
@@ -194,11 +276,62 @@ class ListView : Control {
         return this.line;
     }
 
+    GuiColor drawHover() {
+        return this.hoverBg;
+    }
+
+    GuiColor drawAccent() {
+        return this.selBg;
+    }
+
+    GuiColor drawInk() {
+        return this.selInk;
+    }
+
+    GuiColor drawFocus() {
+        return this.focus;
+    }
+
+    GuiColor drawDim() {
+        return this.dim;
+    }
+
     int fillOn(int[] staging, int vtx, int fbW, int fbH) {
         if (this.visible() == false) {
             return vtx;
         }
-        return drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+        vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+        int rowH = 20;
+        int fit = this.visibleRows();
+        int end = this.topIdx + fit;
+        if (end > this.rowTotal) {
+            end = this.rowTotal;
+        }
+        if (this.hovIdx >= 0) {
+            if (this.hovIdx < this.rowTotal) {
+                if (this.hovIdx >= this.topIdx) {
+                    if (this.hovIdx < end) {
+                        if (this.hovIdx != this.selIdx) {
+                            int slot = this.hovIdx - this.topIdx;
+                            int hy = this.y() + 4 + slot * rowH;
+                            vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x() + 2, hy - 2, this.width() - 4, rowH, 7);
+                        }
+                    }
+                }
+            }
+        }
+        if (this.selIdx >= 0) {
+            if (this.selIdx < this.rowTotal) {
+                if (this.selIdx >= this.topIdx) {
+                    if (this.selIdx < end) {
+                        int slot2 = this.selIdx - this.topIdx;
+                        int sy = this.y() + 4 + slot2 * rowH;
+                        vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x() + 2, sy - 2, this.width() - 4, rowH, 7);
+                    }
+                }
+            }
+        }
+        return vtx;
     }
 
     int pushSeg(int[] staging, int vtx, int cap, int fbW, int fbH, double x0, double y0, double x1, double y1) {
@@ -206,6 +339,10 @@ class ListView : Control {
     }
 
     int strokeRect(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
+        return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
+    }
+
+    int cornerSeg(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
         return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
     }
 
@@ -236,9 +373,23 @@ class ListView : Control {
             int slot = k - this.topIdx;
             int ry = by + 4 + slot * rowH;
             if (k == this.selIdx) {
-                vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx + 2, ry - 2, bw - 4, rowH, 4);
+                vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx + 2, ry - 2, bw - 4, rowH, 7);
+            }
+            if (k == this.hovIdx) {
+                if (k != this.selIdx) {
+                    vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx + 2, ry - 2, bw - 4, rowH, 7);
+                }
             }
             vtx = drawText(staging, vtx, item, bx + GUI_PADDING, ry, 2, fbW, fbH, cap);
+        }
+        if (this.focusFlag == true) {
+            if (this.enabled() == true) {
+                int fx = bx - 2;
+                int fy = by - 2;
+                int fw = bw + 4;
+                int fh = this.height() + 4;
+                vtx = this.cornerSeg(staging, vtx, cap, fbW, fbH, fx, fy, fw, fh, this.cornerRadius());
+            }
         }
         return vtx;
     }
@@ -249,13 +400,15 @@ class ListView : Control {
         this.selIdx = -1;
         this.topIdx = 0;
         this.hovIdx = -1;
+        this.selectHandler = (void () { });
         this.hasSelect = false;
+        this.focusFlag = false;
         this.draw();
     }
 
     public GuiColor fillColor() {
         GuiTheme look = currentTheme();
-        return look.surface();
+        return look.surface2();
     }
 }
 
@@ -267,9 +420,15 @@ class CheckListView : Control {
     private int hovIdx;
     void () changeHandler;
     private bool hasChange;
+    private bool focusFlag;
     GuiColor bg;
     GuiColor fg;
     GuiColor line;
+    GuiColor hoverBg;
+    GuiColor selBg;
+    GuiColor selInk;
+    GuiColor focus;
+    GuiColor dim;
 
     construct(int x, int y, int w, int h) {
         super(x, y, w, h);
@@ -278,7 +437,9 @@ class CheckListView : Control {
         this.rowTotal = 0;
         this.topIdx = 0;
         this.hovIdx = -1;
+        this.changeHandler = (void () { });
         this.hasChange = false;
+        this.focusFlag = false;
         this.draw();
     }
 
@@ -300,6 +461,9 @@ class CheckListView : Control {
         return this.flags[i];
     }
 
+    // Programmatic check: stores v and fires onChange only when the stored
+    // flag really changes. Out-of-range sets and same-value sets are silent
+    // no-ops. While disabled the set still stores but never fires.
     public void setItemChecked(int i, bool v) {
         if (i < 0) {
             return;
@@ -307,14 +471,25 @@ class CheckListView : Control {
         if (i >= this.rowTotal) {
             return;
         }
-        this.flags[i] = v;
-        if (this.hasChange) {
-            this.changeHandler();
+        if (this.flags[i] == v) {
+            return;
         }
+        this.flags[i] = v;
+        if (this.enabled() == false) {
+            return;
+        }
+        if (this.hasChange == false) {
+            return;
+        }
+        if (this.changeHandler == null) {
+            return;
+        }
+        this.changeHandler();
     }
 
     // Gesture driver for the frame pump: flips the checkbox at row i and
     // fires onChange exactly once. Out-of-range presses are silent no-ops.
+    // While disabled the flip still stores but never fires.
     public void pressItem(int i) {
         if (i < 0) {
             return;
@@ -327,9 +502,16 @@ class CheckListView : Control {
         } else {
             this.flags[i] = true;
         }
-        if (this.hasChange) {
-            this.changeHandler();
+        if (this.enabled() == false) {
+            return;
         }
+        if (this.hasChange == false) {
+            return;
+        }
+        if (this.changeHandler == null) {
+            return;
+        }
+        this.changeHandler();
     }
 
     public int itemCount() {
@@ -365,6 +547,14 @@ class CheckListView : Control {
         this.hovIdx = v;
     }
 
+    public bool isFocused() {
+        return this.focusFlag;
+    }
+
+    public void setFocused(bool v) {
+        this.focusFlag = v;
+    }
+
     public int scrollTop() {
         return this.topIdx;
     }
@@ -391,25 +581,77 @@ class CheckListView : Control {
         return fit;
     }
 
+    // Gallery metrics: rows stand 20px tall with radius-7 hover pills; the
+    // checkbox square is 12px at radius 6 (gallery cbox); the container
+    // rounds at the panel radius (8).
+    public int rowHeight() {
+        return 20;
+    }
+
+    public int rowRadius() {
+        return 7;
+    }
+
+    public int panelRadius() {
+        return GUI_CORNER_RADIUS;
+    }
+
+    public int boxSize() {
+        return 12;
+    }
+
+    public int boxRadius() {
+        return 6;
+    }
+
+    public int boxX() {
+        return this.x() + 4;
+    }
+
+    public int boxY(int i) {
+        if (i < 0) {
+            return this.y();
+        }
+        if (i >= this.rowTotal) {
+            return this.y();
+        }
+        int rh = this.rowHeight();
+        return this.y() + 4 + (i - this.topIdx) * rh;
+    }
+
+    public int rowY(int i) {
+        if (i < 0) {
+            return this.y();
+        }
+        if (i >= this.rowTotal) {
+            return this.y();
+        }
+        int rh = this.rowHeight();
+        return this.y() + 4 + (i - this.topIdx) * rh;
+    }
+
+    public int focusWidth() {
+        return GUI_FOCUS_WIDTH;
+    }
+
+    public int focusOffset() {
+        return 2;
+    }
+
     void draw() {
         GuiTheme th = currentTheme();
-        this.bg = th.surface();
+        this.bg = th.surface2();
         if (this.enabled() == false) {
             this.fg = th.textDim();
         } else {
             this.fg = th.foreground();
         }
         this.line = th.border();
-        for (int i = 0; i < this.rowTotal; i++) {
-            if (this.flags[i] == true) {
-                this.line = th.accent();
-            }
-        }
-        if (this.hovIdx >= 0) {
-            if (this.hovIdx < this.rowTotal) {
-                this.line = th.accent();
-            }
-        }
+        this.hoverBg = th.surface();
+        this.selBg = th.accent();
+        this.selInk = th.accentInk();
+        this.focus = th.accent();
+        this.dim = th.textDim();
     }
 
     GuiColor drawBg() {
@@ -424,11 +666,65 @@ class CheckListView : Control {
         return this.line;
     }
 
+    GuiColor drawHover() {
+        return this.hoverBg;
+    }
+
+    GuiColor drawAccent() {
+        return this.selBg;
+    }
+
+    GuiColor drawInk() {
+        return this.selInk;
+    }
+
+    GuiColor drawFocus() {
+        return this.focus;
+    }
+
+    GuiColor drawDim() {
+        return this.dim;
+    }
+
+    GuiColor drawBox() {
+        return this.bg;
+    }
+
+    GuiColor drawCheck() {
+        return this.selInk;
+    }
+
     int fillOn(int[] staging, int vtx, int fbW, int fbH) {
         if (this.visible() == false) {
             return vtx;
         }
-        return drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+        vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+        int rowH = 20;
+        int fit = this.visibleRows();
+        int end = this.topIdx + fit;
+        if (end > this.rowTotal) {
+            end = this.rowTotal;
+        }
+        if (this.hovIdx >= 0) {
+            if (this.hovIdx < this.rowTotal) {
+                if (this.hovIdx >= this.topIdx) {
+                    if (this.hovIdx < end) {
+                        int slot = this.hovIdx - this.topIdx;
+                        int hy = this.y() + 4 + slot * rowH;
+                        vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x() + 2, hy - 2, this.width() - 4, rowH, 7);
+                    }
+                }
+            }
+        }
+        for (int k = this.topIdx; k < end; k++) {
+            bool ticked = this.flags[k];
+            if (ticked == true) {
+                int slot2 = k - this.topIdx;
+                int by2 = this.y() + 4 + slot2 * rowH;
+                vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x() + 4, by2, 12, 12, 6);
+            }
+        }
+        return vtx;
     }
 
     int pushSeg(int[] staging, int vtx, int cap, int fbW, int fbH, double x0, double y0, double x1, double y1) {
@@ -436,6 +732,10 @@ class CheckListView : Control {
     }
 
     int strokeRect(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
+        return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
+    }
+
+    int cornerSeg(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
         return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
     }
 
@@ -466,11 +766,23 @@ class CheckListView : Control {
             bool ticked = this.flags[k];
             int slot = k - this.topIdx;
             int ry = by + 4 + slot * rowH;
-            vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx + 4, ry, 12, 12, 2);
+            if (k == this.hovIdx) {
+                vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx + 2, ry - 2, bw - 4, rowH, 7);
+            }
+            vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx + 4, ry, 12, 12, 6);
             if (ticked == true) {
                 vtx = drawText(staging, vtx, "x", bx + 7, ry, 2, fbW, fbH, cap);
             }
             vtx = drawText(staging, vtx, item, bx + GUI_PADDING + 16, ry, 2, fbW, fbH, cap);
+        }
+        if (this.focusFlag == true) {
+            if (this.enabled() == true) {
+                int fx = bx - 2;
+                int fy = by - 2;
+                int fw = bw + 4;
+                int fh = this.height() + 4;
+                vtx = this.cornerSeg(staging, vtx, cap, fbW, fbH, fx, fy, fw, fh, this.cornerRadius());
+            }
         }
         return vtx;
     }
@@ -481,13 +793,15 @@ class CheckListView : Control {
         this.rowTotal = 0;
         this.topIdx = 0;
         this.hovIdx = -1;
+        this.changeHandler = (void () { });
         this.hasChange = false;
+        this.focusFlag = false;
         this.draw();
     }
 
     public GuiColor fillColor() {
         GuiTheme look = currentTheme();
-        return look.surface();
+        return look.surface2();
     }
 }
 
@@ -500,9 +814,15 @@ class TreeView : Control {
     private int hovIdx;
     void () selectHandler;
     private bool hasSelect;
+    private bool focusFlag;
     GuiColor bg;
     GuiColor fg;
     GuiColor line;
+    GuiColor hoverBg;
+    GuiColor selBg;
+    GuiColor selInk;
+    GuiColor focus;
+    GuiColor dim;
 
     construct(int x, int y, int w, int h) {
         super(x, y, w, h);
@@ -512,7 +832,9 @@ class TreeView : Control {
         this.sel = "";
         this.topIdx = 0;
         this.hovIdx = -1;
+        this.selectHandler = (void () { });
         this.hasSelect = false;
+        this.focusFlag = false;
         this.draw();
     }
 
@@ -525,7 +847,8 @@ class TreeView : Control {
     }
 
     // Gesture driver for the frame pump: selects node i and fires onSelect
-    // exactly once. Out-of-range presses are silent no-ops.
+    // on change only. Same-node re-presses and out-of-range presses are
+    // silent no-ops. While disabled the set still stores but never fires.
     public void pressNode(int i) {
         if (i < 0) {
             return;
@@ -533,10 +856,21 @@ class TreeView : Control {
         if (i >= this.nodeTotal) {
             return;
         }
-        this.sel = this.nodes[i];
-        if (this.hasSelect) {
-            this.selectHandler();
+        string cur = this.nodes[i];
+        if (cur == this.sel) {
+            return;
         }
+        this.sel = cur;
+        if (this.enabled() == false) {
+            return;
+        }
+        if (this.hasSelect == false) {
+            return;
+        }
+        if (this.selectHandler == null) {
+            return;
+        }
+        this.selectHandler();
     }
 
     public string selected() {
@@ -657,6 +991,14 @@ class TreeView : Control {
         this.hovIdx = v;
     }
 
+    public bool isFocused() {
+        return this.focusFlag;
+    }
+
+    public void setFocused(bool v) {
+        this.focusFlag = v;
+    }
+
     public int scrollTop() {
         return this.topIdx;
     }
@@ -683,24 +1025,58 @@ class TreeView : Control {
         return fit;
     }
 
+    // Gallery metrics: rows stand 20px tall with radius-7 hover and
+    // selection pills; depth indents 12px per slash; the container rounds
+    // at the panel radius (8).
+    public int rowHeight() {
+        return 20;
+    }
+
+    public int rowRadius() {
+        return 7;
+    }
+
+    public int panelRadius() {
+        return GUI_CORNER_RADIUS;
+    }
+
+    public int indentWidth() {
+        return 12;
+    }
+
+    public int rowY(int i) {
+        if (i < 0) {
+            return this.y();
+        }
+        if (i >= this.nodeTotal) {
+            return this.y();
+        }
+        int rh = this.rowHeight();
+        return this.y() + 4 + (i - this.topIdx) * rh;
+    }
+
+    public int focusWidth() {
+        return GUI_FOCUS_WIDTH;
+    }
+
+    public int focusOffset() {
+        return 2;
+    }
+
     void draw() {
         GuiTheme th = currentTheme();
-        this.bg = th.surface();
+        this.bg = th.surface2();
         if (this.enabled() == false) {
             this.fg = th.textDim();
         } else {
             this.fg = th.foreground();
         }
         this.line = th.border();
-        if (this.sel == "") {
-            if (this.hovIdx >= 0) {
-                if (this.hovIdx < this.nodeTotal) {
-                    this.line = th.accent();
-                }
-            }
-        } else {
-            this.line = th.accent();
-        }
+        this.hoverBg = th.surface();
+        this.selBg = th.accent();
+        this.selInk = th.accentInk();
+        this.focus = th.accent();
+        this.dim = th.textDim();
     }
 
     GuiColor drawBg() {
@@ -715,11 +1091,67 @@ class TreeView : Control {
         return this.line;
     }
 
+    GuiColor drawHover() {
+        return this.hoverBg;
+    }
+
+    GuiColor drawAccent() {
+        return this.selBg;
+    }
+
+    GuiColor drawInk() {
+        return this.selInk;
+    }
+
+    GuiColor drawFocus() {
+        return this.focus;
+    }
+
+    GuiColor drawDim() {
+        return this.dim;
+    }
+
     int fillOn(int[] staging, int vtx, int fbW, int fbH) {
         if (this.visible() == false) {
             return vtx;
         }
-        return drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+        vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+        int rowH = 20;
+        int fit = this.visibleRows();
+        int end = this.topIdx + fit;
+        if (end > this.nodeTotal) {
+            end = this.nodeTotal;
+        }
+        int selAt = this.selectedIndex();
+        if (this.hovIdx >= 0) {
+            if (this.hovIdx < this.nodeTotal) {
+                if (this.hovIdx >= this.topIdx) {
+                    if (this.hovIdx < end) {
+                        if (this.hovIdx != selAt) {
+                            if (this.isHiddenByCollapse(this.hovIdx) == false) {
+                                int slot = this.hovIdx - this.topIdx;
+                                int hy = this.y() + 4 + slot * rowH;
+                                vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x() + 2, hy - 2, this.width() - 4, rowH, 7);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (selAt >= 0) {
+            if (selAt < this.nodeTotal) {
+                if (selAt >= this.topIdx) {
+                    if (selAt < end) {
+                        if (this.isHiddenByCollapse(selAt) == false) {
+                            int slot2 = selAt - this.topIdx;
+                            int sy = this.y() + 4 + slot2 * rowH;
+                            vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x() + 2, sy - 2, this.width() - 4, rowH, 7);
+                        }
+                    }
+                }
+            }
+        }
+        return vtx;
     }
 
     int pushSeg(int[] staging, int vtx, int cap, int fbW, int fbH, double x0, double y0, double x1, double y1) {
@@ -727,6 +1159,10 @@ class TreeView : Control {
     }
 
     int strokeRect(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
+        return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
+    }
+
+    int cornerSeg(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
         return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
     }
 
@@ -753,17 +1189,31 @@ class TreeView : Control {
             end = this.nodeTotal;
         }
         for (int k = this.topIdx; k < end; k++) {
-            if (this.isHiddenByCollapse(k) == true) {
-            } else {
+            if (this.isHiddenByCollapse(k) == false) {
                 string p = this.nodes[k];
                 int depth = this.depthOf(p);
                 int slot = k - this.topIdx;
                 int ry = by + 4 + slot * rowH;
                 int ix = bx + GUI_PADDING + depth * 12;
                 if (p == this.sel) {
-                    vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx + 2, ry - 2, bw - 4, rowH, 4);
+                    vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx + 2, ry - 2, bw - 4, rowH, 7);
+                }
+                if (k == this.hovIdx) {
+                    if (p == this.sel) {
+                    } else {
+                        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx + 2, ry - 2, bw - 4, rowH, 7);
+                    }
                 }
                 vtx = drawText(staging, vtx, p, ix, ry, 2, fbW, fbH, cap);
+            }
+        }
+        if (this.focusFlag == true) {
+            if (this.enabled() == true) {
+                int fx = bx - 2;
+                int fy = by - 2;
+                int fw = bw + 4;
+                int fh = this.height() + 4;
+                vtx = this.cornerSeg(staging, vtx, cap, fbW, fbH, fx, fy, fw, fh, this.cornerRadius());
             }
         }
         return vtx;
@@ -776,13 +1226,15 @@ class TreeView : Control {
         this.sel = "";
         this.topIdx = 0;
         this.hovIdx = -1;
+        this.selectHandler = (void () { });
         this.hasSelect = false;
+        this.focusFlag = false;
         this.draw();
     }
 
     public GuiColor fillColor() {
         GuiTheme look = currentTheme();
-        return look.surface();
+        return look.surface2();
     }
 }
 
@@ -796,11 +1248,24 @@ class Table : Control {
     private int selCol;
     private int topRow;
     private int leftCol;
+    private int hovRow;
+    private int hovCol;
+    private int focusRow;
+    private int focusCol;
+    private bool focusFlag;
     void () selectHandler;
     private bool hasSelect;
     GuiColor bg;
     GuiColor fg;
     GuiColor line;
+    GuiColor headerBg;
+    GuiColor headerFg;
+    GuiColor gridLine;
+    GuiColor hoverBg;
+    GuiColor selBg;
+    GuiColor selInk;
+    GuiColor focus;
+    GuiColor dim;
 
     construct(int x, int y, int w, int h) {
         super(x, y, w, h);
@@ -813,6 +1278,12 @@ class Table : Control {
         this.selCol = -1;
         this.topRow = 0;
         this.leftCol = 0;
+        this.hovRow = -1;
+        this.hovCol = -1;
+        this.focusRow = -1;
+        this.focusCol = -1;
+        this.focusFlag = false;
+        this.selectHandler = (void () { });
         this.hasSelect = false;
         this.draw();
     }
@@ -834,6 +1305,10 @@ class Table : Control {
         this.selCol = -1;
         this.topRow = 0;
         this.leftCol = 0;
+        this.hovRow = -1;
+        this.hovCol = -1;
+        this.focusRow = -1;
+        this.focusCol = -1;
     }
 
     // Appends one row. Short cell lists pad with ""; long ones truncate to
@@ -859,7 +1334,9 @@ class Table : Control {
     }
 
     // Gesture driver for the frame pump: selects cell (r, c) and fires
-    // onSelect exactly once. Out-of-range presses are silent no-ops.
+    // onSelect on change only. Same-cell re-presses and out-of-range
+    // presses are silent no-ops. While disabled the set still stores (plus
+    // parks the focus cell) but never fires.
     public void pressCell(int r, int c) {
         if (r < 0) {
             return;
@@ -873,11 +1350,25 @@ class Table : Control {
         if (c >= this.colTotal) {
             return;
         }
+        if (r == this.selRow) {
+            if (c == this.selCol) {
+                return;
+            }
+        }
         this.selRow = r;
         this.selCol = c;
-        if (this.hasSelect) {
-            this.selectHandler();
+        this.focusRow = r;
+        this.focusCol = c;
+        if (this.enabled() == false) {
+            return;
         }
+        if (this.hasSelect == false) {
+            return;
+        }
+        if (this.selectHandler == null) {
+            return;
+        }
+        this.selectHandler();
     }
 
     public int rowCount() {
@@ -945,6 +1436,173 @@ class Table : Control {
     public void onSelect(void () handler) {
         this.selectHandler = handler;
         this.hasSelect = true;
+    }
+
+    // Hover cell driver for the frame pump: parks the sheet hover cue.
+    // Out-of-range hovers are silent no-ops; clearHover parks both at -1.
+    // Hover never fires events.
+    public int hoverRow() {
+        return this.hovRow;
+    }
+
+    public int hoverColumn() {
+        return this.hovCol;
+    }
+
+    public void setHoverCell(int r, int c) {
+        if (r < -1) {
+            return;
+        }
+        if (c < -1) {
+            return;
+        }
+        if (r >= this.rowTotal) {
+            return;
+        }
+        if (c >= this.colTotal) {
+            return;
+        }
+        this.hovRow = r;
+        this.hovCol = c;
+    }
+
+    public void clearHover() {
+        this.hovRow = -1;
+        this.hovCol = -1;
+    }
+
+    public bool isFocused() {
+        return this.focusFlag;
+    }
+
+    public void setFocused(bool v) {
+        this.focusFlag = v;
+    }
+
+    public int focusedRow() {
+        return this.focusRow;
+    }
+
+    public int focusedColumn() {
+        return this.focusCol;
+    }
+
+    // Parks the focus outline cell. Out-of-range cells are silent no-ops.
+    // Fires no event.
+    public void setFocusedCell(int r, int c) {
+        if (r < 0) {
+            return;
+        }
+        if (r >= this.rowTotal) {
+            return;
+        }
+        if (c < 0) {
+            return;
+        }
+        if (c >= this.colTotal) {
+            return;
+        }
+        this.focusRow = r;
+        this.focusCol = c;
+    }
+
+    public void clearFocus() {
+        this.focusRow = -1;
+        this.focusCol = -1;
+    }
+
+    // Spreadsheet sheet cues: column c reads "A".."Z" (whole-string single
+    // char); out-of-range columns read as "". Row r reads "1".."N" via int
+    // toString; out-of-range rows read as "". Both fire no events.
+    public string sheetColumnLetter(int c) {
+        if (c < 0) {
+            return "";
+        }
+        if (c >= 26) {
+            return "";
+        }
+        if (c >= this.colTotal) {
+            return "";
+        }
+        string letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        string ch = letters[c];
+        return ch;
+    }
+
+    public string sheetRowLabel(int r) {
+        if (r < 0) {
+            return "";
+        }
+        if (r >= this.rowTotal) {
+            return "";
+        }
+        int mut n = r;
+        n++;
+        string s = n.toString();
+        return s;
+    }
+
+    public int sheetRowHeaderWidth() {
+        return 34;
+    }
+
+    public int headerHeight() {
+        return 22;
+    }
+
+    public int rowHeight() {
+        return 20;
+    }
+
+    public int cellRadius() {
+        return 2;
+    }
+
+    public int panelRadius() {
+        return GUI_CORNER_RADIUS;
+    }
+
+    public int gridWidth() {
+        return GUI_BORDER_WIDTH;
+    }
+
+    public int headerTextSize() {
+        return GUI_FONT_SMALL;
+    }
+
+    public int rowTextSize() {
+        return GUI_FONT_SIZE;
+    }
+
+    public int cellX(int c) {
+        if (c < 0) {
+            return this.x();
+        }
+        if (c >= this.colTotal) {
+            return this.x();
+        }
+        int cw = this.columnWidth(0);
+        return this.x() + 4 + (c - this.leftCol) * cw;
+    }
+
+    public int cellY(int r) {
+        if (r < 0) {
+            return this.y();
+        }
+        if (r >= this.rowTotal) {
+            return this.y();
+        }
+        int headH = 22;
+        int rowH = 20;
+        return this.y() + headH + 4 + (r - this.topRow) * rowH;
+    }
+
+    public int focusWidth() {
+        return GUI_FOCUS_WIDTH;
+    }
+
+    public int focusOffset() {
+        return 2;
     }
 
     public int scrollRow() {
@@ -1016,15 +1674,14 @@ class Table : Control {
             this.fg = th.foreground();
         }
         this.line = th.border();
-        if (this.selRow >= 0) {
-            if (this.selRow < this.rowTotal) {
-                if (this.selCol >= 0) {
-                    if (this.selCol < this.colTotal) {
-                        this.line = th.accent();
-                    }
-                }
-            }
-        }
+        this.headerBg = th.surface2();
+        this.headerFg = th.textDim();
+        this.gridLine = th.border();
+        this.hoverBg = th.surface2();
+        this.selBg = th.accent();
+        this.selInk = th.accentInk();
+        this.focus = th.accent();
+        this.dim = th.textDim();
     }
 
     GuiColor drawBg() {
@@ -1039,11 +1696,91 @@ class Table : Control {
         return this.line;
     }
 
+    GuiColor drawHeaderBg() {
+        return this.headerBg;
+    }
+
+    GuiColor drawHeaderFg() {
+        return this.headerFg;
+    }
+
+    GuiColor drawGrid() {
+        return this.gridLine;
+    }
+
+    GuiColor drawHover() {
+        return this.hoverBg;
+    }
+
+    GuiColor drawAccent() {
+        return this.selBg;
+    }
+
+    GuiColor drawInk() {
+        return this.selInk;
+    }
+
+    GuiColor drawFocus() {
+        return this.focus;
+    }
+
+    GuiColor drawDim() {
+        return this.dim;
+    }
+
     int fillOn(int[] staging, int vtx, int fbW, int fbH) {
         if (this.visible() == false) {
             return vtx;
         }
-        return drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+        vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+        if (this.colTotal == 0) {
+            return vtx;
+        }
+        int cw = this.columnWidth(0);
+        int headH = 22;
+        int rowH = 20;
+        int fit = this.visibleRows();
+        int rend = this.topRow + fit;
+        if (rend > this.rowTotal) {
+            rend = this.rowTotal;
+        }
+        if (this.hovRow >= 0) {
+            if (this.hovRow < this.rowTotal) {
+                if (this.hovCol >= 0) {
+                    if (this.hovCol < this.colTotal) {
+                        if (this.hovRow >= this.topRow) {
+                            if (this.hovRow < rend) {
+                                if (this.hovCol >= this.leftCol) {
+                                    int hslot = this.hovRow - this.topRow;
+                                    int hys = this.y() + headH + 4 + hslot * rowH;
+                                    int hxs = this.x() + 4 + (this.hovCol - this.leftCol) * cw;
+                                    vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, hxs - 2, hys - 2, cw - 2, rowH, 2);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (this.selRow >= 0) {
+            if (this.selRow < this.rowTotal) {
+                if (this.selCol >= 0) {
+                    if (this.selCol < this.colTotal) {
+                        if (this.selRow >= this.topRow) {
+                            if (this.selRow < rend) {
+                                if (this.selCol >= this.leftCol) {
+                                    int sslot = this.selRow - this.topRow;
+                                    int sys = this.y() + headH + 4 + sslot * rowH;
+                                    int sxs = this.x() + 4 + (this.selCol - this.leftCol) * cw;
+                                    vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, sxs - 2, sys - 2, cw - 2, rowH, 2);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return vtx;
     }
 
     int pushSeg(int[] staging, int vtx, int cap, int fbW, int fbH, double x0, double y0, double x1, double y1) {
@@ -1051,6 +1788,10 @@ class Table : Control {
     }
 
     int strokeRect(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
+        return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
+    }
+
+    int cornerSeg(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
         return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
     }
 
@@ -1094,16 +1835,60 @@ class Table : Control {
         for (int r = this.topRow; r < rend; r++) {
             int rslot = r - this.topRow;
             int ry = by + headH + 4 + rslot * rowH;
+            double gx0 = bx;
+            double gy0 = ry + rowH;
+            double gx1 = bx + bw;
+            vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, gx0, gy0, gx1, gy0);
             for (int c = this.leftCol; c < this.colTotal; c++) {
                 int cslot = c - this.leftCol;
                 int cx = bx + 4 + cslot * cw;
+                double vx0 = bx + cslot * cw;
+                if (cslot > 0) {
+                    double vy0 = by + headH;
+                    double vy1 = ry + rowH;
+                    vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, vx0, vy0, vx0, vy1);
+                }
                 string cell = this.grid[r * this.gridStride + c];
                 if (r == this.selRow) {
                     if (c == this.selCol) {
                         vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, cx - 2, ry - 2, cw - 2, rowH, 2);
                     }
                 }
+                if (r == this.hovRow) {
+                    if (c == this.hovCol) {
+                        if (r == this.selRow) {
+                            if (c == this.selCol) {
+                            } else {
+                                vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, cx - 2, ry - 2, cw - 2, rowH, 2);
+                            }
+                        } else {
+                            vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, cx - 2, ry - 2, cw - 2, rowH, 2);
+                        }
+                    }
+                }
                 vtx = drawText(staging, vtx, cell, cx, ry, 2, fbW, fbH, cap);
+            }
+        }
+        if (this.focusFlag == true) {
+            if (this.enabled() == true) {
+                if (this.focusRow >= 0) {
+                    if (this.focusRow < this.rowTotal) {
+                        if (this.focusCol >= 0) {
+                            if (this.focusCol < this.colTotal) {
+                                if (this.focusRow >= this.topRow) {
+                                    if (this.focusRow < rend) {
+                                        if (this.focusCol >= this.leftCol) {
+                                            int fslot = this.focusRow - this.topRow;
+                                            int fy = by + headH + 4 + fslot * rowH;
+                                            int fx = bx + 4 + (this.focusCol - this.leftCol) * cw;
+                                            vtx = this.cornerSeg(staging, vtx, cap, fbW, fbH, fx - 2, fy - 2, cw - 2, rowH, 2);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
         return vtx;
@@ -1119,6 +1904,12 @@ class Table : Control {
         this.selCol = -1;
         this.topRow = 0;
         this.leftCol = 0;
+        this.hovRow = -1;
+        this.hovCol = -1;
+        this.focusRow = -1;
+        this.focusCol = -1;
+        this.focusFlag = false;
+        this.selectHandler = (void () { });
         this.hasSelect = false;
         this.draw();
     }

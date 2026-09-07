@@ -1,18 +1,62 @@
 mod export gui;
 
 // titlebar.sr -- TitleBar: custom-drawn window chrome, identical pixels on
-// Windows and Linux. Icon on the leading edge, title placed by
-// titleAlign (default center), minimize/maximize/close buttons on the
-// trailing edge. The frame pump draws the bar with vulkan.qs calls every
-// frame (rounded fill, icon quad, text run) and invokes the stored void ()
-// handlers when the trailing buttons are hit; handlers read TitleBar state
-// (title(), titleAlign()) instead of receiving payloads.
+// Windows and Linux, restyled to the "Opaque Mac" gallery
+// (vulkan-gui-silver/example/styles.css .titlebar plus .traffic plus
+// .wintitle plus .win-actions; example/index.html titlebar block). Icon on
+// the leading edge, title placed by titleAlign (default center),
+// minimize/maximize/close at the trailing edge. The frame pump draws the
+// bar with vulkan.qs calls every frame (rounded fill, icon quad, text run)
+// and invokes the stored void () handlers when the trailing buttons are
+// hit; handlers read TitleBar state (title(), titleAlign()) instead of
+// receiving payloads.
 //
 // Alignment travels as ints 0/1/2 through TITLE_ALIGN_LEFT/CENTER/RIGHT()
 // (explicit-value enums do not parse; these free functions are the
 // normative spelling from SPEC S6). setTitleAlign maps out-of-range input
 // to center so the bar can never hold an undrawable alignment. An empty
-// iconPath means no icon. This file declares NO natives and NO imports.
+// iconPath means no icon image; the accent initial square still resolves
+// through drawIconBg() plus drawIconFg() so headless checks stay exact.
+// This file declares NO natives and NO imports.
+//
+// Depends ONLY on SPEC S6 foundations (Control, GuiColor, GuiTheme,
+// currentTheme()) plus the vulkan.qs shape emitters (drawLineSeg,
+// drawRoundRectStroke, drawRoundRectFill, drawText). No sibling imports:
+// the gui.qs bundle merges every src file flat. No region markers, no
+// OS-name branching, no extra grants, no new natives. Draw helpers are
+// methods (receiver dispatch, no global-name cost); this file declares no
+// free functions apart from the three TITLE_ALIGN_* constants.
+//
+// Events are void ()-only: onMinimize plus onMaximize plus onClosePress
+// store the handler address plus a bool-guard flag; minimize() plus
+// maximize() plus pressClose() (alias closePress()) invoke with zero
+// arguments. Handlers read title() plus titleAlign() instead of receiving
+// payloads. Disabled bars never fire: every fire path returns early while
+// enabled() is false. Same draw protocol as button plus box plus label:
+// draw() resolves theme roles, paintOn() appends outline plus stroke-text
+// verts clamped to staging.length, fillOn() appends the triangle-list
+// body, pushSeg plus strokeRect plus cornerSeg are thin method wrappers
+// over the vulkan.qs shape emitters.
+//
+// Theme roles (every channel comes from currentTheme(), never a hardcoded
+// RGB literal): the "Opaque Mac" gallery gives a surface fill plus an
+// sf-border (border()) bottom rule for the bar; three 12px traffic-light
+// circles on the leading edge (close danger, minimize warn, maximize ok)
+// that brighten on hover; an 18px radius-5 accent square plus an
+// accent-ink (accentInk()) initial letter plus a 13.5px semibold
+// foreground title (centered for align 1, right of the icon for align 0,
+// right before the actions for align 2); three trailing small buttons in
+// surface-2 fill plus sf-border at radius 7 carrying dim text that turns
+// to full text on hover. Disabled keeps every fill plus rim with a textDim
+// tone and fires no events.
+//
+// Memory safety: no buffers to over-allocate here; destroy() is an
+// unconditional teardown block (clears title plus icon, parks align at
+// center, resets handlers to empty bodies, drops guard flags plus hover
+// state, re-resolves theme colors) so it is null-safe and idempotent
+// across partial setup and repeat calls. Style: nested ifs only (never
+// else-if chains), no field-increment counters, whole-string checks only,
+// string length plus indexed chars bound to locals before use.
 
 class TitleBar : Control {
     private string barTitle;
@@ -24,15 +68,34 @@ class TitleBar : Control {
     private bool hasMax;
     void () closeHandler;
     private bool hasClosePress;
+    private bool hovered;
+    GuiColor bg;
+    GuiColor fg;
+    GuiColor line;
+    GuiColor closeC;
+    GuiColor minC;
+    GuiColor maxC;
+    GuiColor iconBg;
+    GuiColor iconFg;
+    GuiColor titleC;
+    GuiColor actBg;
+    GuiColor actLine;
+    GuiColor actFg;
+    GuiColor focus;
 
     construct(string title) {
         super(0, 0, 640, 32);
         this.barTitle = title;
         this.barAlign = 1;
         this.barIcon = "";
+        this.minHandler = (void () { });
         this.hasMin = false;
+        this.maxHandler = (void () { });
         this.hasMax = false;
+        this.closeHandler = (void () { });
         this.hasClosePress = false;
+        this.hovered = false;
+        this.draw();
     }
 
     public string title() { return this.barTitle; }
@@ -42,7 +105,12 @@ class TitleBar : Control {
     public int titleAlign() { return this.barAlign; }
 
     public void setTitleAlign(int a) {
-        if (a < 0 || a > 2) { a = 1; }
+        if (a < 0) {
+            a = 1;
+        }
+        if (a > 2) {
+            a = 1;
+        }
         this.barAlign = a;
     }
 
@@ -63,6 +131,391 @@ class TitleBar : Control {
     public void onClosePress(void () handler) {
         this.closeHandler = handler;
         this.hasClosePress = true;
+    }
+
+    public bool isHovered() {
+        return this.hovered;
+    }
+
+    public void setHovered(bool v) {
+        this.hovered = v;
+    }
+
+    public bool hasIcon() {
+        if (this.barIcon == "") {
+            return false;
+        }
+        return true;
+    }
+
+    public string iconInitial() {
+        string cur = this.barTitle;
+        int n = cur.length;
+        if (n <= 0) {
+            return "";
+        }
+        string ch0 = cur[0];
+        return ch0;
+    }
+
+    public int lightSize() {
+        return 12;
+    }
+
+    public int lightGap() {
+        return 8;
+    }
+
+    public int lightY() {
+        return this.y() + this.height() / 2 - 6;
+    }
+
+    public int closeX() {
+        return this.x() + 14;
+    }
+
+    public int minX() {
+        return this.closeX() + this.lightSize() + this.lightGap();
+    }
+
+    public int maxX() {
+        return this.minX() + this.lightSize() + this.lightGap();
+    }
+
+    public int iconSize() {
+        return 18;
+    }
+
+    public int iconRadius() {
+        return 5;
+    }
+
+    public int iconX() {
+        return this.maxX() + this.lightSize() + 8;
+    }
+
+    public int iconY() {
+        return this.y() + this.height() / 2 - 9;
+    }
+
+    public int titleWidth() {
+        string cur = this.barTitle;
+        int n = cur.length;
+        int w = 0;
+        for (int i = 0; i < n; i++) {
+            string ch = cur[i];
+            if (ch == "") {
+            } else {
+                w = w + 8;
+            }
+        }
+        return w;
+    }
+
+    public int titleSize() {
+        return 13;
+    }
+
+    public int titleSizeTenths() {
+        return 135;
+    }
+
+    public bool titleBold() {
+        return true;
+    }
+
+    public int titleY() {
+        return this.y() + this.height() / 2 - 7;
+    }
+
+    public int titleX() {
+        int ax = this.barAlign;
+        if (ax == 0) {
+            if (this.barIcon == "") {
+                return this.maxX() + this.lightSize() + 8;
+            }
+            return this.iconX() + this.iconSize() + 8;
+        }
+        if (ax == 2) {
+            int tw = this.titleWidth();
+            int need = tw + 8 + this.iconSize() + 8;
+            int ax0 = this.minBtnX();
+            return ax0 - need;
+        }
+        int tw2 = this.titleWidth();
+        int cx = this.x() + this.width() / 2 - tw2 / 2;
+        return cx;
+    }
+
+    public int actionRadius() {
+        return 7;
+    }
+
+    public int actionGap() {
+        return 6;
+    }
+
+    public int actionW() {
+        return 28;
+    }
+
+    public int actionH() {
+        return 20;
+    }
+
+    public int actionY() {
+        return this.y() + this.height() / 2 - 10;
+    }
+
+    public int minBtnX() {
+        return this.x() + this.width() - 14 - 28 - 6 - 28 - 6 - 28;
+    }
+
+    public int maxBtnX() {
+        return this.minBtnX() + this.actionW() + this.actionGap();
+    }
+
+    public int closeBtnX() {
+        return this.maxBtnX() + this.actionW() + this.actionGap();
+    }
+
+    public void minimize() {
+        if (this.enabled() == false) {
+            return;
+        }
+        if (this.hasMin == false) {
+            return;
+        }
+        if (this.minHandler == null) {
+            return;
+        }
+        this.minHandler();
+    }
+
+    public void maximize() {
+        if (this.enabled() == false) {
+            return;
+        }
+        if (this.hasMax == false) {
+            return;
+        }
+        if (this.maxHandler == null) {
+            return;
+        }
+        this.maxHandler();
+    }
+
+    public void pressClose() {
+        if (this.enabled() == false) {
+            return;
+        }
+        if (this.hasClosePress == false) {
+            return;
+        }
+        if (this.closeHandler == null) {
+            return;
+        }
+        this.closeHandler();
+    }
+
+    public void closePress() {
+        this.pressClose();
+    }
+
+    public void draw() {
+        GuiTheme th = currentTheme();
+        this.bg = th.surface();
+        this.line = th.border();
+        this.focus = th.accent();
+        GuiColor baseTitle = th.foreground();
+        if (this.enabled() == false) {
+            baseTitle = th.textDim();
+        }
+        this.fg = baseTitle;
+        this.titleC = baseTitle;
+        GuiColor baseClose = th.danger();
+        GuiColor baseMin = th.warn();
+        GuiColor baseMax = th.ok();
+        if (this.enabled() == false) {
+            this.closeC = th.textDim();
+            this.minC = th.textDim();
+            this.maxC = th.textDim();
+        } else {
+            if (this.hovered == true) {
+                int cr = baseClose.r() * 105 / 100;
+                int cg = baseClose.g() * 105 / 100;
+                int cb = baseClose.b() * 105 / 100;
+                this.closeC = new GuiColor(cr, cg, cb, baseClose.a());
+                int mr = baseMin.r() * 105 / 100;
+                int mg = baseMin.g() * 105 / 100;
+                int mb = baseMin.b() * 105 / 100;
+                this.minC = new GuiColor(mr, mg, mb, baseMin.a());
+                int xr = baseMax.r() * 105 / 100;
+                int xg = baseMax.g() * 105 / 100;
+                int xb = baseMax.b() * 105 / 100;
+                this.maxC = new GuiColor(xr, xg, xb, baseMax.a());
+            } else {
+                this.closeC = baseClose;
+                this.minC = baseMin;
+                this.maxC = baseMax;
+            }
+        }
+        this.iconBg = th.accent();
+        if (this.enabled() == false) {
+            this.iconFg = th.textDim();
+        } else {
+            this.iconFg = th.accentInk();
+        }
+        this.actBg = th.surface2();
+        this.actLine = th.border();
+        if (this.enabled() == false) {
+            this.actFg = th.textDim();
+        } else {
+            if (this.hovered == true) {
+                this.actFg = th.foreground();
+            } else {
+                this.actFg = th.textDim();
+            }
+        }
+    }
+
+    public GuiColor drawBg() {
+        return this.bg;
+    }
+
+    public GuiColor drawFg() {
+        return this.fg;
+    }
+
+    public GuiColor drawLine() {
+        return this.line;
+    }
+
+    public GuiColor drawClose() {
+        return this.closeC;
+    }
+
+    public GuiColor drawMin() {
+        return this.minC;
+    }
+
+    public GuiColor drawMax() {
+        return this.maxC;
+    }
+
+    public GuiColor drawIconBg() {
+        return this.iconBg;
+    }
+
+    public GuiColor drawIconFg() {
+        return this.iconFg;
+    }
+
+    public GuiColor drawTitle() {
+        return this.titleC;
+    }
+
+    public GuiColor drawActionBg() {
+        return this.actBg;
+    }
+
+    public GuiColor drawActionLine() {
+        return this.actLine;
+    }
+
+    public GuiColor drawActionFg() {
+        return this.actFg;
+    }
+
+    public GuiColor drawFocus() {
+        return this.focus;
+    }
+
+    public GuiColor fillColor() {
+        GuiTheme look = currentTheme();
+        return look.surface();
+    }
+
+    public int fillOn(int[] staging, int vtx, int fbW, int fbH) {
+        if (this.visible() == false) {
+            return vtx;
+        }
+        return drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+    }
+
+    public int pushSeg(int[] staging, int vtx, int cap, int fbW, int fbH, double x0, double y0, double x1, double y1) {
+        return drawLineSeg(staging, vtx, cap, fbW, fbH, x0, y0, x1, y1);
+    }
+
+    public int strokeRect(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
+        return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
+    }
+
+    public int cornerSeg(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
+        return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
+    }
+
+    public int paintOn(int[] staging, int vtx, int fbW, int fbH) {
+        this.draw();
+        if (this.visible() == false) {
+            return vtx;
+        }
+        int cap = staging.length;
+        if (fbW <= 0) {
+            return vtx;
+        }
+        if (fbH <= 0) {
+            return vtx;
+        }
+        int bx = this.x();
+        int by = this.y();
+        int bw = this.width();
+        int bh = this.height();
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, bw, bh, this.cornerRadius());
+        double rx0 = bx;
+        double ry0 = by + bh - 1;
+        double rx1 = bx + bw;
+        vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, rx0, ry0, rx1, ry0);
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, this.closeX(), this.lightY(), this.lightSize(), this.lightSize(), 6);
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, this.minX(), this.lightY(), this.lightSize(), this.lightSize(), 6);
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, this.maxX(), this.lightY(), this.lightSize(), this.lightSize(), 6);
+        if (this.barIcon == "") {
+        } else {
+            vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, this.iconX(), this.iconY(), this.iconSize(), this.iconSize(), this.iconRadius());
+        }
+        string cur = this.barTitle;
+        int tx = this.titleX();
+        int ty = this.titleY();
+        vtx = drawText(staging, vtx, cur, tx, ty, 2, fbW, fbH, cap);
+        string init = this.iconInitial();
+        if (init == "") {
+        } else {
+            if (this.barIcon == "") {
+            } else {
+                vtx = drawText(staging, vtx, init, this.iconX() + 5, this.iconY() + 3, 2, fbW, fbH, cap);
+            }
+        }
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, this.minBtnX(), this.actionY(), this.actionW(), this.actionH(), this.actionRadius());
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, this.maxBtnX(), this.actionY(), this.actionW(), this.actionH(), this.actionRadius());
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, this.closeBtnX(), this.actionY(), this.actionW(), this.actionH(), this.actionRadius());
+        vtx = drawText(staging, vtx, "-", this.minBtnX() + 10, this.actionY() + 3, 2, fbW, fbH, cap);
+        vtx = drawText(staging, vtx, "+", this.maxBtnX() + 10, this.actionY() + 3, 2, fbW, fbH, cap);
+        vtx = drawText(staging, vtx, "x", this.closeBtnX() + 10, this.actionY() + 3, 2, fbW, fbH, cap);
+        return vtx;
+    }
+
+    public void destroy() {
+        this.barTitle = "";
+        this.barAlign = 1;
+        this.barIcon = "";
+        this.minHandler = (void () { });
+        this.hasMin = false;
+        this.maxHandler = (void () { });
+        this.hasMax = false;
+        this.closeHandler = (void () { });
+        this.hasClosePress = false;
+        this.hovered = false;
+        this.draw();
     }
 }
 

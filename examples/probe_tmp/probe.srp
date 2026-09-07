@@ -1,9 +1,0 @@
-{
-    name: "probe",
-    version: "0.1.0",
-    entry: "probe.sr",
-    sources: ["probe.sr"],
-    output: "../../build/probe_tmp",
-    imports: ["../../../vulkan-silver/build/vulkan.qs", "../../build/gui.qs"],
-    nativeModules: [{ module: "vulkan1", windows: "vulkan-1.dll", linux: "libvulkan.so.1" }]
-}

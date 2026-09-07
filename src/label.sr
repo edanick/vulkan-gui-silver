@@ -1,17 +1,44 @@
 mod export gui;
 
-// label.sr -- Label: plain text run, or accent link with underline when
-// link() is non-empty. Empty link always means a plain label.
+// label.sr -- Label: single-line text run, plain or accent link.
 //
 // Depends ONLY on SPEC S6 foundations (Control, GuiColor, GuiTheme,
 // currentTheme()) plus the vulkan.qs API (drawLineSeg, drawText). No sibling
 // imports: the gui.qs bundle merges every src/*.sr flat. No #on regions,
 // no os.name(), no vk* grants, no new natives. This file declares no free
-// functions at all; the underline helper is a method.
+// functions at all; the underline helper is a method (receiver dispatch, no
+// global-name cost).
 //
 // Events are void ()-only (DOCS/259): onLinkOpen stores the handler address
 // plus a flag, and openLink() invokes it with zero arguments. The widget
 // never touches the network: the pump opens link() inside its own handler.
+// Disabled labels never fire: openLink() returns early while enabled() is
+// false. Plain labels (link() empty) never fire either: openLink() returns
+// early while isLink() is false. Same draw protocol as box.sr and
+// button.sr: draw() resolves theme roles, paintOn() appends stroke-text
+// verts clamped to staging.length, fillOn() appends nothing (transparent),
+// pushSeg() is a thin method wrapper over the vulkan.qs shape emitter.
+//
+// Theme roles (every channel comes from currentTheme(), never a hardcoded
+// RGB literal): the "Opaque Mac" gallery (example/styles.css .label-plain
+// and .label-link; example/index.html #sec-box): plain is 14px
+// (GUI_FONT_SIZE) foreground text with a transparent body (fillOn emits
+// nothing); link is accent text plus an accent underline; hover brightens
+// the link channels +35 toward white keeping the underline; disabled keeps
+// no fill with a textDim tone and fires no events. Corners use
+// cornerRadius() pinned to 0 in the constructor (a text run has no body to
+// round) so the caller can still re-round it afterwards.
+//
+// Placement: single line, vertically centered via (h - GUI_FONT_SIZE) / 2
+// with the left origin at x(); the underline sits 3px above the bottom edge
+// full-width.
+//
+// Memory safety: no buffers to over-allocate here; destroy() is an
+// unconditional teardown block (clears text and link, resets the handler to
+// an empty body, drops the guard flag and hover state, re-resolves theme
+// colors) so it is null-safe and idempotent across partial setup and repeat
+// calls. Style: nested ifs only (never else-if chains), no field-increment
+// counters, whole-string checks only, string length bound to locals.
 
 class Label : Control {
     string value;
@@ -45,6 +72,7 @@ class Label : Control {
     }
     void setLink(string u) {
         this.url = u;
+        this.draw();
     }
     bool isLink() {
         if (this.url == "") {
@@ -57,10 +85,17 @@ class Label : Control {
         this.hasLinkCb = true;
     }
     void openLink() {
-        if (this.hasLinkCb == true) {
-            if (this.linkCb != null) {
-                this.linkCb();
-            }
+        if (this.enabled() == false) {
+            return;
+        }
+        if (this.url == "") {
+            return;
+        }
+        if (this.hasLinkCb == false) {
+            return;
+        }
+        if (this.linkCb != null) {
+            this.linkCb();
         }
     }
     bool isHovered() {
@@ -128,7 +163,8 @@ class Label : Control {
         }
         int lx = this.x();
         int ly = this.y();
-        int ty = ly + this.height() / 2 - 7;
+        int fontSize = GUI_FONT_SIZE;
+        int ty = ly + this.height() / 2 - fontSize / 2;
         if (ty < ly) {
             ty = ly;
         }

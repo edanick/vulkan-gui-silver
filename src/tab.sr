@@ -10,11 +10,21 @@ mod export gui;
 // super(x, y, w, h). The frame pump reads fillColor() every frame, resolved
 // live from currentTheme() -- never a hardcoded channel value -- and issues
 // the rounded vulkan.qs draws itself. draw() caches the same theme roles
-// for the fill/uniform passes (drawBg/drawFg/drawLine/drawAccent); paintOn()
+// for the fill/uniform passes (drawBg/drawFg/drawLine/drawActive); paintOn()
 // appends outline plus stroke-text verts clamped to staging.length and
 // fillOn() appends the triangle-list body. Draw helpers are methods
 // (receiver dispatch, no global-name cost); this file declares no free
 // functions.
+//
+// Opaque Mac gallery (example/styles.css .tabs plus .tabpage,
+// example/index.html tabs card): the strip is a surface-2 fill plus an
+// sf-border rim at radius 9 carrying transparent tabs with 13px text; the
+// active tab is a surface fill plus an inset sf-border ring at radius 7;
+// the hovered tab tints with the same surface fill; a focused strip draws a
+// second 2px accent outline ring offset by 2 outside the body via cornerSeg
+// (GUI_FOCUS_WIDTH offset, drawFocus()). The TabView page is a surface-2
+// fill plus an sf-border rim at radius 8 (GUI_CORNER_RADIUS). Disabled keeps
+// all fills and rims with a textDim label and fires no events.
 //
 // Event rule: the handler is void () only. It reads control state
 // (activeTab()) instead of receiving a payload. Programmatic sets
@@ -23,39 +33,55 @@ mod export gui;
 // event every user gesture produces. Out-of-range sets are silent no-ops.
 // Setting the already-active index is a silent no-op: no event fires. The
 // first added tab becomes active without firing: activation events report
-// user and scripted switches, not construction.
+// user and scripted switches, not construction. While disabled the set still
+// stores but never fires.
 //
 // Hover is bare state with no event: hoverTab() reads the hovered index
 // (-1 means none) and setHoverTab() stores it; out-of-range hovers are
-// silent no-ops. The strip draws the active tab on the surface role with an
-// accent underline; hover does not change the cached roles.
+// silent no-ops. Focus is bare state too: isFocused() reads the strip focus
+// cue and setFocused() parks it; the ring draws only while enabled.
 //
 // Storage: tab names live in one array with a single trailing spare slot
 // (the backing length is always tabTotal + 1, never an exact fit).
 // TabView never owns its linked strip: destroy() drops the link and parks
 // the page at -1 while the strip itself is untouched. destroy() on either
 // class is null-safe and idempotent.
+//
+// Memory safety: the tab array always oversizes by one; tabAt() guards both
+// ends; destroy() is one unconditional teardown block (fresh one-slot array,
+// parked indices, cleared flags, emptied handler, re-resolved theme colors)
+// so it is null-safe and idempotent across partial setup and repeat calls.
+// Style: nested ifs only (never else-if chains), field counters move by
+// + 1 (loop locals use ++), array slots bound to locals before use.
 
 class TabControl : Control {
     private string[] tabs;
     private int tabTotal;
     private int active;
     private int hoverIdx;
+    private bool focusFlag;
     void () tabHandler;
     private bool hasTab;
     GuiColor bg;
     GuiColor fg;
     GuiColor line;
     GuiColor accentFill;
+    GuiColor activeBg;
+    GuiColor activeLine;
+    GuiColor hoverBg;
+    GuiColor focus;
+    GuiColor dim;
 
     construct(int x, int y, int w, int h) {
         super(x, y, w, h);
         this.setPosition(x, y);
         this.setSize(w, h);
+        this.setCornerRadius(9);
         this.tabs = [""];
         this.tabTotal = 0;
         this.active = -1;
         this.hoverIdx = -1;
+        this.focusFlag = false;
         this.tabHandler = (void () { });
         this.hasTab = false;
         this.draw();
@@ -87,9 +113,16 @@ class TabControl : Control {
             return;
         }
         this.active = i;
-        if (this.hasTab) {
-            this.tabHandler();
+        if (this.enabled() == false) {
+            return;
         }
+        if (this.hasTab == false) {
+            return;
+        }
+        if (this.tabHandler == null) {
+            return;
+        }
+        this.tabHandler();
     }
 
     public int tabCount() {
@@ -121,14 +154,96 @@ class TabControl : Control {
         this.hoverIdx = i;
     }
 
+    public bool isFocused() {
+        return this.focusFlag;
+    }
+
+    public void setFocused(bool v) {
+        this.focusFlag = v;
+    }
+
     public void onTabChange(void () handler) {
         this.tabHandler = handler;
         this.hasTab = true;
     }
 
+    // Gallery metrics: the strip rounds at 9 (pinned in the constructor so
+    // the caller can still re-round it); each tab pill rounds at 7; tab
+    // text reads 13px. The tab slots share the strip width inside 2px of
+    // padding per side; the active and hover pills inset 2px top and bottom.
+    public int stripRadius() {
+        return this.cornerRadius();
+    }
+
+    public int tabRadius() {
+        return 7;
+    }
+
+    public int tabTextSize() {
+        return 13;
+    }
+
+    public int focusWidth() {
+        return GUI_FOCUS_WIDTH;
+    }
+
+    public int focusOffset() {
+        return 2;
+    }
+
+    // Even-split tab slot width inside the strip padding; 0 with no tabs,
+    // minimum 1px once tabs exist. The pump positions slots from tabX().
+    public int tabWidth() {
+        if (this.tabTotal <= 0) {
+            return 0;
+        }
+        int mut inner = this.width() - 4;
+        if (inner < 0) {
+            inner = 0;
+        }
+        int mut w = inner / this.tabTotal;
+        if (w < 1) {
+            w = 1;
+        }
+        return w;
+    }
+
+    // Leading edge of slot i; out-of-range slots read as the strip origin.
+    public int tabX(int i) {
+        if (i < 0) {
+            return this.x();
+        }
+        if (i >= this.tabTotal) {
+            return this.x();
+        }
+        return this.x() + 2 + i * this.tabWidth();
+    }
+
+    public int tabInnerY() {
+        return this.y() + 2;
+    }
+
+    public int tabInnerH() {
+        int mut h = this.height() - 4;
+        if (h < 0) {
+            h = 0;
+        }
+        return h;
+    }
+
+    // Tab text baseline, vertically centered for the 13px run; clamped to
+    // the strip top on short strips.
+    public int tabTextY() {
+        int mut ty = this.y() + this.height() / 2 - 7;
+        if (ty < this.y()) {
+            ty = this.y();
+        }
+        return ty;
+    }
+
     void draw() {
         GuiTheme th = currentTheme();
-        this.bg = th.surface();
+        this.bg = th.surface2();
         if (this.enabled() == false) {
             this.fg = th.textDim();
         } else {
@@ -136,6 +251,11 @@ class TabControl : Control {
         }
         this.line = th.border();
         this.accentFill = th.accent();
+        this.activeBg = th.surface();
+        this.activeLine = th.border();
+        this.hoverBg = th.surface();
+        this.focus = th.accent();
+        this.dim = th.textDim();
     }
 
     GuiColor drawBg() {
@@ -154,11 +274,65 @@ class TabControl : Control {
         return this.accentFill;
     }
 
+    GuiColor drawActive() {
+        return this.activeBg;
+    }
+
+    GuiColor drawActiveLine() {
+        return this.activeLine;
+    }
+
+    GuiColor drawHover() {
+        return this.hoverBg;
+    }
+
+    GuiColor drawFocus() {
+        return this.focus;
+    }
+
+    GuiColor drawDim() {
+        return this.dim;
+    }
+
     int fillOn(int[] staging, int vtx, int fbW, int fbH) {
         if (this.visible() == false) {
             return vtx;
         }
-        return drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+        if (fbW <= 0) {
+            return vtx;
+        }
+        if (fbH <= 0) {
+            return vtx;
+        }
+        int cap = staging.length;
+        vtx = drawRoundRectFill(staging, vtx, cap, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+        if (this.tabTotal <= 0) {
+            return vtx;
+        }
+        int tw = this.tabWidth();
+        int iy = this.tabInnerY();
+        int ih = this.tabInnerH();
+        if (tw <= 0) {
+            return vtx;
+        }
+        if (ih <= 0) {
+            return vtx;
+        }
+        if (this.active >= 0) {
+            if (this.active < this.tabTotal) {
+                int ax = this.tabX(this.active);
+                vtx = drawRoundRectFill(staging, vtx, cap, fbW, fbH, ax, iy, tw, ih, this.tabRadius());
+            }
+        }
+        if (this.hoverIdx >= 0) {
+            if (this.hoverIdx < this.tabTotal) {
+                if (this.hoverIdx != this.active) {
+                    int hx = this.tabX(this.hoverIdx);
+                    vtx = drawRoundRectFill(staging, vtx, cap, fbW, fbH, hx, iy, tw, ih, this.tabRadius());
+                }
+            }
+        }
+        return vtx;
     }
 
     int pushSeg(int[] staging, int vtx, int cap, int fbW, int fbH, double x0, double y0, double x1, double y1) {
@@ -166,6 +340,10 @@ class TabControl : Control {
     }
 
     int strokeRect(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
+        return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
+    }
+
+    int cornerSeg(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
         return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
     }
 
@@ -186,26 +364,42 @@ class TabControl : Control {
         int bw = this.width();
         int bh = this.height();
         vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, bw, bh, this.cornerRadius());
-        if (this.tabTotal == 0) {
-            return vtx;
-        }
-        int tabW = bw / this.tabTotal;
-        if (tabW < 1) {
-            tabW = 1;
-        }
-        for (int i = 0; i < this.tabTotal; i++) {
-            string nm = this.tabs[i];
-            int tabX = bx + i * tabW;
-            int ty = by + bh / 2 - 7;
-            if (ty < by) {
-                ty = by;
+        if (this.tabTotal > 0) {
+            int tw = this.tabWidth();
+            int iy = this.tabInnerY();
+            int ih = this.tabInnerH();
+            if (tw > 0) {
+                if (ih > 0) {
+                    if (this.active >= 0) {
+                        if (this.active < this.tabTotal) {
+                            int ax = this.tabX(this.active);
+                            vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, ax, iy, tw, ih, this.tabRadius());
+                        }
+                    }
+                    if (this.hoverIdx >= 0) {
+                        if (this.hoverIdx < this.tabTotal) {
+                            if (this.hoverIdx != this.active) {
+                                int hx = this.tabX(this.hoverIdx);
+                                vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, hx, iy, tw, ih, this.tabRadius());
+                            }
+                        }
+                    }
+                    for (int i = 0; i < this.tabTotal; i++) {
+                        string nm = this.tabs[i];
+                        int slotX = this.tabX(i);
+                        int ty = this.tabTextY();
+                        vtx = drawText(staging, vtx, nm, slotX + GUI_PADDING, ty, 2, fbW, fbH, cap);
+                    }
+                }
             }
-            vtx = drawText(staging, vtx, nm, tabX + GUI_PADDING, ty, 2, fbW, fbH, cap);
-            if (i == this.active) {
-                double dx = tabX;
-                double dy = by + bh - 2;
-                double ex = tabX + tabW;
-                vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, dx, dy, ex, dy);
+        }
+        if (this.focusFlag == true) {
+            if (this.enabled() == true) {
+                int fx = bx - 2;
+                int fy = by - 2;
+                int fw = bw + 4;
+                int fh = bh + 4;
+                vtx = this.cornerSeg(staging, vtx, cap, fbW, fbH, fx, fy, fw, fh, this.cornerRadius());
             }
         }
         return vtx;
@@ -216,6 +410,7 @@ class TabControl : Control {
         this.tabTotal = 0;
         this.active = -1;
         this.hoverIdx = -1;
+        this.focusFlag = false;
         this.tabHandler = (void () { });
         this.hasTab = false;
         this.draw();
@@ -223,7 +418,7 @@ class TabControl : Control {
 
     public GuiColor fillColor() {
         GuiTheme look = currentTheme();
-        return look.surface();
+        return look.surface2();
     }
 }
 
@@ -234,6 +429,7 @@ class TabView : Control {
     GuiColor bg;
     GuiColor fg;
     GuiColor line;
+    GuiColor dim;
 
     construct(int x, int y, int w, int h) {
         super(x, y, w, h);
@@ -273,15 +469,21 @@ class TabView : Control {
         return this.hasLink;
     }
 
+    // Gallery metric: the page panel rounds at the shared panel radius (8).
+    public int pageRadius() {
+        return GUI_CORNER_RADIUS;
+    }
+
     void draw() {
         GuiTheme th = currentTheme();
-        this.bg = th.background();
+        this.bg = th.surface2();
         if (this.enabled() == false) {
             this.fg = th.textDim();
         } else {
             this.fg = th.foreground();
         }
         this.line = th.border();
+        this.dim = th.textDim();
     }
 
     GuiColor drawBg() {
@@ -294,6 +496,10 @@ class TabView : Control {
 
     GuiColor drawLine() {
         return this.line;
+    }
+
+    GuiColor drawDim() {
+        return this.dim;
     }
 
     int fillOn(int[] staging, int vtx, int fbW, int fbH) {
@@ -339,6 +545,6 @@ class TabView : Control {
 
     public GuiColor fillColor() {
         GuiTheme look = currentTheme();
-        return look.background();
+        return look.surface2();
     }
 }

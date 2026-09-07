@@ -7,6 +7,16 @@ mod export gui;
 // only carries the run description that draw calls position. The size is
 // clamped to a minimum of 1 so every instance stays drawable. Style flags
 // default to regular. Pure Silver: no natives here.
+//
+// The default family is "System": never a macOS-only asset name ("SF Pro"
+// is banned here). "System" resolves through the vulkan.qs system-font
+// discovery at draw time (DejaVu on Linux). Body, secondary, and title
+// pixel sizes live with the other look metrics in theme.sr
+// (GUI_FONT_SIZE, GUI_FONT_SMALL, GUI_FONT_TITLE). This file stays
+// self-contained (no cross-file reads) so it compiles standalone.
+
+// Default typeface family for runs that name no family of their own.
+string GUI_FONT_FAMILY = "System";
 
 class GuiFont {
     private string ffamily;
@@ -33,4 +43,10 @@ class GuiFont {
     public void setBold(bool v) { this.fbold = v; }
 
     public void setItalic(bool v) { this.fitalic = v; }
+}
+
+// The default run family, read by draw sites that name no family of
+// their own. Function form follows the TITLE_ALIGN_*() constant style.
+public string defaultFontFamily() {
+    return GUI_FONT_FAMILY;
 }

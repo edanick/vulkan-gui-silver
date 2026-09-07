@@ -8,6 +8,12 @@ mod export gui;
 // hardcoded channel values in the look layer (the two palette factories
 // below); everything downstream goes through currentTheme().
 //
+// Palettes follow the "Opaque Mac" gallery theme (example/styles.css):
+// every fill is fully opaque (alpha 255 everywhere, no translucency),
+// and each border is a lighter shade of its own fill: the surface fill
+// borders at --sf-border, the window background at --bg-border, and the
+// accent fill at --accent-hi.
+//
 // Theme detection runs ONCE at app start: detectSystemTheme() performs no
 // OS calls of any kind and returns the compiled-in default, which the
 // caller may override with setTheme(). There is no per-frame OS query and
@@ -27,23 +33,47 @@ class GuiTheme {
     private GuiColor tsurface;
     private GuiColor tborder;
     private GuiColor tdim;
+    private GuiColor tsurface2;
+    private GuiColor tbgBorder;
+    private GuiColor taccentHi;
+    private GuiColor taccentInk;
+    private GuiColor tdanger;
+    private GuiColor twarn;
+    private GuiColor tok;
+    private GuiColor ttrack;
 
     construct(string name) {
         this.tname = name;
         if (name == "light") {
-            this.tbg = new GuiColor(245, 245, 245, 255);
-            this.tfg = new GuiColor(30, 30, 30, 255);
-            this.taccent = new GuiColor(0, 120, 215, 255);
+            this.tbg = new GuiColor(239, 241, 244, 255);
+            this.tfg = new GuiColor(32, 32, 39, 255);
+            this.taccent = new GuiColor(10, 108, 214, 255);
             this.tsurface = new GuiColor(255, 255, 255, 255);
-            this.tborder = new GuiColor(200, 200, 200, 255);
-            this.tdim = new GuiColor(110, 110, 118, 255);
+            this.tborder = new GuiColor(220, 223, 228, 255);
+            this.tdim = new GuiColor(111, 111, 120, 255);
+            this.tsurface2 = new GuiColor(231, 233, 237, 255);
+            this.tbgBorder = new GuiColor(211, 214, 219, 255);
+            this.taccentHi = new GuiColor(53, 137, 227, 255);
+            this.taccentInk = new GuiColor(255, 255, 255, 255);
+            this.tdanger = new GuiColor(245, 99, 89, 255);
+            this.twarn = new GuiColor(240, 180, 41, 255);
+            this.tok = new GuiColor(43, 184, 77, 255);
+            this.ttrack = new GuiColor(208, 209, 216, 255);
         } else {
-            this.tbg = new GuiColor(18, 18, 20, 255);
-            this.tfg = new GuiColor(242, 242, 242, 255);
-            this.taccent = new GuiColor(0, 120, 215, 255);
-            this.tsurface = new GuiColor(30, 30, 36, 255);
-            this.tborder = new GuiColor(58, 58, 68, 255);
-            this.tdim = new GuiColor(154, 154, 165, 255);
+            this.tbg = new GuiColor(30, 30, 36, 255);
+            this.tfg = new GuiColor(243, 243, 246, 255);
+            this.taccent = new GuiColor(47, 139, 242, 255);
+            this.tsurface = new GuiColor(46, 46, 53, 255);
+            this.tborder = new GuiColor(65, 65, 74, 255);
+            this.tdim = new GuiColor(155, 155, 164, 255);
+            this.tsurface2 = new GuiColor(37, 37, 44, 255);
+            this.tbgBorder = new GuiColor(60, 60, 68, 255);
+            this.taccentHi = new GuiColor(90, 165, 245, 255);
+            this.taccentInk = new GuiColor(255, 255, 255, 255);
+            this.tdanger = new GuiColor(244, 110, 102, 255);
+            this.twarn = new GuiColor(242, 207, 61, 255);
+            this.tok = new GuiColor(56, 196, 94, 255);
+            this.ttrack = new GuiColor(74, 74, 82, 255);
         }
     }
 
@@ -58,6 +88,22 @@ class GuiTheme {
     public GuiColor border() { return this.tborder; }
 
     public GuiColor textDim() { return this.tdim; }
+
+    public GuiColor surface2() { return this.tsurface2; }
+
+    public GuiColor bgBorder() { return this.tbgBorder; }
+
+    public GuiColor accentHi() { return this.taccentHi; }
+
+    public GuiColor accentInk() { return this.taccentInk; }
+
+    public GuiColor danger() { return this.tdanger; }
+
+    public GuiColor warn() { return this.twarn; }
+
+    public GuiColor ok() { return this.tok; }
+
+    public GuiColor track() { return this.ttrack; }
 
     public string name() { return this.tname; }
 
@@ -77,6 +123,22 @@ class GuiTheme {
     public void setBorder(GuiColor c) { this.tborder = c; }
 
     public void setTextDim(GuiColor c) { this.tdim = c; }
+
+    public void setSurface2(GuiColor c) { this.tsurface2 = c; }
+
+    public void setBgBorder(GuiColor c) { this.tbgBorder = c; }
+
+    public void setAccentHi(GuiColor c) { this.taccentHi = c; }
+
+    public void setAccentInk(GuiColor c) { this.taccentInk = c; }
+
+    public void setDanger(GuiColor c) { this.tdanger = c; }
+
+    public void setWarn(GuiColor c) { this.twarn = c; }
+
+    public void setOk(GuiColor c) { this.tok = c; }
+
+    public void setTrack(GuiColor c) { this.ttrack = c; }
 }
 
 public GuiTheme themeDark() {
@@ -148,8 +210,18 @@ public int defaultCornerRadius() {
 // corner as a true circular arc, two subdivisions per pixel of radius, and
 // clamps it to half the shorter side so short controls degrade gracefully.
 int GUI_CORNER_RADIUS = 8;
+// Window chrome rounding (--radius-window in the gallery theme).
+int GUI_RADIUS_WINDOW = 14;
+// Card and panel rounding (--radius-card in the gallery theme).
+int GUI_RADIUS_CARD = 12;
 int GUI_PADDING = 8;
 int GUI_BORDER_WIDTH = 1;
 int GUI_FOCUS_WIDTH = 2;
+// Body text size: 14px sits inside the 13-14px gallery body band.
 int GUI_FONT_SIZE = 14;
+// Secondary and caption text size: 12px per the gallery theme.
+int GUI_FONT_SMALL = 12;
+// Title text size: 18px sits inside the 18-19px gallery title band.
 int GUI_TITLE_SIZE = 18;
+// Alias of GUI_TITLE_SIZE for callers that read the font scale by name.
+int GUI_FONT_TITLE = 18;

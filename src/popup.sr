@@ -3,34 +3,65 @@ mod export gui;
 // popup.sr -- Popup (modal dialog plus centered toast in one class) plus
 // Tooltip.
 //
-// Both controls are pure Silver state plus void () events: no natives, no
-// sibling imports, no region markers. Popup defaults to a modal dialog
-// rect (360x160); Tooltip defaults to a small floating rect (200x40) that
-// follows its target at pump time. Every fill color is resolved from
-// currentTheme() every frame -- never a hardcoded channel value -- and the
-// pump issues the rounded vulkan.qs draws itself through paintOn().
-// Draw helpers are methods (receiver dispatch, no global-name cost); this
-// file declares no free functions at all.
+// Opaque Mac gallery (example/styles.css modal plus toast plus tip,
+// example/index.html dialogs card): Popup defaults to a modal dialog rect
+// (360x160) at the card radius; showToast flips it to a surface-2 pill.
+// Tooltip defaults to a small floating rect (200x40) at radius 8 that parks
+// above its target with a gap, flipping below when no room holds above.
 //
-// Popup lifetime: showModal() and showToast(ms) raise the popup;
-// dismiss() lowers it and fires onDismiss exactly once per raise, so
-// repeated dismiss() calls are safe no-ops (null-safe, idempotent).
-// showToast clamps negative durations to zero; the millisecond count stays
-// readable through toastMillis() for the pump. modal()/setModal() flip the
-// kind without raising or lowering; shown() reads the raised flag.
-// dismissOnBackdrop()/setDismissOnBackdrop() arm backdrop-click close for
-// non-modal popups only: pressBackdrop() (alias clickBackdrop()) dismisses
-// a shown non-modal popup while the arm holds, and is a silent no-op
-// otherwise. dimBackdrop() (alias hasBackdrop()) is the dim-backdrop flag
-// the pump reads: true only while a modal popup is raised. centerOn()
-// parks the box centered in the given screen, clamped to the origin.
+// Theme roles (every channel comes from currentTheme(), never a hardcoded
+// RGB literal): modal is a surface fill plus an sf-border (border()) rim at
+// radius 12 (GUI_RADIUS_CARD, pinned in the constructor so the caller can
+// still re-round it) carrying a 14px title (GUI_FONT_SIZE, foreground) plus
+// a 13px body (textDim) plus a buttons row -- a primary accent fill plus an
+// accent-hi (accentHi()) rim with white (accentInk()) label plus a default
+// surface-2 fill plus an sf-border rim with a foreground label. Toast is a
+// surface-2 fill plus an sf-border rim at pill 999 carrying centered 13px
+// foreground text. The bubble is a text-color (foreground()) fill plus the
+// same text-color rim at radius 8 (GUI_CORNER_RADIUS) carrying bg-ink
+// (background()) 12px text (GUI_FONT_SMALL). Disabled popups keep their
+// fills and rims with dimmed text and fire no new events; popups are
+// transient so there is no hover, press, or focus state -- visible and shown
+// flags gate every emitter.
+//
+// Events are void ()-only (DOCS/259): onDismiss stores the handler address
+// plus a bool-guard flag and dismiss() invokes it with zero arguments once
+// per raise, so repeated dismiss() calls are safe no-ops (null-safe,
+// idempotent). showToast clamps negative durations to zero; the millisecond
+// count stays readable through toastMillis() for the pump. modal() and
+// setModal() flip the kind without raising or lowering; shown() reads the
+// raised flag. dismissOnBackdrop() and setDismissOnBackdrop() arm
+// backdrop-click close for non-modal popups only: pressBackdrop() (alias
+// clickBackdrop()) dismisses a shown non-modal popup while the arm holds,
+// and is a silent no-op otherwise. dimBackdrop() (alias hasBackdrop()) is
+// the dim-backdrop flag the pump reads: true only while a modal popup is
+// raised. centerOn() parks the box centered in the given screen, clamped to
+// the origin. pressPrimary() and pressDefault() dismiss through dismiss(),
+// so either button in the row fires onDismiss exactly once per raise.
 // Tooltip has no events: showTip() and hideTip() only flip visibility read
 // through tipVisible(). attach() records the target (null clears it),
 // attached() reads the link, and placeAbove() parks the tip above its
 // target with a gap, flipping below when no room holds above.
+//
+// Draw protocol (same as button.sr and box.sr): draw() resolves the current
+// theme into cached GuiColor roles; paintOn() appends outline plus
+// stroke-text verts clamped to staging.length and skipped while hidden or
+// lowered, fillOn() appends the triangle-list body; pushSeg() and
+// strokeRect() are thin method wrappers over the vulkan.qs shape emitters
+// so no free function names are spent. This file declares no free functions
+// at all. Memory safety: destroy() is one unconditional teardown block
+// (clears text plus title plus button labels, parks flags and durations,
+// empties the handler, drops the guard and the backdrop arm, re-resolves
+// theme colors) so it is null-safe and idempotent across partial setup and
+// repeat calls. Style: nested ifs only (never else-if chains), no
+// field-increment counters, whole-string checks only, string length bound
+// to locals before use.
 
 class Popup : Control {
     private string noteText;
+    private string headText;
+    private string primaryText;
+    private string defaultText;
     private bool modalFlag;
     private bool shownFlag;
     private int toastMs;
@@ -40,12 +71,21 @@ class Popup : Control {
     private GuiColor bg;
     private GuiColor fg;
     private GuiColor line;
+    private GuiColor dim;
+    private GuiColor accentBg;
+    private GuiColor accentLine;
+    private GuiColor accentInk;
+    private GuiColor defaultBg;
 
     construct(string text) {
         super(0, 0, 360, 160);
         this.setPosition(0, 0);
         this.setSize(360, 160);
+        this.setCornerRadius(GUI_RADIUS_CARD);
         this.noteText = text;
+        this.headText = "";
+        this.primaryText = "Install";
+        this.defaultText = "Later";
         this.modalFlag = true;
         this.shownFlag = false;
         this.toastMs = 0;
@@ -61,6 +101,30 @@ class Popup : Control {
 
     public void setText(string t) {
         this.noteText = t;
+    }
+
+    public string title() {
+        return this.headText;
+    }
+
+    public void setTitle(string t) {
+        this.headText = t;
+    }
+
+    public string primaryLabel() {
+        return this.primaryText;
+    }
+
+    public void setPrimaryLabel(string t) {
+        this.primaryText = t;
+    }
+
+    public string defaultLabel() {
+        return this.defaultText;
+    }
+
+    public void setDefaultLabel(string t) {
+        this.defaultText = t;
     }
 
     public void showModal() {
@@ -87,6 +151,14 @@ class Popup : Control {
                 this.dismissHandler();
             }
         }
+    }
+
+    public void pressPrimary() {
+        this.dismiss();
+    }
+
+    public void pressDefault() {
+        this.dismiss();
     }
 
     public bool modal() {
@@ -161,23 +233,111 @@ class Popup : Control {
         this.setPosition(nx, ny);
     }
 
+    public int titleSize() {
+        return GUI_FONT_SIZE;
+    }
+
+    public int bodySize() {
+        return 13;
+    }
+
+    public int toastSize() {
+        return 13;
+    }
+
+    public int modalRadius() {
+        return this.cornerRadius();
+    }
+
+    public int toastRadius() {
+        return 999;
+    }
+
+    public int bodyRadius() {
+        if (this.modalFlag == true) {
+            return this.modalRadius();
+        }
+        return this.toastRadius();
+    }
+
+    public int buttonRadius() {
+        return GUI_CORNER_RADIUS;
+    }
+
+    public int cardPadX() {
+        return 18;
+    }
+
+    public int cardPadY() {
+        return 16;
+    }
+
+    public int buttonWidth() {
+        return 96;
+    }
+
+    public int buttonHeight() {
+        return 32;
+    }
+
+    public int buttonGap() {
+        return 8;
+    }
+
+    public int buttonRowY() {
+        return this.y() + this.height() - this.cardPadY() - this.buttonHeight();
+    }
+
+    public int primaryX() {
+        return this.x() + this.cardPadX();
+    }
+
+    public int defaultX() {
+        return this.x() + this.cardPadX() + this.buttonWidth() + this.buttonGap();
+    }
+
+    public int titleX() {
+        return this.x() + this.cardPadX();
+    }
+
+    public int titleY() {
+        return this.y() + this.cardPadY();
+    }
+
+    public int bodyX() {
+        return this.x() + this.cardPadX();
+    }
+
+    public int bodyY() {
+        return this.y() + this.cardPadY() + 22;
+    }
+
+    public int toastTextY() {
+        int ty = this.y() + (this.height() - 13) / 2;
+        if (ty < this.y()) {
+            ty = this.y();
+        }
+        return ty;
+    }
+
     public void draw() {
         GuiTheme th = currentTheme();
         if (this.modalFlag == true) {
             this.bg = th.surface();
         } else {
-            this.bg = th.background();
+            this.bg = th.surface2();
         }
         if (this.enabled() == false) {
             this.fg = th.textDim();
         } else {
             this.fg = th.foreground();
         }
-        if (this.modalFlag == true) {
-            this.line = th.accent();
-        } else {
-            this.line = th.border();
-        }
+        this.line = th.border();
+        this.dim = th.textDim();
+        this.accentBg = th.accent();
+        this.accentLine = th.accentHi();
+        this.accentInk = th.accentInk();
+        this.defaultBg = th.surface2();
     }
 
     public GuiColor drawBg() {
@@ -192,12 +352,32 @@ class Popup : Control {
         return this.line;
     }
 
+    public GuiColor drawDim() {
+        return this.dim;
+    }
+
+    public GuiColor drawAccent() {
+        return this.accentBg;
+    }
+
+    public GuiColor drawAccentHi() {
+        return this.accentLine;
+    }
+
+    public GuiColor drawInk() {
+        return this.accentInk;
+    }
+
+    public GuiColor drawDefault() {
+        return this.defaultBg;
+    }
+
     public GuiColor fillColor() {
         GuiTheme active = currentTheme();
         if (this.modalFlag == true) {
             return active.surface();
         }
-        return active.background();
+        return active.surface2();
     }
 
     public int fillOn(int[] staging, int vtx, int fbW, int fbH) {
@@ -207,7 +387,16 @@ class Popup : Control {
         if (this.shownFlag == false) {
             return vtx;
         }
-        return drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+        if (fbW <= 0) {
+            return vtx;
+        }
+        if (fbH <= 0) {
+            return vtx;
+        }
+        if (this.modalFlag == true) {
+            return drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.modalRadius());
+        }
+        return drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.toastRadius());
     }
 
     public int pushSeg(int[] staging, int vtx, int cap, int fbW, int fbH, double x0, double y0, double x1, double y1) {
@@ -237,25 +426,75 @@ class Popup : Control {
         int by = this.y();
         int bw = this.width();
         int bh = this.height();
-        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, bw, bh, this.cornerRadius());
-        string cur = this.noteText;
-        int textLen = cur.length;
-        int fontSize = GUI_FONT_SIZE;
+        if (this.modalFlag == true) {
+            vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, bw, bh, this.modalRadius());
+            string hd = this.headText;
+            bool hasTitle = true;
+            if (hd == "") {
+                hasTitle = false;
+            }
+            if (hasTitle == true) {
+                int tx = this.titleX();
+                int ty = this.titleY();
+                vtx = drawText(staging, vtx, hd, tx, ty, 2, fbW, fbH, cap);
+            }
+            string cur = this.noteText;
+            int bxx = this.bodyX();
+            int byy = this.bodyY();
+            vtx = drawText(staging, vtx, cur, bxx, byy, 2, fbW, fbH, cap);
+            int rowY = this.buttonRowY();
+            int pxx = this.primaryX();
+            int dxx = this.defaultX();
+            int bwid = this.buttonWidth();
+            int bhh = this.buttonHeight();
+            int brad = this.buttonRadius();
+            vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, pxx, rowY, bwid, bhh, brad);
+            vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, dxx, rowY, bwid, bhh, brad);
+            string pl = this.primaryText;
+            string dl = this.defaultText;
+            int plLen = pl.length;
+            int plW = plLen * 13 * 6 / 10;
+            int plx = pxx + (bwid - plW) / 2;
+            if (plx < pxx + 4) {
+                plx = pxx + 4;
+            }
+            int ply = rowY + (bhh - 13) / 2;
+            if (ply < rowY) {
+                ply = rowY;
+            }
+            vtx = drawText(staging, vtx, pl, plx, ply, 2, fbW, fbH, cap);
+            int dlLen = dl.length;
+            int dlW = dlLen * 13 * 6 / 10;
+            int dlx = dxx + (bwid - dlW) / 2;
+            if (dlx < dxx + 4) {
+                dlx = dxx + 4;
+            }
+            int dly = rowY + (bhh - 13) / 2;
+            if (dly < rowY) {
+                dly = rowY;
+            }
+            vtx = drawText(staging, vtx, dl, dlx, dly, 2, fbW, fbH, cap);
+            return vtx;
+        }
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, bw, bh, this.toastRadius());
+        string cur2 = this.noteText;
+        int textLen = cur2.length;
+        int fontSize = 13;
         int textW = textLen * fontSize * 6 / 10;
-        int tx = bx + (bw - textW) / 2;
-        if (tx < bx + GUI_PADDING) {
-            tx = bx + GUI_PADDING;
+        int tx2 = bx + (bw - textW) / 2;
+        if (tx2 < bx + 8) {
+            tx2 = bx + 8;
         }
-        int ty = by + (bh - fontSize) / 2;
-        if (ty < by) {
-            ty = by;
-        }
-        vtx = drawText(staging, vtx, cur, tx, ty, 2, fbW, fbH, cap);
+        int ty2 = this.toastTextY();
+        vtx = drawText(staging, vtx, cur2, tx2, ty2, 2, fbW, fbH, cap);
         return vtx;
     }
 
     public void destroy() {
         this.noteText = "";
+        this.headText = "";
+        this.primaryText = "Install";
+        this.defaultText = "Later";
         this.modalFlag = true;
         this.shownFlag = false;
         this.toastMs = 0;
@@ -279,6 +518,7 @@ class Tooltip : Control {
         super(0, 0, 200, 40);
         this.setPosition(0, 0);
         this.setSize(200, 40);
+        this.setCornerRadius(8);
         this.tipText = text;
         this.hasTarget = false;
         this.tipShown = false;
@@ -345,15 +585,47 @@ class Tooltip : Control {
         }
     }
 
+    public int bubbleRadius() {
+        return this.cornerRadius();
+    }
+
+    public int tipSize() {
+        return GUI_FONT_SMALL;
+    }
+
+    public int tipGap() {
+        return 6;
+    }
+
+    public int bubblePadX() {
+        return 10;
+    }
+
+    public int bubblePadY() {
+        return 6;
+    }
+
+    public int tipTextX() {
+        return this.x() + this.bubblePadX();
+    }
+
+    public int tipTextY() {
+        int ty = this.y() + this.height() / 2 - 6;
+        if (ty < this.y()) {
+            ty = this.y();
+        }
+        return ty;
+    }
+
     public void draw() {
         GuiTheme th = currentTheme();
-        this.bg = th.surface();
+        this.bg = th.foreground();
         if (this.enabled() == false) {
             this.fg = th.textDim();
         } else {
-            this.fg = th.foreground();
+            this.fg = th.background();
         }
-        this.line = th.border();
+        this.line = th.foreground();
     }
 
     public GuiColor drawBg() {
@@ -370,7 +642,7 @@ class Tooltip : Control {
 
     public GuiColor fillColor() {
         GuiTheme active = currentTheme();
-        return active.surface();
+        return active.foreground();
     }
 
     public int fillOn(int[] staging, int vtx, int fbW, int fbH) {
@@ -380,7 +652,13 @@ class Tooltip : Control {
         if (this.tipShown == false) {
             return vtx;
         }
-        return drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+        if (fbW <= 0) {
+            return vtx;
+        }
+        if (fbH <= 0) {
+            return vtx;
+        }
+        return drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.bubbleRadius());
     }
 
     public int pushSeg(int[] staging, int vtx, int cap, int fbW, int fbH, double x0, double y0, double x1, double y1) {
@@ -410,12 +688,10 @@ class Tooltip : Control {
         int by = this.y();
         int bw = this.width();
         int bh = this.height();
-        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, bw, bh, this.cornerRadius());
-        int ty = by + bh / 2 - 7;
-        if (ty < by) {
-            ty = by;
-        }
-        vtx = drawText(staging, vtx, this.tipText, bx + GUI_PADDING, ty, 2, fbW, fbH, cap);
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, bw, bh, this.bubbleRadius());
+        int tx = this.tipTextX();
+        int ty = this.tipTextY();
+        vtx = drawText(staging, vtx, this.tipText, tx, ty, 2, fbW, fbH, cap);
         return vtx;
     }
 

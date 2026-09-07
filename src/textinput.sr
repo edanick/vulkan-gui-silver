@@ -12,6 +12,31 @@ mod export gui;
 // no os.name(), no vk* grants, no new natives. Events are void ()-only.
 // Free helpers: textBoxFilterDigits, textBoxMaskFor (both builtin-only, so
 // they stand alone with no cross-module names).
+//
+// Theme roles (every channel comes from currentTheme(), never a hardcoded
+// RGB literal): the "Opaque Mac" gallery (styles.css .text/.area) gives a
+// surface fill + sf-border (border()) body at radius 8
+// (GUI_CORNER_RADIUS default until overridden), 13.5px text with 7/10
+// padding, textDim placeholder when value is empty, foreground text
+// otherwise, textDim text while disabled. Focus draws a 2px accent outline
+// ring outside the body via cornerSeg (GUI_FOCUS_WIDTH offset, drawFocus())
+// and swaps the body border to accent-hi (accentHi()). An invalid email
+// (kind == "email" with isValid() false) draws a danger border plus a
+// danger outline automatically by reusing isValid() -- no separate
+// isInvalidVisual()/refreshValidity() exists. TextArea shares the same
+// chrome in a taller box (gallery min-height 74). The caret bar draws only
+// while focused and enabled, in the focus color (accent, danger when
+// invalid) via drawCaret(). Disabled controls keep their fill/border with
+// textDim text and fire no events (state setters still store, handlers are
+// suppressed; submit() returns early). Corners use cornerRadius() and
+// insets use GUI_PADDING/GUI_FOCUS_WIDTH.
+//
+// Memory safety: destroy() is an unconditional teardown block (clears text,
+// resets handlers to empty bodies, drops guard flags and focus/caret state,
+// re-resolves theme colors) so it is null-safe and idempotent across
+// partial setup and repeat calls. Style: nested ifs only (never else-if
+// chains), no field-increment counters, whole-string checks only, string
+// length and s[i] bound to locals before use.
 
 // Keep ASCII digits; drop every other char (bind s[i] to a local first).
 string textBoxFilterDigits(string s) {
@@ -36,12 +61,15 @@ class TextBox : Control {
     string value;
     string hint;
     void () changeCb;
+    bool hasChange;
     void () submitCb;
+    bool hasSubmit;
     bool focused;
     int caretPos;
     GuiColor bg;
     GuiColor fg;
     GuiColor line;
+    GuiColor focus;
     construct(string kind) {
         super(0, 0, 200, 28);
         this.setPosition(0, 0);
@@ -66,7 +94,9 @@ class TextBox : Control {
         this.value = "";
         this.hint = "";
         this.changeCb = (void () { });
+        this.hasChange = false;
         this.submitCb = (void () { });
+        this.hasSubmit = false;
         this.focused = false;
         this.caretPos = 0;
         this.draw();
@@ -89,6 +119,12 @@ class TextBox : Control {
         string cur = this.value;
         int n = cur.length;
         this.caretPos = n;
+        if (this.enabled() == false) {
+            return;
+        }
+        if (this.hasChange == false) {
+            return;
+        }
         if (this.changeCb != null) {
             this.changeCb();
         }
@@ -110,11 +146,19 @@ class TextBox : Control {
     }
     void onChange(void () handler) {
         this.changeCb = handler;
+        this.hasChange = true;
     }
     void onSubmit(void () handler) {
         this.submitCb = handler;
+        this.hasSubmit = true;
     }
     void submit() {
+        if (this.enabled() == false) {
+            return;
+        }
+        if (this.hasSubmit == false) {
+            return;
+        }
         if (this.submitCb != null) {
             this.submitCb();
         }
@@ -185,6 +229,12 @@ class TextBox : Control {
             nc = 0;
         }
         this.caretPos = nc;
+        if (this.enabled() == false) {
+            return;
+        }
+        if (this.hasChange == false) {
+            return;
+        }
         if (this.changeCb != null) {
             this.changeCb();
         }
@@ -213,6 +263,12 @@ class TextBox : Control {
         string next = left + right;
         this.value = next;
         this.caretPos = m;
+        if (this.enabled() == false) {
+            return;
+        }
+        if (this.hasChange == false) {
+            return;
+        }
         if (this.changeCb != null) {
             this.changeCb();
         }
@@ -224,6 +280,12 @@ class TextBox : Control {
         }
         this.value = "";
         this.caretPos = 0;
+        if (this.enabled() == false) {
+            return;
+        }
+        if (this.hasChange == false) {
+            return;
+        }
         if (this.changeCb != null) {
             this.changeCb();
         }
@@ -240,10 +302,22 @@ class TextBox : Control {
                 this.fg = th.foreground();
             }
         }
-        if (this.focused == true) {
-            this.line = th.accent();
+        if (this.isValid() == false) {
+            this.line = th.danger();
+            this.focus = th.danger();
         } else {
-            this.line = th.border();
+            if (this.focused == true) {
+                if (this.enabled() == false) {
+                    this.line = th.border();
+                    this.focus = th.accent();
+                } else {
+                    this.line = th.accentHi();
+                    this.focus = th.accent();
+                }
+            } else {
+                this.line = th.border();
+                this.focus = th.accent();
+            }
         }
     }
     GuiColor drawBg() {
@@ -254,6 +328,12 @@ class TextBox : Control {
     }
     GuiColor drawLine() {
         return this.line;
+    }
+    GuiColor drawFocus() {
+        return this.focus;
+    }
+    GuiColor drawCaret() {
+        return this.focus;
     }
 
     // Solid body of this control for the fill pass: the same watertight
@@ -268,6 +348,9 @@ class TextBox : Control {
         return drawLineSeg(staging, vtx, cap, fbW, fbH, x0, y0, x1, y1);
     }
     int strokeRect(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
+        return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
+    }
+    int cornerSeg(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
         return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
     }
     int paintOn(int[] staging, int vtx, int fbW, int fbH) {
@@ -285,6 +368,15 @@ class TextBox : Control {
         int bx = this.x();
         int by = this.y();
         vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, this.width(), this.height(), this.cornerRadius());
+        if (this.focused == true) {
+            if (this.enabled() == true) {
+                int fx = bx - GUI_FOCUS_WIDTH;
+                int fy = by - GUI_FOCUS_WIDTH;
+                int fw = this.width() + GUI_FOCUS_WIDTH * 2;
+                int fh = this.height() + GUI_FOCUS_WIDTH * 2;
+                vtx = this.cornerSeg(staging, vtx, cap, fbW, fbH, fx, fy, fw, fh, this.cornerRadius());
+            }
+        }
         int ty = by + this.height() / 2 - 7;
         if (ty < by) {
             ty = by;
@@ -297,22 +389,24 @@ class TextBox : Control {
                 shown = this.hint;
             }
         }
-        vtx = drawText(staging, vtx, shown, bx + GUI_PADDING, ty, 2, fbW, fbH, cap);
+        vtx = drawText(staging, vtx, shown, bx + 10, ty, 2, fbW, fbH, cap);
         if (this.focused == true) {
-            int n = cur.length;
-            int mut c = this.caretPos;
-            if (c < 0) {
-                c = 0;
+            if (this.enabled() == true) {
+                int n = cur.length;
+                int mut c = this.caretPos;
+                if (c < 0) {
+                    c = 0;
+                }
+                if (c > n) {
+                    c = n;
+                }
+                int cx = bx + 10 + c * 8;
+                double dx = cx;
+                double dy = ty;
+                double ex = cx;
+                double ey = ty + 14;
+                vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, dx, dy, ex, ey);
             }
-            if (c > n) {
-                c = n;
-            }
-            int cx = bx + GUI_PADDING + c * 8;
-            double dx = cx;
-            double dy = ty;
-            double ex = cx;
-            double ey = ty + 14;
-            vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, dx, dy, ex, ey);
         }
         return vtx;
     }
@@ -332,14 +426,16 @@ class TextBox : Control {
         if (ty < this.y()) {
             ty = this.y();
         }
-        vtx = drawAtlasText(staging, vtx, atlas, this.displayText(), this.x() + GUI_PADDING, ty, fbW, fbH, cap);
+        vtx = drawAtlasText(staging, vtx, atlas, this.displayText(), this.x() + 10, ty, fbW, fbH, cap);
         return vtx;
     }
     void destroy() {
         this.value = "";
         this.hint = "";
         this.changeCb = (void () { });
+        this.hasChange = false;
         this.submitCb = (void () { });
+        this.hasSubmit = false;
         this.focused = false;
         this.caretPos = 0;
         this.draw();
@@ -349,17 +445,20 @@ class TextBox : Control {
 class TextArea : Control {
     string value;
     void () changeCb;
+    bool hasChange;
     bool focused;
     int topLine;
     GuiColor bg;
     GuiColor fg;
     GuiColor line;
+    GuiColor focus;
     construct(int x, int y, int w, int h) {
         super(x, y, w, h);
         this.setPosition(x, y);
         this.setSize(w, h);
         this.value = "";
         this.changeCb = (void () { });
+        this.hasChange = false;
         this.focused = false;
         this.topLine = 0;
         this.draw();
@@ -388,12 +487,19 @@ class TextArea : Control {
             off = m;
         }
         this.topLine = off;
+        if (this.enabled() == false) {
+            return;
+        }
+        if (this.hasChange == false) {
+            return;
+        }
         if (this.changeCb != null) {
             this.changeCb();
         }
     }
     void onChange(void () handler) {
         this.changeCb = handler;
+        this.hasChange = true;
     }
     bool isFocused() {
         return this.focused;
@@ -444,6 +550,12 @@ class TextArea : Control {
             return;
         }
         this.value = next;
+        if (this.enabled() == false) {
+            return;
+        }
+        if (this.hasChange == false) {
+            return;
+        }
         if (this.changeCb != null) {
             this.changeCb();
         }
@@ -477,6 +589,12 @@ class TextArea : Control {
             off = m;
         }
         this.topLine = off;
+        if (this.enabled() == false) {
+            return;
+        }
+        if (this.hasChange == false) {
+            return;
+        }
         if (this.changeCb != null) {
             this.changeCb();
         }
@@ -488,6 +606,12 @@ class TextArea : Control {
         }
         this.value = "";
         this.topLine = 0;
+        if (this.enabled() == false) {
+            return;
+        }
+        if (this.hasChange == false) {
+            return;
+        }
         if (this.changeCb != null) {
             this.changeCb();
         }
@@ -501,9 +625,16 @@ class TextArea : Control {
             this.fg = th.foreground();
         }
         if (this.focused == true) {
-            this.line = th.accent();
+            if (this.enabled() == false) {
+                this.line = th.border();
+                this.focus = th.accent();
+            } else {
+                this.line = th.accentHi();
+                this.focus = th.accent();
+            }
         } else {
             this.line = th.border();
+            this.focus = th.accent();
         }
     }
     GuiColor drawBg() {
@@ -514,6 +645,9 @@ class TextArea : Control {
     }
     GuiColor drawLine() {
         return this.line;
+    }
+    GuiColor drawFocus() {
+        return this.focus;
     }
 
     // Solid body of this control for the fill pass: the same watertight
@@ -528,6 +662,9 @@ class TextArea : Control {
         return drawLineSeg(staging, vtx, cap, fbW, fbH, x0, y0, x1, y1);
     }
     int strokeRect(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
+        return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
+    }
+    int cornerSeg(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
         return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
     }
     int paintOn(int[] staging, int vtx, int fbW, int fbH) {
@@ -545,6 +682,15 @@ class TextArea : Control {
         int bx = this.x();
         int by = this.y();
         vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, this.width(), this.height(), this.cornerRadius());
+        if (this.focused == true) {
+            if (this.enabled() == true) {
+                int fx = bx - GUI_FOCUS_WIDTH;
+                int fy = by - GUI_FOCUS_WIDTH;
+                int fw = this.width() + GUI_FOCUS_WIDTH * 2;
+                int fh = this.height() + GUI_FOCUS_WIDTH * 2;
+                vtx = this.cornerSeg(staging, vtx, cap, fbW, fbH, fx, fy, fw, fh, this.cornerRadius());
+            }
+        }
         string cur = this.value;
         string[] lines = cur.split("\n");
         int n = lines.length;
@@ -570,7 +716,7 @@ class TextArea : Control {
             if (idx >= n) {
             } else {
                 string ln = lines[idx];
-                vtx = drawText(staging, vtx, ln, bx + GUI_PADDING, by + 6 + i * 18, 2, fbW, fbH, cap);
+                vtx = drawText(staging, vtx, ln, bx + 10, by + 7 + i * 18, 2, fbW, fbH, cap);
             }
         }
         return vtx;
@@ -578,6 +724,7 @@ class TextArea : Control {
     void destroy() {
         this.value = "";
         this.changeCb = (void () { });
+        this.hasChange = false;
         this.focused = false;
         this.topLine = 0;
         this.draw();

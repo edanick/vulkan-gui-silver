@@ -10,21 +10,36 @@ mod export gui;
 // drawRoundRectStroke, drawRoundRectFill). No sibling imports: the gui.qs
 // bundle merges every src/*.sr flat. No #on regions, no os.name(), no vk*
 // grants, no new natives. Events are void ()-only (DOCS/259): onDraw stores
-// the handler address and redraw() invokes it with zero arguments; the
-// handler reads Canvas state instead of receiving payloads. Draw helpers
-// are methods (receiver dispatch keeps them file-local with no global-name
-// cost); this file declares no free functions.
+// the handler address plus a bool flag and redraw() invokes it with zero
+// arguments; the handler reads Canvas state instead of receiving payloads.
+// Disabled canvases never fire: redraw() returns early while enabled() is
+// false, and paintOn() suppresses the handler redraw while disabled (the
+// dimmed placeholder art stays on screen). Draw helpers are methods
+// (receiver dispatch keeps them file-local with no global-name cost); this
+// file declares no free functions.
 //
 // Draw protocol (same as box.sr/button.sr): draw() resolves the current
 // theme into cached GuiColor roles (never hardcoded RGB); fillOn() appends
 // the surface backdrop as triangle-list verts and paintOn() appends the
-// subtle border outline as line-list verts, both clamped to staging.length
-// and skipped while hidden. Custom content comes from the handler: paintOn()
-// is a delegation passthrough that first emits the backdrop border and then
+// border outline plus the placeholder art as line-list and fill verts, both
+// clamped to staging.length and skipped while hidden. Custom content comes
+// from the handler: paintOn() first emits the backdrop border, then the
+// 22px-pitch grid plus the accent circle plus the ok rounded rect, then
 // fires redraw(), so the handler re-issues its own vulkan.qs draws on top.
 // Content is clipped to the rect: clipChildren() reports the flag (default
 // true) and setClipChildren() flips it; the pump applies the scissor, this
 // class only records the intent.
+//
+// Theme roles (every channel comes from currentTheme(), never a hardcoded
+// RGB literal): the "Opaque Mac" gallery (example/styles.css .canvasdemo;
+// example/index.html canvas demo node): square by construction (radius 0
+// pinned in the constructor, re-roundable through setCornerRadius), a
+// surface-2 fill plus an sf-border outline, a 22px-pitch grid in bg-border
+// color across the rect, a 64px accent circle at offset 18,22 (gallery
+// before node) plus a 120x40 ok rounded rect at offset 100,34 radius 8
+// (gallery after node). Disabled keeps the surface-2 fill plus the
+// sf-border outline with all three art roles dimmed through textDim and
+// fires no events.
 //
 // Memory safety: the handler slot always holds a callable (empty lambda at
 // construction and after destroy), so redraw() after destroy is a safe
@@ -32,9 +47,13 @@ mod export gui;
 
 class Canvas : Control {
     void () drawCb;
+    bool hasDraw;
     bool clipFlag;
     GuiColor bg;
     GuiColor line;
+    GuiColor grid;
+    GuiColor artAccent;
+    GuiColor artOk;
     construct(int x, int y, int w, int h) {
         super(x, y, w, h);
         this.setPosition(x, y);
@@ -42,13 +61,21 @@ class Canvas : Control {
         // Free-draw surface: square by default so caller draws own shape.
         this.setCornerRadius(0);
         this.drawCb = (void () { });
+        this.hasDraw = false;
         this.clipFlag = true;
         this.draw();
     }
     void onDraw(void () handler) {
         this.drawCb = handler;
+        this.hasDraw = true;
     }
     void redraw() {
+        if (this.enabled() == false) {
+            return;
+        }
+        if (this.hasDraw == false) {
+            return;
+        }
         if (this.drawCb != null) {
             this.drawCb();
         }
@@ -61,8 +88,17 @@ class Canvas : Control {
     }
     void draw() {
         GuiTheme th = currentTheme();
-        this.bg = th.surface();
+        this.bg = th.surface2();
         this.line = th.border();
+        if (this.enabled() == false) {
+            this.grid = th.textDim();
+            this.artAccent = th.textDim();
+            this.artOk = th.textDim();
+        } else {
+            this.grid = th.bgBorder();
+            this.artAccent = th.accent();
+            this.artOk = th.ok();
+        }
     }
     GuiColor drawBg() {
         return this.bg;
@@ -72,6 +108,42 @@ class Canvas : Control {
     }
     GuiColor drawLine() {
         return this.line;
+    }
+    GuiColor drawGrid() {
+        return this.grid;
+    }
+    GuiColor drawAccent() {
+        return this.artAccent;
+    }
+    GuiColor drawOk() {
+        return this.artOk;
+    }
+    int gridPitch() {
+        return 22;
+    }
+    int artCircleX() {
+        return this.x() + 18;
+    }
+    int artCircleY() {
+        return this.y() + 22;
+    }
+    int artCircleSize() {
+        return 64;
+    }
+    int artRectX() {
+        return this.x() + 100;
+    }
+    int artRectY() {
+        return this.y() + 34;
+    }
+    int artRectW() {
+        return 120;
+    }
+    int artRectH() {
+        return 40;
+    }
+    int artRectRadius() {
+        return 8;
     }
 
     // Solid backdrop of this surface for the fill pass: the same watertight
@@ -104,12 +176,84 @@ class Canvas : Control {
         int by = this.y();
         int bw = this.width();
         int bh = this.height();
+        if (bw <= 0) {
+            return vtx;
+        }
+        if (bh <= 0) {
+            return vtx;
+        }
         vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, bw, bh, this.cornerRadius());
+        int cols = bw / 22;
+        for (int i = 0; i < cols; i++) {
+            int gx = bx + (i + 1) * 22;
+            if (gx < bx + bw) {
+                double dx = gx;
+                double dy = by;
+                double ex = gx;
+                double ey = by + bh;
+                vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, dx, dy, ex, ey);
+            }
+        }
+        int rows = bh / 22;
+        for (int i = 0; i < rows; i++) {
+            int gy = by + (i + 1) * 22;
+            if (gy < by + bh) {
+                double dx2 = bx;
+                double dy2 = gy;
+                double ex2 = bx + bw;
+                double ey2 = gy;
+                vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, dx2, dy2, ex2, ey2);
+            }
+        }
+        int cs = 64;
+        if (cs > bw - 18) {
+            cs = bw - 18;
+        }
+        if (cs > bh - 22) {
+            cs = bh - 22;
+        }
+        if (cs < 0) {
+            cs = 0;
+        }
+        if (cs > 0) {
+            int cx = bx + 18;
+            int cy = by + 22;
+            vtx = drawRoundRectFill(staging, vtx, cap, fbW, fbH, cx, cy, cs, cs, cs / 2);
+            vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, cx, cy, cs, cs, cs / 2);
+        }
+        int ox = bx + 100;
+        int oy = by + 34;
+        int ow = 120;
+        int oh = 40;
+        if (ox + ow > bx + bw) {
+            ow = bx + bw - ox;
+        }
+        if (oy + oh > by + bh) {
+            oh = by + bh - oy;
+        }
+        if (ow < 0) {
+            ow = 0;
+        }
+        if (oh < 0) {
+            oh = 0;
+        }
+        if (ow > 0) {
+            if (oh > 0) {
+                vtx = drawRoundRectFill(staging, vtx, cap, fbW, fbH, ox, oy, ow, oh, 8);
+                vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, ox, oy, ow, oh, 8);
+            }
+        }
+        // Disabled suppresses the handler redraw: the dimmed placeholder
+        // art above stays on screen while custom draws do not fire.
+        if (this.enabled() == false) {
+            return vtx;
+        }
         this.redraw();
         return vtx;
     }
     void destroy() {
         this.drawCb = (void () { });
+        this.hasDraw = false;
         this.clipFlag = true;
         this.draw();
     }

@@ -19,12 +19,18 @@ mod export gui;
 // method wrappers over the vulkan.qs shape emitters.
 //
 // Theme roles (every channel comes from currentTheme(), never a hardcoded
-// RGB literal): default surface fill + accent border + foreground label;
-// hover accent-tinted fill (accent/surface midpoint, derived per channel) +
-// accent border + foreground label; pressed accent fill + background-colored
-// label + accent border; disabled surface fill + textDim label + accent
-// border + no events; focused draws a second accent outline ring outside the
-// body via cornerSeg. Corners use cornerRadius() (the GUI_CORNER_RADIUS
+// RGB literal): visual kinds follow the "Opaque Mac" gallery (styles.css
+// .btn): "default" is surface-2 fill + sf-border + foreground label;
+// "primary" is accent fill + accent-hi border + accent-ink label; "danger"
+// is danger fill + danger border + accent-ink (white) label. Hover lightens
+// the kind fill +4% toward full strength (brightness(1.04)) keeping the kind
+// border and label; pressed keeps the kind colors and shifts the label 1px
+// down (translateY(1px)); disabled keeps the kind fill/border with a textDim
+// label and fires no events; focused draws a second 2px accent outline ring
+// outside the body via cornerSeg. Kinds are additive state:
+// kind()/setKind("default"|"primary"|"danger") (unknown names are ignored),
+// defaulting to "default"; the constructor keeps its 120x32 behavior on the
+// default kind. Corners use cornerRadius() (the GUI_CORNER_RADIUS
 // default until overridden) and insets use GUI_PADDING/GUI_FOCUS_WIDTH.
 //
 // Label placement: vertically centered via (bh - GUI_FONT_SIZE) / 2 and
@@ -33,14 +39,16 @@ mod export gui;
 // GUI_PADDING minimum inset so narrow buttons keep text off the edge.
 //
 // Memory safety: no buffers to over-allocate here; destroy() is an
-// unconditional teardown block (clears text, resets the handler to an empty
-// body, drops the guard flag and all state flags, re-resolves theme colors)
+// unconditional teardown block (clears text, resets kind to "default",
+// resets the handler to an empty body, drops the guard flag and all state
+// flags, re-resolves theme colors)
 // so it is null-safe and idempotent across partial setup and repeat calls.
 // Style: nested ifs only (never else-if chains), no field-increment counters,
 // whole-string checks only, string length bound to locals before use.
 
 class GuiButton : Control {
     string value;
+    string bkind;
     void () clickCb;
     bool hasClick;
     bool hovered;
@@ -49,11 +57,13 @@ class GuiButton : Control {
     GuiColor bg;
     GuiColor fg;
     GuiColor line;
+    GuiColor focus;
     construct(string text) {
         super(0, 0, 120, 32);
         this.setPosition(0, 0);
         this.setSize(120, 32);
         this.value = text;
+        this.bkind = "default";
         this.clickCb = (void () { });
         this.hasClick = false;
         this.hovered = false;
@@ -66,6 +76,21 @@ class GuiButton : Control {
     }
     void setText(string t) {
         this.value = t;
+    }
+    string kind() {
+        return this.bkind;
+    }
+    void setKind(string k) {
+        if (k == "default") {
+            this.bkind = "default";
+        }
+        if (k == "primary") {
+            this.bkind = "primary";
+        }
+        if (k == "danger") {
+            this.bkind = "danger";
+        }
+        this.draw();
     }
     void onClick(void () handler) {
         this.clickCb = handler;
@@ -100,33 +125,44 @@ class GuiButton : Control {
     }
     void draw() {
         GuiTheme th = currentTheme();
+        GuiColor baseBg = th.surface2();
+        GuiColor baseFg = th.foreground();
+        GuiColor baseLine = th.border();
+        if (this.bkind == "primary") {
+            baseBg = th.accent();
+            baseFg = th.accentInk();
+            baseLine = th.accentHi();
+        }
+        if (this.bkind == "danger") {
+            baseBg = th.danger();
+            baseFg = th.accentInk();
+            baseLine = th.danger();
+        }
         if (this.enabled() == false) {
-            this.bg = th.surface();
+            this.bg = baseBg;
             this.fg = th.textDim();
-            this.line = th.accent();
+            this.line = baseLine;
         } else {
             if (this.pressed == true) {
-                this.bg = th.accent();
-                this.fg = th.background();
-                this.line = th.accent();
+                this.bg = baseBg;
+                this.fg = baseFg;
+                this.line = baseLine;
             } else {
                 if (this.hovered == true) {
-                    GuiColor acc = th.accent();
-                    GuiColor surf = th.surface();
-                    int tintR = (acc.r() + surf.r()) / 2;
-                    int tintG = (acc.g() + surf.g()) / 2;
-                    int tintB = (acc.b() + surf.b()) / 2;
-                    int tintA = (acc.a() + surf.a()) / 2;
-                    this.bg = new GuiColor(tintR, tintG, tintB, tintA);
-                    this.fg = th.foreground();
-                    this.line = th.accent();
+                    int hovR = baseBg.r() * 104 / 100;
+                    int hovG = baseBg.g() * 104 / 100;
+                    int hovB = baseBg.b() * 104 / 100;
+                    this.bg = new GuiColor(hovR, hovG, hovB, baseBg.a());
+                    this.fg = baseFg;
+                    this.line = baseLine;
                 } else {
-                    this.bg = th.surface();
-                    this.fg = th.foreground();
-                    this.line = th.accent();
+                    this.bg = baseBg;
+                    this.fg = baseFg;
+                    this.line = baseLine;
                 }
             }
         }
+        this.focus = th.accent();
     }
     GuiColor drawBg() {
         return this.bg;
@@ -136,6 +172,9 @@ class GuiButton : Control {
     }
     GuiColor drawLine() {
         return this.line;
+    }
+    GuiColor drawFocus() {
+        return this.focus;
     }
 
     // Solid body of this control for the fill pass: the same watertight
@@ -185,6 +224,9 @@ class GuiButton : Control {
         if (ty < by) {
             ty = by;
         }
+        if (this.pressed == true) {
+            ty++;
+        }
         vtx = drawText(staging, vtx, cur, tx, ty, 2, fbW, fbH, cap);
         if (this.focused == true) {
             if (this.enabled() == true) {
@@ -199,6 +241,7 @@ class GuiButton : Control {
     }
     void destroy() {
         this.value = "";
+        this.bkind = "default";
         this.clickCb = (void () { });
         this.hasClick = false;
         this.hovered = false;

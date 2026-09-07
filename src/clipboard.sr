@@ -12,10 +12,14 @@ mod export gui;
 // lowers the confirmation flash while keeping lastCopy() readable, so the
 // pump never loses a staged payload.
 //
-// Look: a button-like rounded control with a copy icon-ish glyph (two
-// overlapping sheet outlines at the leading edge) plus a text label. While
-// didCopy() holds, the label shows the "copied" confirmation until cleared.
-// Hover/pressed tints match GuiButton (accent fill, theme-contrast text).
+// Look: the gallery icon-button (example/styles.css .btn.iconbtn + .cliprow):
+// a surface-2 fill with an sf-border rim at radius 8 and compact iconbtn
+// padding, carrying a copy glyph (front sheet plus an offset back sheet
+// outline, like the svg paths) plus a text label. While didCopy() holds,
+// the label shows the "copied" confirmation in accent until clearDidCopy()
+// lowers it. Hover lightens the fill +4% and pressed shifts the label 1px
+// down, like GuiButton; disabled keeps the fill/rim with a dim label and
+// fires nothing; focused draws a 2px accent ring outside the body.
 // Every fill color is resolved live from currentTheme() every frame --
 // never a hardcoded channel value -- and the pump issues the rounded
 // vulkan.qs draws itself through paintOn() (see Canvas onDraw).
@@ -28,9 +32,11 @@ class ClipboardCopyControl : Control {
     private bool hasCopy;
     private bool hovered;
     private bool pressed;
+    private bool focused;
     private GuiColor bg;
     private GuiColor fg;
     private GuiColor line;
+    private GuiColor focus;
 
     construct(string text) {
         super(0, 0, 220, 32);
@@ -43,6 +49,7 @@ class ClipboardCopyControl : Control {
         this.hasCopy = false;
         this.hovered = false;
         this.pressed = false;
+        this.focused = false;
         this.draw();
     }
 
@@ -55,6 +62,9 @@ class ClipboardCopyControl : Control {
     }
 
     public void copy() {
+        if (this.enabled() == false) {
+            return;
+        }
         this.lastCopied = this.storedText;
         this.copiedOnce = true;
         if (this.hasCopy) {
@@ -97,31 +107,49 @@ class ClipboardCopyControl : Control {
         this.pressed = v;
     }
 
+    public bool isFocused() {
+        return this.focused;
+    }
+
+    public void setFocused(bool v) {
+        this.focused = v;
+    }
+
     public void draw() {
         GuiTheme th = currentTheme();
-        if (this.pressed == true) {
-            this.bg = th.accent();
-            this.fg = th.background();
-            this.line = th.accent();
-        } else {
-            if (this.hovered == true) {
-                this.bg = th.accent();
-                this.fg = th.background();
-                this.line = th.accent();
-            } else {
-                this.bg = th.surface();
-                if (this.enabled() == false) {
-                    this.fg = th.textDim();
-                } else {
-                    if (this.copiedOnce == true) {
-                        this.fg = th.accent();
-                    } else {
-                        this.fg = th.foreground();
-                    }
-                }
-                this.line = th.accent();
+        GuiColor baseBg = th.surface2();
+        GuiColor baseFg = th.foreground();
+        if (this.copiedOnce == true) {
+            if (this.enabled() == true) {
+                baseFg = th.accent();
             }
         }
+        GuiColor baseLine = th.border();
+        if (this.enabled() == false) {
+            this.bg = baseBg;
+            this.fg = th.textDim();
+            this.line = baseLine;
+        } else {
+            if (this.pressed == true) {
+                this.bg = baseBg;
+                this.fg = baseFg;
+                this.line = baseLine;
+            } else {
+                if (this.hovered == true) {
+                    int hovR = baseBg.r() * 104 / 100;
+                    int hovG = baseBg.g() * 104 / 100;
+                    int hovB = baseBg.b() * 104 / 100;
+                    this.bg = new GuiColor(hovR, hovG, hovB, baseBg.a());
+                    this.fg = baseFg;
+                    this.line = baseLine;
+                } else {
+                    this.bg = baseBg;
+                    this.fg = baseFg;
+                    this.line = baseLine;
+                }
+            }
+        }
+        this.focus = th.accent();
     }
 
     public GuiColor drawBg() {
@@ -136,17 +164,24 @@ class ClipboardCopyControl : Control {
         return this.line;
     }
 
+    public GuiColor drawFocus() {
+        return this.focus;
+    }
+
     public GuiColor fillColor() {
         GuiTheme active = currentTheme();
-        GuiColor out = active.surface();
-        if (this.pressed == true) {
-            out = active.accent();
-        } else {
-            if (this.hovered == true) {
-                out = active.accent();
+        GuiColor base = active.surface2();
+        if (this.hovered == true) {
+            if (this.enabled() == true) {
+                if (this.pressed == false) {
+                    int hovR = base.r() * 104 / 100;
+                    int hovG = base.g() * 104 / 100;
+                    int hovB = base.b() * 104 / 100;
+                    base = new GuiColor(hovR, hovG, hovB, base.a());
+                }
             }
         }
-        return out;
+        return base;
     }
 
     // Solid body of this control for the fill pass: the same watertight
@@ -163,6 +198,10 @@ class ClipboardCopyControl : Control {
     }
 
     public int strokeRect(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
+        return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
+    }
+
+    public int cornerSeg(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
         return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
     }
 
@@ -201,14 +240,27 @@ class ClipboardCopyControl : Control {
         vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, jx1, jy0, jx1, jy1);
         vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, jx0, jy0, jx0, jy1);
         int tx = ix + 16;
-        int ty = by + bh / 2 - 7;
+        int fontSize = GUI_FONT_SIZE;
+        int ty = by + (bh - fontSize) / 2;
         if (ty < by) {
             ty = by;
         }
+        if (this.pressed == true) {
+            ty++;
+        }
+        string label = this.storedText;
         if (this.copiedOnce == true) {
-            vtx = drawText(staging, vtx, "copied", tx, ty, 2, fbW, fbH, cap);
-        } else {
-            vtx = drawText(staging, vtx, this.storedText, tx, ty, 2, fbW, fbH, cap);
+            label = "copied";
+        }
+        vtx = drawText(staging, vtx, label, tx, ty, 2, fbW, fbH, cap);
+        if (this.focused == true) {
+            if (this.enabled() == true) {
+                int fx = bx - GUI_FOCUS_WIDTH;
+                int fy = by - GUI_FOCUS_WIDTH;
+                int fw = bw + GUI_FOCUS_WIDTH * 2;
+                int fh = bh + GUI_FOCUS_WIDTH * 2;
+                vtx = this.cornerSeg(staging, vtx, cap, fbW, fbH, fx, fy, fw, fh, this.cornerRadius());
+            }
         }
         return vtx;
     }
@@ -221,6 +273,7 @@ class ClipboardCopyControl : Control {
         this.hasCopy = false;
         this.hovered = false;
         this.pressed = false;
+        this.focused = false;
         this.draw();
     }
 }
