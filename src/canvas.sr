@@ -37,9 +37,17 @@ mod export gui;
 // surface-2 fill plus an sf-border outline, a 22px-pitch grid in bg-border
 // color across the rect, a 64px accent circle at offset 18,22 (gallery
 // before node) plus a 120x40 ok rounded rect at offset 100,34 radius 8
-// (gallery after node). Disabled keeps the surface-2 fill plus the
-// sf-border outline with all three art roles dimmed through textDim and
-// fires no events.
+// (gallery after node). The rect is at least 110px tall by default (gallery
+// height): defaultHeight()/minHeight() both report 110 as an advisory
+// minimum (button.sr/textinput.sr precedent: setSize stays the inherited
+// clamp-to-zero, callers size at or above the minimum). Metric helpers
+// expose every gallery number by name (gridPitch for the 22px pitch,
+// circleSize/circleOffsetX()/circleOffsetY() for the 64px circle at 18,22,
+// artRectX()/artRectY()/artRectW()/artRectH() for the 120x40 rect at 100,34,
+// artRadius()/artRectRadius() for its radius 8, defaultHeight()/minHeight()
+// for 110); paintOn() draws these same numbers clamped to the rect.
+// Disabled keeps the surface-2 fill plus the sf-border outline with all
+// three art roles dimmed through textDim and fires no events.
 //
 // Memory safety: the handler slot always holds a callable (empty lambda at
 // construction and after destroy), so redraw() after destroy is a safe
@@ -144,6 +152,31 @@ class Canvas : Control {
     }
     int artRectRadius() {
         return 8;
+    }
+    // Gallery metric aliases: the 64px accent circle (styles.css
+    // .canvasdemo::before: 64x64 at left 18, top 22) and the 120x40 ok
+    // rounded rect (styles.css .canvasdemo::after: 120x40 at left 100,
+    // top 34, radius 8) plus the 110px gallery height
+    // (styles.css .canvasdemo height). artCircleSize()/artCircleX()/
+    // artCircleY()/artRectRadius() above stay verbatim; these names cover
+    // the circleSize/circleOffset/artRadius/defaultHeight readings.
+    int circleSize() {
+        return 64;
+    }
+    int circleOffsetX() {
+        return 18;
+    }
+    int circleOffsetY() {
+        return 22;
+    }
+    int artRadius() {
+        return 8;
+    }
+    int defaultHeight() {
+        return 110;
+    }
+    int minHeight() {
+        return 110;
     }
 
     // Solid backdrop of this surface for the fill pass: the same watertight

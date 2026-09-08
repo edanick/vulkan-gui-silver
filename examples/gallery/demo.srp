@@ -1,0 +1,19 @@
+{
+    name: "gallery",
+    version: "0.1.0",
+    description: "GALLERY_SPEC chrome: theme data, layout helpers, menu bar, window frame, toolbar switchers, view-pane strip",
+    author: "Silver",
+    copyright: "Copyright 2026 Silver",
+    entry: "demo.sr",
+    sources: [
+        "demo.sr"
+    ],
+    output: "../../build/gallery",
+    imports: [
+        "../../../vulkan-silver/build/vulkan.qs"
+    ],
+    nativeModules: [
+        { module: "vulkan1", windows: "vulkan-1.dll", linux: "libvulkan.so.1" },
+        { module: "x11", windows: "libX11.dll", linux: "libX11.so.6" }
+    ]
+}

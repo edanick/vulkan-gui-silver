@@ -78,10 +78,514 @@ int[] ST_CLOSED_A = [0];
 int[] ST_CLOSED_B = [0];
 int[] ST_ATLAS = [0];
 int[] ST_AUTO = [1];
+int[] PDBG = [0];
 int AUTO_CYCLE = 150;
 int TEST_FRAMES = 0;
 string[] SALPHA = [""];
 int MSAA_WANT = 8;
+
+// ---- REAL control handles (module-global one-slot arrays; anonymous
+// ---- void() bodies cannot capture locals, so display controls live here,
+// ---- allocated once at startup via initGallery, never per frame) ----
+TitleBar[] G_CHROME = [];
+DropDownMenu[] G_MENUBAR = [];
+Label[] G_TITLE = [];
+Label[] G_LINK = [];
+GuiButton[] G_BTNA = [];
+GuiButton[] G_BTNB = [];
+TextBox[] G_TBTEXT = [];
+TextBox[] G_TBPASS = [];
+TextBox[] G_TBEMAIL = [];
+TextBox[] G_TBNUM = [];
+TextArea[] G_NOTES = [];
+Canvas[] G_PAD = [];
+CheckBox[] G_CHK = [];
+RadioButton[] G_RDA = [];
+RadioButton[] G_RDB = [];
+ToggleSwitch[] G_TGL = [];
+Slider[] G_SLD = [];
+ProgressBar[] G_BAR = [];
+ListView[] G_LIST = [];
+CheckListView[] G_CLIST = [];
+TreeView[] G_TREE = [];
+Table[] G_GRID = [];
+TabControl[] G_TABS = [];
+TabView[] G_PAGES = [];
+DropDownSelector[] G_PICK = [];
+ColorPicker[] G_SWATCH = [];
+DateTimePicker[] G_CLOCK = [];
+GuiImageView[] G_LOGO = [];
+SVGView[] G_ICON = [];
+Popup[] G_DLG = [];
+Tooltip[] G_TIP = [];
+ClipboardCopyControl[] G_CLIP = [];
+Box[] G_PANEL = [];
+HorizontalLine[] G_RULE = [];
+Label[] G_SETLBL = [];
+GuiButton[] G_THEMEBTN = [];
+GuiButton[] G_BACK1 = [];
+Label[] G_ABOUTLBL = [];
+GuiButton[] G_BACK2 = [];
+Label[] G_SEC1 = [];
+Label[] G_SEC2 = [];
+GuiButton[] G_SECBACK = [];
+GuiView[] G_VIEWALL = [];
+GuiView[] G_VIEWSET = [];
+GuiView[] G_VIEWABOUT = [];
+GuiView[] G_VIEWSEC = [];
+int[] G_READY = [0];
+
+// Color bucketing comes from the controls own draw roles, never literals.
+// sameColor compares two theme colors channel by channel.
+int sameColor(GuiColor a, GuiColor b) {
+    if (a.r() != b.r()) {
+        return 0;
+    }
+    if (a.g() != b.g()) {
+        return 0;
+    }
+    if (a.b() != b.b()) {
+        return 0;
+    }
+    if (a.a() != b.a()) {
+        return 0;
+    }
+    return 1;
+}
+
+// Accent-family fill check: accent plus ok plus danger plus warn plus
+// accentHi all route to the accent fill pipeline; everything else routes
+// to the surface fill pipeline. Every channel comes from currentTheme.
+int isAccentFill(GuiColor c) {
+    GuiTheme th = currentTheme();
+    if (sameColor(c, th.accent()) == 1) {
+        return 1;
+    }
+    if (sameColor(c, th.accentHi()) == 1) {
+        return 1;
+    }
+    if (sameColor(c, th.ok()) == 1) {
+        return 1;
+    }
+    if (sameColor(c, th.danger()) == 1) {
+        return 1;
+    }
+    if (sameColor(c, th.warn()) == 1) {
+        return 1;
+    }
+    return 0;
+}
+
+int isAccentLine(GuiColor c) {
+    GuiTheme th = currentTheme();
+    if (sameColor(c, th.accent()) == 1) {
+        return 1;
+    }
+    if (sameColor(c, th.accentHi()) == 1) {
+        return 1;
+    }
+    if (sameColor(c, th.ok()) == 1) {
+        return 1;
+    }
+    if (sameColor(c, th.danger()) == 1) {
+        return 1;
+    }
+    if (sameColor(c, th.warn()) == 1) {
+        return 1;
+    }
+    return 0;
+}
+
+// Allocate every display control once at startup. Positions mirror the
+// prior non-overlapping layout tables so the paint overlap audit stays
+// clean. Handlers are void()-only printlines reading global handles.
+void initGallery() {
+    if (G_READY[0] == 1) {
+        return;
+    }
+    TitleBar chrome = new TitleBar("Silver Full Demo");
+    chrome.setPosition(20, 10);
+    chrome.setSize(1240, 36);
+    chrome.setTitleAlign(TITLE_ALIGN_CENTER());
+    chrome.setIcon("assets/app.ico");
+    void () hMin;
+    hMin = (void () {
+        printline("event: title minimize");
+    });
+    void () hMax;
+    hMax = (void () {
+        printline("event: title maximize");
+    });
+    void () hClose;
+    hClose = (void () {
+        printline("event: title close");
+    });
+    chrome.onMinimize(hMin);
+    chrome.onMaximize(hMax);
+    chrome.onClosePress(hClose);
+    G_CHROME.push(chrome);
+    DropDownMenu mb = new DropDownMenu(20, 54, 1240, 30);
+    mb.addMenu("File");
+    mb.addMenuItem("File", "Open");
+    mb.addMenuItem("File", "Save");
+    mb.addMenu("Edit");
+    mb.addMenuItem("Edit", "Undo");
+    void () hMenu;
+    hMenu = (void () {
+        printline("event: menu select");
+    });
+    mb.onSelect(hMenu);
+    G_MENUBAR.push(mb);
+    Label tLbl = new Label("Welcome to Silver GUI");
+    tLbl.setPosition(20, 94);
+    tLbl.setSize(600, 26);
+    G_TITLE.push(tLbl);
+    Label lLbl = new Label("Docs");
+    lLbl.setPosition(640, 94);
+    lLbl.setSize(600, 26);
+    lLbl.setLink("https://example.com");
+    void () hLink;
+    hLink = (void () {
+        printline("event: label link open");
+    });
+    lLbl.onLinkOpen(hLink);
+    G_LINK.push(lLbl);
+    GuiButton bA = new GuiButton("Primary");
+    bA.setPosition(20, 130);
+    bA.setSize(200, 34);
+    bA.setKind("primary");
+    void () hA;
+    hA = (void () {
+        printline("event: button A click");
+    });
+    bA.onClick(hA);
+    G_BTNA.push(bA);
+    GuiButton bB = new GuiButton("Secondary");
+    bB.setPosition(230, 130);
+    bB.setSize(200, 34);
+    void () hB;
+    hB = (void () {
+        printline("event: button B click");
+    });
+    bB.onClick(hB);
+    G_BTNB.push(bB);
+    TextBox tt = new TextBox("text");
+    tt.setPosition(20, 175);
+    tt.setSize(280, 30);
+    tt.setText("Ada");
+    void () hTb;
+    hTb = (void () {
+        printline("event: textbox change");
+    });
+    void () hTbSub;
+    hTbSub = (void () {
+        printline("event: textbox submit");
+    });
+    tt.onChange(hTb);
+    tt.onSubmit(hTbSub);
+    G_TBTEXT.push(tt);
+    TextBox tp = new TextBox("password");
+    tp.setPosition(310, 175);
+    tp.setSize(280, 30);
+    tp.setText("secret");
+    tp.onChange(hTb);
+    G_TBPASS.push(tp);
+    TextBox te = new TextBox("email");
+    te.setPosition(600, 175);
+    te.setSize(280, 30);
+    te.setText("ada@example.com");
+    te.onChange(hTb);
+    G_TBEMAIL.push(te);
+    TextBox tn = new TextBox("numeric");
+    tn.setPosition(890, 175);
+    tn.setSize(280, 30);
+    tn.setText("42");
+    tn.onChange(hTb);
+    G_TBNUM.push(tn);
+    TextArea nt = new TextArea(20, 215, 570, 90);
+    nt.setText("line one");
+    void () hNt;
+    hNt = (void () {
+        printline("event: textarea change");
+    });
+    nt.onChange(hNt);
+    G_NOTES.push(nt);
+    Canvas pd = new Canvas(610, 215, 560, 120);
+    void () hPd;
+    hPd = (void () {
+    });
+    pd.onDraw(hPd);
+    G_PAD.push(pd);
+    CheckBox ck = new CheckBox("Enable dark mode");
+    ck.setPosition(20, 315);
+    ck.setSize(280, 26);
+    void () hCk;
+    hCk = (void () {
+        printline("event: checkbox change");
+    });
+    ck.onChange(hCk);
+    ck.setChecked(true);
+    G_CHK.push(ck);
+    RadioButton rA = new RadioButton("Left", "align");
+    rA.setPosition(20, 347);
+    rA.setSize(280, 26);
+    void () hRd;
+    hRd = (void () {
+        printline("event: radio select");
+    });
+    rA.onSelect(hRd);
+    G_RDA.push(rA);
+    RadioButton rB = new RadioButton("Right", "align");
+    rB.setPosition(310, 347);
+    rB.setSize(280, 26);
+    rB.onSelect(hRd);
+    rB.setSelected(true);
+    G_RDB.push(rB);
+    ToggleSwitch tg = new ToggleSwitch(600, 347, 120, 28);
+    void () hTg;
+    hTg = (void () {
+        printline("event: toggle");
+    });
+    tg.onToggle(hTg);
+    tg.setOn(true);
+    G_TGL.push(tg);
+    Slider sl = new Slider(0, 100, 40);
+    sl.setPosition(740, 347);
+    sl.setSize(300, 34);
+    void () hSl;
+    hSl = (void () {
+        printline("event: slider change");
+    });
+    sl.onChange(hSl);
+    sl.setValue(80);
+    sl.setValue2(90);
+    G_SLD.push(sl);
+    ProgressBar br = new ProgressBar(1050, 347, 210, 22);
+    br.setMaximum(100);
+    br.setValue(65);
+    G_BAR.push(br);
+    ListView lv = new ListView(20, 385, 280, 110);
+    lv.addItem("alpha");
+    lv.addItem("beta");
+    void () hLv;
+    hLv = (void () {
+        printline("event: list select");
+    });
+    lv.onSelect(hLv);
+    lv.pressItem(1);
+    G_LIST.push(lv);
+    CheckListView cl = new CheckListView(310, 385, 280, 110);
+    cl.addItem("one");
+    cl.addItem("two");
+    void () hCl;
+    hCl = (void () {
+        printline("event: checklist change");
+    });
+    cl.onChange(hCl);
+    cl.setItemChecked(0, true);
+    G_CLIST.push(cl);
+    TreeView tr = new TreeView(600, 385, 280, 110);
+    tr.addNode("root/child");
+    void () hTr;
+    hTr = (void () {
+        printline("event: tree select");
+    });
+    tr.onSelect(hTr);
+    tr.pressNode(0);
+    G_TREE.push(tr);
+    Table gd = new Table(890, 385, 370, 130);
+    string[] cc = ["Name", "Age"];
+    gd.setColumns(cc);
+    string[] rr = ["Ada", "36"];
+    gd.addRow(rr);
+    void () hGd;
+    hGd = (void () {
+        printline("event: table select");
+    });
+    gd.onSelect(hGd);
+    gd.pressCell(0, 1);
+    G_GRID.push(gd);
+    TabControl tc = new TabControl(20, 505, 600, 32);
+    tc.addTab("Home");
+    tc.addTab("Edit");
+    void () hTc;
+    hTc = (void () {
+        printline("event: tab change");
+    });
+    tc.onTabChange(hTc);
+    tc.setActiveTab(1);
+    G_TABS.push(tc);
+    TabView pv = new TabView(20, 543, 600, 110);
+    pv.setTabs(tc);
+    pv.showPage(1);
+    G_PAGES.push(pv);
+    DropDownSelector pk = new DropDownSelector(640, 543, 300, 34);
+    pk.addOption("red");
+    pk.addOption("green");
+    pk.addOption("blue");
+    pk.setSelected(1);
+    void () hPk;
+    hPk = (void () {
+        printline("event: selector select");
+    });
+    pk.onSelect(hPk);
+    G_PICK.push(pk);
+    ColorPicker sw = new ColorPicker(950, 543, 310, 90);
+    void () hSw;
+    hSw = (void () {
+        printline("event: color pick");
+    });
+    sw.onPick(hSw);
+    GuiColor presetBlue = sw.paletteAt(2);
+    sw.setPicked(presetBlue);
+    G_SWATCH.push(sw);
+    DateTimePicker cl2 = new DateTimePicker(640, 587, 300, 32);
+    cl2.setValue("2026-09-07 09:30");
+    void () hCl2;
+    hCl2 = (void () {
+        printline("event: datetime change");
+    });
+    cl2.onChange(hCl2);
+    G_CLOCK.push(cl2);
+    GuiImageView lg = new GuiImageView("assets/logo.png");
+    lg.setPosition(950, 643);
+    lg.setSize(150, 90);
+    G_LOGO.push(lg);
+    SVGView ic = new SVGView("assets/icon.svg");
+    ic.setPosition(1110, 643);
+    ic.setSize(150, 90);
+    ic.setSource("<rect><circle><path><text>");
+    ic.setVisible(false);
+    G_ICON.push(ic);
+    Popup dg = new Popup("Settings saved");
+    dg.setPosition(20, 665);
+    dg.setSize(300, 80);
+    void () hDg;
+    hDg = (void () {
+        printline("event: popup dismiss");
+    });
+    dg.onDismiss(hDg);
+    dg.showModal();
+    G_DLG.push(dg);
+    Tooltip ti = new Tooltip("Your display name");
+    ti.setPosition(340, 665);
+    ti.setSize(280, 30);
+    ti.attach(tt);
+    ti.showTip();
+    G_TIP.push(ti);
+    ClipboardCopyControl cp = new ClipboardCopyControl("copy me");
+    cp.setPosition(640, 629);
+    cp.setSize(300, 34);
+    void () hCp;
+    hCp = (void () {
+        printline("event: clipboard copy");
+    });
+    cp.onCopy(hCp);
+    cp.copy();
+    G_CLIP.push(cp);
+    Box pn = new Box(20, 760, 400, 120);
+    pn.setVisible(false);
+    G_PANEL.push(pn);
+    HorizontalLine rl = new HorizontalLine(440, 810, 380);
+    rl.setVisible(false);
+    G_RULE.push(rl);
+    Label sLbl = new Label("Settings");
+    sLbl.setPosition(20, 20);
+    sLbl.setSize(400, 28);
+    G_SETLBL.push(sLbl);
+    GuiButton thB = new GuiButton("Toggle Theme");
+    thB.setPosition(20, 60);
+    thB.setSize(260, 34);
+    void () hTh;
+    hTh = (void () {
+        printline("event: theme toggle");
+    });
+    thB.onClick(hTh);
+    G_THEMEBTN.push(thB);
+    GuiButton bk1 = new GuiButton("Back");
+    bk1.setPosition(290, 60);
+    bk1.setSize(120, 34);
+    void () hBk;
+    hBk = (void () {
+        printline("event: back click");
+    });
+    bk1.onClick(hBk);
+    G_BACK1.push(bk1);
+    Label aLbl = new Label("Silver GUI v0.1.0");
+    aLbl.setPosition(20, 20);
+    aLbl.setSize(400, 28);
+    G_ABOUTLBL.push(aLbl);
+    GuiButton bk2 = new GuiButton("Back");
+    bk2.setPosition(20, 60);
+    bk2.setSize(120, 34);
+    bk2.onClick(hBk);
+    G_BACK2.push(bk2);
+    Label s1 = new Label("Second window");
+    s1.setPosition(20, 20);
+    s1.setSize(300, 28);
+    G_SEC1.push(s1);
+    Label s2 = new Label("VIEW ALL");
+    s2.setPosition(20, 60);
+    s2.setSize(280, 34);
+    G_SEC2.push(s2);
+    GuiButton sb = new GuiButton("Back");
+    sb.setPosition(20, 110);
+    sb.setSize(200, 34);
+    sb.onClick(hBk);
+    G_SECBACK.push(sb);
+    GuiView vAll = new GuiView(0, 0, 1280, 900);
+    vAll.add(chrome);
+    vAll.add(mb);
+    vAll.add(tLbl);
+    vAll.add(lLbl);
+    vAll.add(bA);
+    vAll.add(bB);
+    vAll.add(tt);
+    vAll.add(tp);
+    vAll.add(te);
+    vAll.add(tn);
+    vAll.add(nt);
+    vAll.add(pd);
+    vAll.add(ck);
+    vAll.add(rA);
+    vAll.add(rB);
+    vAll.add(tg);
+    vAll.add(sl);
+    vAll.add(br);
+    vAll.add(lv);
+    vAll.add(cl);
+    vAll.add(tr);
+    vAll.add(gd);
+    vAll.add(tc);
+    vAll.add(pv);
+    vAll.add(pk);
+    vAll.add(sw);
+    vAll.add(cl2);
+    vAll.add(lg);
+    vAll.add(ic);
+    vAll.add(dg);
+    vAll.add(ti);
+    vAll.add(cp);
+    vAll.add(pn);
+    vAll.add(rl);
+    G_VIEWALL.push(vAll);
+    GuiView vSet = new GuiView(0, 0, 1280, 800);
+    vSet.add(sLbl);
+    vSet.add(thB);
+    vSet.add(bk1);
+    G_VIEWSET.push(vSet);
+    GuiView vAb = new GuiView(0, 0, 1280, 400);
+    vAb.add(aLbl);
+    vAb.add(bk2);
+    G_VIEWABOUT.push(vAb);
+    GuiView vSec = new GuiView(0, 0, 640, 480);
+    vSec.add(s1);
+    vSec.add(s2);
+    vSec.add(sb);
+    G_VIEWSEC.push(vSec);
+    G_READY[0] = 1;
+    printline("gallery ready children: " + vAll.childCount());
+}
 
 // ---- solid fill / dark text SPIR-V (glslang -V in /tmp, reference tooling
 // ---- only; tables transcribed pair-packed two words per slot like
@@ -275,312 +779,9 @@ int pickAlpha(int supported) {
     return 1;
 }
 
-// ---- layout tables: ONE table per view, iterated by paint, hit-test,
-// ---- fills, and text (single source of truth). Kinds: 0 static, 1 button,
-// ---- 2 textbox, 3 checkbox, 4 radio, 5 toggle, 6 dropdown, 7 slider. ----
-
-int mainViewCount(int view) {
-    if (view == 0) { return 31; }
-    if (view == 1) { return 3; }
-    return 2;
-}
-
-int mainRX(int view, int i) {
-    if (view == 1) {
-        if (i == 0) { return 20; }
-        if (i == 1) { return 20; }
-        return 290;
-    }
-    if (view == 2) {
-        if (i == 0) { return 20; }
-        return 20;
-    }
-    if (i == 0) { return 20; }
-    if (i == 1) { return 20; }
-    if (i == 2) { return 20; }
-    if (i == 3) { return 640; }
-    if (i == 4) { return 20; }
-    if (i == 5) { return 230; }
-    if (i == 6) { return 20; }
-    if (i == 7) { return 310; }
-    if (i == 8) { return 600; }
-    if (i == 9) { return 890; }
-    if (i == 10) { return 20; }
-    if (i == 11) { return 610; }
-    if (i == 12) { return 20; }
-    if (i == 13) { return 20; }
-    if (i == 14) { return 310; }
-    if (i == 15) { return 600; }
-    if (i == 16) { return 740; }
-    if (i == 17) { return 1050; }
-    if (i == 18) { return 20; }
-    if (i == 19) { return 310; }
-    if (i == 20) { return 600; }
-    if (i == 21) { return 890; }
-    if (i == 22) { return 20; }
-    if (i == 23) { return 20; }
-    if (i == 24) { return 640; }
-    if (i == 25) { return 950; }
-    if (i == 26) { return 640; }
-    if (i == 27) { return 950; }
-    if (i == 28) { return 20; }
-    if (i == 29) { return 340; }
-    return 640;
-}
-
-int mainRY(int view, int i) {
-    if (view == 1) {
-        if (i == 0) { return 20; }
-        return 60;
-    }
-    if (view == 2) {
-        if (i == 0) { return 20; }
-        return 60;
-    }
-    if (i == 0) { return 10; }
-    if (i == 1) { return 54; }
-    if (i == 2) { return 94; }
-    if (i == 3) { return 94; }
-    if (i == 4) { return 130; }
-    if (i == 5) { return 130; }
-    if (i == 6) { return 175; }
-    if (i == 7) { return 175; }
-    if (i == 8) { return 175; }
-    if (i == 9) { return 175; }
-    if (i == 10) { return 215; }
-    if (i == 11) { return 215; }
-    if (i == 12) { return 315; }
-    if (i == 13) { return 347; }
-    if (i == 14) { return 347; }
-    if (i == 15) { return 347; }
-    if (i == 16) { return 347; }
-    if (i == 17) { return 347; }
-    if (i == 18) { return 385; }
-    if (i == 19) { return 385; }
-    if (i == 20) { return 385; }
-    if (i == 21) { return 385; }
-    if (i == 22) { return 505; }
-    if (i == 23) { return 543; }
-    if (i == 24) { return 543; }
-    if (i == 25) { return 543; }
-    if (i == 26) { return 587; }
-    if (i == 27) { return 643; }
-    if (i == 28) { return 665; }
-    if (i == 29) { return 665; }
-    return 629;
-}
-
-int mainRW(int view, int i) {
-    if (view == 1) {
-        if (i == 0) { return 400; }
-        if (i == 1) { return 260; }
-        return 120;
-    }
-    if (view == 2) {
-        if (i == 0) { return 400; }
-        return 120;
-    }
-    if (i == 0) { return 1240; }
-    if (i == 1) { return 1240; }
-    if (i == 2) { return 600; }
-    if (i == 3) { return 600; }
-    if (i == 4) { return 200; }
-    if (i == 5) { return 200; }
-    if (i == 6) { return 280; }
-    if (i == 7) { return 280; }
-    if (i == 8) { return 280; }
-    if (i == 9) { return 280; }
-    if (i == 10) { return 570; }
-    if (i == 11) { return 560; }
-    if (i == 12) { return 280; }
-    if (i == 13) { return 280; }
-    if (i == 14) { return 280; }
-    if (i == 15) { return 120; }
-    if (i == 16) { return 300; }
-    if (i == 17) { return 210; }
-    if (i == 18) { return 280; }
-    if (i == 19) { return 280; }
-    if (i == 20) { return 280; }
-    if (i == 21) { return 370; }
-    if (i == 22) { return 600; }
-    if (i == 23) { return 600; }
-    if (i == 24) { return 300; }
-    if (i == 25) { return 310; }
-    if (i == 26) { return 300; }
-    if (i == 27) { return 150; }
-    if (i == 28) { return 300; }
-    if (i == 29) { return 280; }
-    return 300;
-}
-
-int mainRH(int view, int i) {
-    if (view == 1) {
-        if (i == 0) { return 28; }
-        return 34;
-    }
-    if (view == 2) {
-        if (i == 0) { return 28; }
-        return 34;
-    }
-    if (i == 0) { return 36; }
-    if (i == 1) { return 30; }
-    if (i == 2) { return 26; }
-    if (i == 3) { return 26; }
-    if (i == 4) { return 34; }
-    if (i == 5) { return 34; }
-    if (i == 6) { return 30; }
-    if (i == 7) { return 30; }
-    if (i == 8) { return 30; }
-    if (i == 9) { return 30; }
-    if (i == 10) { return 90; }
-    if (i == 11) { return 120; }
-    if (i == 12) { return 26; }
-    if (i == 13) { return 26; }
-    if (i == 14) { return 26; }
-    if (i == 15) { return 28; }
-    if (i == 16) { return 34; }
-    if (i == 17) { return 22; }
-    if (i == 18) { return 110; }
-    if (i == 19) { return 110; }
-    if (i == 20) { return 110; }
-    if (i == 21) { return 130; }
-    if (i == 22) { return 32; }
-    if (i == 23) { return 110; }
-    if (i == 24) { return 34; }
-    if (i == 25) { return 90; }
-    if (i == 26) { return 32; }
-    if (i == 27) { return 90; }
-    if (i == 28) { return 80; }
-    if (i == 29) { return 30; }
-    return 34;
-}
-
-int mainKind(int view, int i) {
-    if (view == 1) {
-        if (i == 1) { return 1; }
-        if (i == 2) { return 1; }
-        return 0;
-    }
-    if (view == 2) {
-        if (i == 1) { return 1; }
-        return 0;
-    }
-    if (i == 4) { return 1; }
-    if (i == 5) { return 1; }
-    if (i == 6) { return 2; }
-    if (i == 7) { return 2; }
-    if (i == 8) { return 2; }
-    if (i == 9) { return 2; }
-    if (i == 12) { return 3; }
-    if (i == 13) { return 4; }
-    if (i == 14) { return 4; }
-    if (i == 15) { return 5; }
-    if (i == 16) { return 7; }
-    if (i == 24) { return 6; }
-    return 0;
-}
-
-string dropOptText(int i) {
-    if (i == 0) { return "RED"; }
-    if (i == 1) { return "GREEN"; }
-    return "BLUE";
-}
-
-string mainLabel(int view, int i) {
-    if (view == 1) {
-        if (i == 0) { return "SETTINGS"; }
-        if (i == 1) { return "TOGGLE THEME"; }
-        return "BACK";
-    }
-    if (view == 2) {
-        if (i == 0) { return "SILVER GUI V0.1.0"; }
-        return "BACK";
-    }
-    if (i == 0) { return "SILVER FULL DEMO"; }
-    if (i == 1) { return "FILE EDIT"; }
-    if (i == 2) { return "WELCOME TO SILVER GUI"; }
-    if (i == 3) { return "DOCS"; }
-    if (i == 4) { return "PRIMARY"; }
-    if (i == 5) { return "SECONDARY"; }
-    if (i == 6) { return "ADA"; }
-    if (i == 7) { return "SECRET"; }
-    if (i == 8) { return "ADA AT X.COM"; }
-    if (i == 9) { return "42"; }
-    if (i == 10) { return "LINE ONE"; }
-    if (i == 11) { return "CANVAS"; }
-    if (i == 12) {
-        if (ST_CHK[0] == 1) { return "DARK MODE ON"; }
-        return "DARK MODE OFF";
-    }
-    if (i == 13) { return "LEFT"; }
-    if (i == 14) { return "RIGHT"; }
-    if (i == 15) {
-        if (ST_TGL[0] == 1) { return "ON"; }
-        return "OFF";
-    }
-    if (i == 16) { return "" + ST_SLD[0]; }
-    if (i == 17) { return ""; }
-    if (i == 18) { return "ALPHA"; }
-    if (i == 19) { return "ONE"; }
-    if (i == 20) { return "ROOT CHILD"; }
-    if (i == 21) { return "NAME AGE"; }
-    if (i == 22) { return "HOME EDIT"; }
-    if (i == 23) { return "PAGE 1"; }
-    if (i == 24) { return dropOptText(ST_PICK[0]); }
-    if (i == 25) { return "COLOR"; }
-    if (i == 26) { return "2026-09-07"; }
-    if (i == 27) { return "LOGO"; }
-    if (i == 28) { return "SETTINGS SAVED"; }
-    if (i == 29) { return "DISPLAY NAME"; }
-    return "COPY ME";
-}
-
-string mainLabel2(int view, int i) {
-    if (view == 0) {
-        if (i == 18) { return "BETA"; }
-        if (i == 19) { return "TWO"; }
-        if (i == 21) { return "ADA 36"; }
-    }
-    return "";
-}
-
-string secViewName(int view) {
-    if (view == 1) { return "VIEW SETTINGS"; }
-    if (view == 2) { return "VIEW ABOUT"; }
-    return "VIEW ALL";
-}
-
-int secRX(int i) {
-    return 20;
-}
-
-int secRY(int i) {
-    if (i == 0) { return 20; }
-    if (i == 1) { return 60; }
-    return 110;
-}
-
-int secRW(int i) {
-    if (i == 0) { return 300; }
-    if (i == 1) { return 280; }
-    return 200;
-}
-
-int secRH(int i) {
-    if (i == 0) { return 28; }
-    return 34;
-}
-
-int secKind(int i) {
-    if (i == 2) { return 1; }
-    return 0;
-}
-
-string secLabel(int view, int i) {
-    if (i == 0) { return "SECOND WINDOW"; }
-    if (i == 1) { return secViewName(view); }
-    return "BACK";
-}
+// ---- layout tables removed: views hold REAL control instances at the
+// ---- same non-overlapping rects (see initGallery); paint, hit-test,
+// ---- fills, and text all iterate those handles now.
 
 bool evContains(int x, int y, int rx, int ry, int rw, int rh) {
     if (x < rx) { return false; }
@@ -591,61 +792,153 @@ bool evContains(int x, int y, int rx, int ry, int rw, int rh) {
 }
 
 int hitMain(int view, int x, int y) {
+    if (G_READY[0] == 0) {
+        return -1;
+    }
     int hit = -1;
-    int n = mainViewCount(view);
-    for (int i = 0; i < n; i++) {
-        if (evContains(x, y, mainRX(view, i), mainRY(view, i), mainRW(view, i), mainRH(view, i))) {
-            hit = i;
+    if (view == 1) {
+        if (evContains(x, y, G_SETLBL[0].x(), G_SETLBL[0].y(), G_SETLBL[0].width(), G_SETLBL[0].height())) {
+            hit = 0;
+        }
+        if (evContains(x, y, G_THEMEBTN[0].x(), G_THEMEBTN[0].y(), G_THEMEBTN[0].width(), G_THEMEBTN[0].height())) {
+            hit = 1;
+        }
+        if (evContains(x, y, G_BACK1[0].x(), G_BACK1[0].y(), G_BACK1[0].width(), G_BACK1[0].height())) {
+            hit = 2;
+        }
+        return hit;
+    } else {
+        if (view == 2) {
+            if (evContains(x, y, G_ABOUTLBL[0].x(), G_ABOUTLBL[0].y(), G_ABOUTLBL[0].width(), G_ABOUTLBL[0].height())) {
+                hit = 0;
+            }
+            if (evContains(x, y, G_BACK2[0].x(), G_BACK2[0].y(), G_BACK2[0].width(), G_BACK2[0].height())) {
+                hit = 1;
+            }
+            return hit;
+        } else {
+            if (evContains(x, y, G_CHROME[0].x(), G_CHROME[0].y(), G_CHROME[0].width(), G_CHROME[0].height())) {
+                hit = 0;
+            }
+            if (evContains(x, y, G_MENUBAR[0].x(), G_MENUBAR[0].y(), G_MENUBAR[0].width(), G_MENUBAR[0].height())) {
+                hit = 1;
+            }
+            if (evContains(x, y, G_TITLE[0].x(), G_TITLE[0].y(), G_TITLE[0].width(), G_TITLE[0].height())) {
+                hit = 2;
+            }
+            if (evContains(x, y, G_LINK[0].x(), G_LINK[0].y(), G_LINK[0].width(), G_LINK[0].height())) {
+                hit = 3;
+            }
+            if (evContains(x, y, G_BTNA[0].x(), G_BTNA[0].y(), G_BTNA[0].width(), G_BTNA[0].height())) {
+                hit = 4;
+            }
+            if (evContains(x, y, G_BTNB[0].x(), G_BTNB[0].y(), G_BTNB[0].width(), G_BTNB[0].height())) {
+                hit = 5;
+            }
+            if (evContains(x, y, G_TBTEXT[0].x(), G_TBTEXT[0].y(), G_TBTEXT[0].width(), G_TBTEXT[0].height())) {
+                hit = 6;
+            }
+            if (evContains(x, y, G_TBPASS[0].x(), G_TBPASS[0].y(), G_TBPASS[0].width(), G_TBPASS[0].height())) {
+                hit = 7;
+            }
+            if (evContains(x, y, G_TBEMAIL[0].x(), G_TBEMAIL[0].y(), G_TBEMAIL[0].width(), G_TBEMAIL[0].height())) {
+                hit = 8;
+            }
+            if (evContains(x, y, G_TBNUM[0].x(), G_TBNUM[0].y(), G_TBNUM[0].width(), G_TBNUM[0].height())) {
+                hit = 9;
+            }
+            if (evContains(x, y, G_NOTES[0].x(), G_NOTES[0].y(), G_NOTES[0].width(), G_NOTES[0].height())) {
+                hit = 10;
+            }
+            if (evContains(x, y, G_PAD[0].x(), G_PAD[0].y(), G_PAD[0].width(), G_PAD[0].height())) {
+                hit = 11;
+            }
+            if (evContains(x, y, G_CHK[0].x(), G_CHK[0].y(), G_CHK[0].width(), G_CHK[0].height())) {
+                hit = 12;
+            }
+            if (evContains(x, y, G_RDA[0].x(), G_RDA[0].y(), G_RDA[0].width(), G_RDA[0].height())) {
+                hit = 13;
+            }
+            if (evContains(x, y, G_RDB[0].x(), G_RDB[0].y(), G_RDB[0].width(), G_RDB[0].height())) {
+                hit = 14;
+            }
+            if (evContains(x, y, G_TGL[0].x(), G_TGL[0].y(), G_TGL[0].width(), G_TGL[0].height())) {
+                hit = 15;
+            }
+            if (evContains(x, y, G_SLD[0].x(), G_SLD[0].y(), G_SLD[0].width(), G_SLD[0].height())) {
+                hit = 16;
+            }
+            if (evContains(x, y, G_BAR[0].x(), G_BAR[0].y(), G_BAR[0].width(), G_BAR[0].height())) {
+                hit = 17;
+            }
+            if (evContains(x, y, G_LIST[0].x(), G_LIST[0].y(), G_LIST[0].width(), G_LIST[0].height())) {
+                hit = 18;
+            }
+            if (evContains(x, y, G_CLIST[0].x(), G_CLIST[0].y(), G_CLIST[0].width(), G_CLIST[0].height())) {
+                hit = 19;
+            }
+            if (evContains(x, y, G_TREE[0].x(), G_TREE[0].y(), G_TREE[0].width(), G_TREE[0].height())) {
+                hit = 20;
+            }
+            if (evContains(x, y, G_GRID[0].x(), G_GRID[0].y(), G_GRID[0].width(), G_GRID[0].height())) {
+                hit = 21;
+            }
+            if (evContains(x, y, G_TABS[0].x(), G_TABS[0].y(), G_TABS[0].width(), G_TABS[0].height())) {
+                hit = 22;
+            }
+            if (evContains(x, y, G_PAGES[0].x(), G_PAGES[0].y(), G_PAGES[0].width(), G_PAGES[0].height())) {
+                hit = 23;
+            }
+            if (evContains(x, y, G_PICK[0].x(), G_PICK[0].y(), G_PICK[0].width(), G_PICK[0].height())) {
+                hit = 24;
+            }
+            if (evContains(x, y, G_SWATCH[0].x(), G_SWATCH[0].y(), G_SWATCH[0].width(), G_SWATCH[0].height())) {
+                hit = 25;
+            }
+            if (evContains(x, y, G_CLOCK[0].x(), G_CLOCK[0].y(), G_CLOCK[0].width(), G_CLOCK[0].height())) {
+                hit = 26;
+            }
+            if (evContains(x, y, G_LOGO[0].x(), G_LOGO[0].y(), G_LOGO[0].width(), G_LOGO[0].height())) {
+                hit = 27;
+            }
+            if (evContains(x, y, G_ICON[0].x(), G_ICON[0].y(), G_ICON[0].width(), G_ICON[0].height())) {
+                hit = 28;
+            }
+            if (evContains(x, y, G_DLG[0].x(), G_DLG[0].y(), G_DLG[0].width(), G_DLG[0].height())) {
+                hit = 29;
+            }
+            if (evContains(x, y, G_TIP[0].x(), G_TIP[0].y(), G_TIP[0].width(), G_TIP[0].height())) {
+                hit = 30;
+            }
+            if (evContains(x, y, G_CLIP[0].x(), G_CLIP[0].y(), G_CLIP[0].width(), G_CLIP[0].height())) {
+                hit = 31;
+            }
+            if (evContains(x, y, G_PANEL[0].x(), G_PANEL[0].y(), G_PANEL[0].width(), G_PANEL[0].height())) {
+                hit = 32;
+            }
+            if (evContains(x, y, G_RULE[0].x(), G_RULE[0].y(), G_RULE[0].width(), G_RULE[0].height())) {
+                hit = 33;
+            }
+            return hit;
         }
     }
-    return hit;
 }
 
 int hitSec(int view, int x, int y) {
+    if (G_READY[0] == 0) {
+        return -1;
+    }
     int hit = -1;
-    for (int i = 0; i < 3; i++) {
-        if (evContains(x, y, secRX(i), secRY(i), secRW(i), secRH(i))) {
-            hit = i;
-        }
+    if (evContains(x, y, G_SEC1[0].x(), G_SEC1[0].y(), G_SEC1[0].width(), G_SEC1[0].height())) {
+        hit = 0;
+    }
+    if (evContains(x, y, G_SEC2[0].x(), G_SEC2[0].y(), G_SEC2[0].width(), G_SEC2[0].height())) {
+        hit = 1;
+    }
+    if (evContains(x, y, G_SECBACK[0].x(), G_SECBACK[0].y(), G_SECBACK[0].width(), G_SECBACK[0].height())) {
+        hit = 2;
     }
     return hit;
-}
-
-// Accent fill when the control carries active state (checked/on/selected/
-// focused/hovered button); everything else takes the theme surface fill.
-int mainUseAccent(int view, int i, int hover, int focus) {
-    if (view == 0) {
-        if (i == 12) {
-            if (ST_CHK[0] == 1) { return 1; }
-        }
-        if (i == 15) {
-            if (ST_TGL[0] == 1) { return 1; }
-        }
-        if (i == 13) {
-            if (ST_RADIO[0] == 0) { return 1; }
-        }
-        if (i == 14) {
-            if (ST_RADIO[0] == 1) { return 1; }
-        }
-        if (i == hover) {
-            if (mainKind(view, i) == 1) { return 1; }
-        }
-        if (i == focus) {
-            if (mainKind(view, i) == 2) { return 1; }
-        }
-    } else {
-        if (i == hover) {
-            if (mainKind(view, i) == 1) { return 1; }
-        }
-    }
-    return 0;
-}
-
-int secUseAccent(int i, int hover) {
-    if (i == hover) {
-        if (secKind(i) == 1) { return 1; }
-    }
-    return 0;
 }
 
 // ---- rect geometry comes from vulkan.qs (shape.sr) ----
@@ -657,29 +950,245 @@ int secUseAccent(int i, int hover) {
 // were handed coordinates up to a pixel apart -- the dotted diagonal seam
 // that ran from every widget centre out to its bottom-left corner.
 
-// ---- table-driven paint (main window views) ----
+// ---- control-backed paint (main window views) ----
 int paintMainSurf(int[] fillS, int view, int fbW, int fbH, int hover, int focus) {
     int vtx = 0;
-    int cap = fillS.length;
-    int n = mainViewCount(view);
-    for (int i = 0; i < n; i++) {
-        if (mainUseAccent(view, i, hover, focus) == 0) {
-            vtx = drawRoundRectFill(fillS, vtx, cap, fbW, fbH, mainRX(view, i), mainRY(view, i), mainRW(view, i), mainRH(view, i), defaultCornerRadius());
+    if (G_READY[0] == 0) {
+        return 0;
+    }
+    if (view == 1) {
+        GuiColor b0 = G_SETLBL[0].drawBg();
+        if (isAccentFill(b0) == 0) {
+            vtx = G_SETLBL[0].fillOn(fillS, vtx, fbW, fbH);
+        }
+        GuiColor b1 = G_THEMEBTN[0].drawBg();
+        if (isAccentFill(b1) == 0) {
+            vtx = G_THEMEBTN[0].fillOn(fillS, vtx, fbW, fbH);
+        }
+        GuiColor b2 = G_BACK1[0].drawBg();
+        if (isAccentFill(b2) == 0) {
+            vtx = G_BACK1[0].fillOn(fillS, vtx, fbW, fbH);
+        }
+        return vtx;
+    } else {
+        if (view == 2) {
+            GuiColor c0 = G_ABOUTLBL[0].drawBg();
+            if (isAccentFill(c0) == 0) {
+                vtx = G_ABOUTLBL[0].fillOn(fillS, vtx, fbW, fbH);
+            }
+            GuiColor c1 = G_BACK2[0].drawBg();
+            if (isAccentFill(c1) == 0) {
+                vtx = G_BACK2[0].fillOn(fillS, vtx, fbW, fbH);
+            }
+            return vtx;
+        } else {
+            GuiColor g0 = G_CHROME[0].drawBg();
+            if (isAccentFill(g0) == 0) {
+                vtx = G_CHROME[0].fillOn(fillS, vtx, fbW, fbH);
+            }
+            GuiColor g1 = G_MENUBAR[0].drawBg();
+            if (isAccentFill(g1) == 0) {
+                vtx = G_MENUBAR[0].fillOn(fillS, vtx, fbW, fbH);
+            }
+            GuiColor g2 = G_TITLE[0].drawBg();
+            if (isAccentFill(g2) == 0) {
+                vtx = G_TITLE[0].fillOn(fillS, vtx, fbW, fbH);
+            }
+            GuiColor g3 = G_LINK[0].drawBg();
+            if (isAccentFill(g3) == 0) {
+                vtx = G_LINK[0].fillOn(fillS, vtx, fbW, fbH);
+            }
+            GuiColor g4 = G_BTNA[0].drawBg();
+            if (isAccentFill(g4) == 0) {
+                vtx = G_BTNA[0].fillOn(fillS, vtx, fbW, fbH);
+            }
+            GuiColor g5 = G_BTNB[0].drawBg();
+            if (isAccentFill(g5) == 0) {
+                vtx = G_BTNB[0].fillOn(fillS, vtx, fbW, fbH);
+            }
+            GuiColor g6 = G_TBTEXT[0].drawBg();
+            if (isAccentFill(g6) == 0) {
+                vtx = G_TBTEXT[0].fillOn(fillS, vtx, fbW, fbH);
+            }
+            GuiColor g7 = G_TBPASS[0].drawBg();
+            if (isAccentFill(g7) == 0) {
+                vtx = G_TBPASS[0].fillOn(fillS, vtx, fbW, fbH);
+            }
+            GuiColor g8 = G_TBEMAIL[0].drawBg();
+            if (isAccentFill(g8) == 0) {
+                vtx = G_TBEMAIL[0].fillOn(fillS, vtx, fbW, fbH);
+            }
+            GuiColor g9 = G_TBNUM[0].drawBg();
+            if (isAccentFill(g9) == 0) {
+                vtx = G_TBNUM[0].fillOn(fillS, vtx, fbW, fbH);
+            }
+            GuiColor g10 = G_NOTES[0].drawBg();
+            if (isAccentFill(g10) == 0) {
+                vtx = G_NOTES[0].fillOn(fillS, vtx, fbW, fbH);
+            }
+            GuiColor g11 = G_PAD[0].drawBg();
+            if (isAccentFill(g11) == 0) {
+                vtx = G_PAD[0].fillOn(fillS, vtx, fbW, fbH);
+            }
+            GuiColor g12 = G_CHK[0].drawBg();
+            if (isAccentFill(g12) == 0) {
+                vtx = G_CHK[0].fillOn(fillS, vtx, fbW, fbH);
+            }
+            GuiColor g13 = G_RDA[0].drawBg();
+            if (isAccentFill(g13) == 0) {
+                vtx = G_RDA[0].fillOn(fillS, vtx, fbW, fbH);
+            }
+            GuiColor g14 = G_RDB[0].drawBg();
+            if (isAccentFill(g14) == 0) {
+                vtx = G_RDB[0].fillOn(fillS, vtx, fbW, fbH);
+            }
+            GuiColor g15 = G_TGL[0].drawBg();
+            if (isAccentFill(g15) == 0) {
+                vtx = G_TGL[0].fillOn(fillS, vtx, fbW, fbH);
+            }
+            GuiColor g16 = G_SLD[0].drawBg();
+            if (isAccentFill(g16) == 0) {
+                vtx = G_SLD[0].fillOn(fillS, vtx, fbW, fbH);
+            }
+            GuiColor g17 = G_BAR[0].drawBg();
+            if (isAccentFill(g17) == 0) {
+                vtx = G_BAR[0].fillOn(fillS, vtx, fbW, fbH);
+            }
+            GuiColor g18 = G_LIST[0].drawBg();
+            if (isAccentFill(g18) == 0) {
+                vtx = G_LIST[0].fillOn(fillS, vtx, fbW, fbH);
+            }
+            GuiColor g19 = G_CLIST[0].drawBg();
+            if (isAccentFill(g19) == 0) {
+                vtx = G_CLIST[0].fillOn(fillS, vtx, fbW, fbH);
+            }
+            GuiColor g20 = G_TREE[0].drawBg();
+            if (isAccentFill(g20) == 0) {
+                vtx = G_TREE[0].fillOn(fillS, vtx, fbW, fbH);
+            }
+            GuiColor g21 = G_GRID[0].drawBg();
+            if (isAccentFill(g21) == 0) {
+                vtx = G_GRID[0].fillOn(fillS, vtx, fbW, fbH);
+            }
+            GuiColor g22 = G_TABS[0].drawBg();
+            if (isAccentFill(g22) == 0) {
+                vtx = G_TABS[0].fillOn(fillS, vtx, fbW, fbH);
+            }
+            GuiColor g23 = G_PAGES[0].drawBg();
+            if (isAccentFill(g23) == 0) {
+                vtx = G_PAGES[0].fillOn(fillS, vtx, fbW, fbH);
+            }
+            GuiColor g24 = G_PICK[0].drawBg();
+            if (isAccentFill(g24) == 0) {
+                vtx = G_PICK[0].fillOn(fillS, vtx, fbW, fbH);
+            }
+            GuiColor g25 = G_SWATCH[0].drawBg();
+            if (isAccentFill(g25) == 0) {
+                vtx = G_SWATCH[0].fillOn(fillS, vtx, fbW, fbH);
+            }
+            GuiColor g26 = G_CLOCK[0].drawBg();
+            if (isAccentFill(g26) == 0) {
+                vtx = G_CLOCK[0].fillOn(fillS, vtx, fbW, fbH);
+            }
+            GuiColor g27 = G_LOGO[0].drawBg();
+            if (isAccentFill(g27) == 0) {
+                vtx = G_LOGO[0].fillOn(fillS, vtx, fbW, fbH);
+            }
+            GuiColor g28 = G_ICON[0].drawBg();
+            if (isAccentFill(g28) == 0) {
+                vtx = G_ICON[0].fillOn(fillS, vtx, fbW, fbH);
+            }
+            GuiColor g29 = G_DLG[0].drawBg();
+            if (isAccentFill(g29) == 0) {
+                vtx = G_DLG[0].fillOn(fillS, vtx, fbW, fbH);
+            }
+            GuiColor g30 = G_TIP[0].drawBg();
+            if (isAccentFill(g30) == 0) {
+                vtx = G_TIP[0].fillOn(fillS, vtx, fbW, fbH);
+            }
+            GuiColor g31 = G_CLIP[0].drawBg();
+            if (isAccentFill(g31) == 0) {
+                vtx = G_CLIP[0].fillOn(fillS, vtx, fbW, fbH);
+            }
+            GuiColor g32 = G_PANEL[0].drawBg();
+            if (isAccentFill(g32) == 0) {
+                vtx = G_PANEL[0].fillOn(fillS, vtx, fbW, fbH);
+            }
+            GuiColor g33 = G_RULE[0].drawBg();
+            if (isAccentFill(g33) == 0) {
+                vtx = G_RULE[0].fillOn(fillS, vtx, fbW, fbH);
+            }
+            return vtx;
         }
     }
-    return vtx;
 }
 
 int paintMainAccent(int[] fillA, int view, int fbW, int fbH, int hover, int focus) {
     int vtx = 0;
-    int cap = fillA.length;
-    int n = mainViewCount(view);
-    for (int i = 0; i < n; i++) {
-        if (mainUseAccent(view, i, hover, focus) == 1) {
-            vtx = drawRoundRectFill(fillA, vtx, cap, fbW, fbH, mainRX(view, i), mainRY(view, i), mainRW(view, i), mainRH(view, i), defaultCornerRadius());
+    if (G_READY[0] == 0) {
+        return 0;
+    }
+    if (view == 1) {
+        GuiColor b1 = G_THEMEBTN[0].drawBg();
+        if (isAccentFill(b1) == 1) {
+            vtx = G_THEMEBTN[0].fillOn(fillA, vtx, fbW, fbH);
+        }
+        GuiColor b2 = G_BACK1[0].drawBg();
+        if (isAccentFill(b2) == 1) {
+            vtx = G_BACK1[0].fillOn(fillA, vtx, fbW, fbH);
+        }
+        return vtx;
+    } else {
+        if (view == 2) {
+            GuiColor c1 = G_BACK2[0].drawBg();
+            if (isAccentFill(c1) == 1) {
+                vtx = G_BACK2[0].fillOn(fillA, vtx, fbW, fbH);
+            }
+            return vtx;
+        } else {
+            GuiColor g4 = G_BTNA[0].drawBg();
+            if (isAccentFill(g4) == 1) {
+                vtx = G_BTNA[0].fillOn(fillA, vtx, fbW, fbH);
+            }
+            GuiColor g5 = G_BTNB[0].drawBg();
+            if (isAccentFill(g5) == 1) {
+                vtx = G_BTNB[0].fillOn(fillA, vtx, fbW, fbH);
+            }
+            GuiColor g12 = G_CHK[0].drawBg();
+            if (isAccentFill(g12) == 1) {
+                vtx = G_CHK[0].fillOn(fillA, vtx, fbW, fbH);
+            }
+            GuiColor g13 = G_RDA[0].drawBg();
+            if (isAccentFill(g13) == 1) {
+                vtx = G_RDA[0].fillOn(fillA, vtx, fbW, fbH);
+            }
+            GuiColor g14 = G_RDB[0].drawBg();
+            if (isAccentFill(g14) == 1) {
+                vtx = G_RDB[0].fillOn(fillA, vtx, fbW, fbH);
+            }
+            GuiColor g15 = G_TGL[0].drawBg();
+            if (isAccentFill(g15) == 1) {
+                vtx = G_TGL[0].fillOn(fillA, vtx, fbW, fbH);
+            }
+            GuiColor g16 = G_SLD[0].drawBg();
+            if (isAccentFill(g16) == 1) {
+                vtx = G_SLD[0].fillOn(fillA, vtx, fbW, fbH);
+            }
+            GuiColor g17 = G_BAR[0].drawBg();
+            if (isAccentFill(g17) == 1) {
+                vtx = G_BAR[0].fillOn(fillA, vtx, fbW, fbH);
+            }
+            GuiColor g18 = G_LIST[0].drawBg();
+            if (isAccentFill(g18) == 1) {
+                vtx = G_LIST[0].fillOn(fillA, vtx, fbW, fbH);
+            }
+            GuiColor g25 = G_SWATCH[0].drawBg();
+            if (isAccentFill(g25) == 1) {
+                vtx = G_SWATCH[0].fillOn(fillA, vtx, fbW, fbH);
+            }
+            return vtx;
         }
     }
-    return vtx;
 }
 
 // Accent-family outlines, drawn with the accent-border shader (the accent
@@ -688,36 +1197,237 @@ int paintMainAccent(int[] fillA, int view, int fbW, int fbH, int hover, int focu
 // wraps, not of the widget set.
 int paintMainAccentLines(int[] line, int view, int fbW, int fbH, int hover, int focus) {
     int vtx = 0;
-    int cap = line.length;
-    int n = mainViewCount(view);
-    for (int i = 0; i < n; i++) {
-        if (mainUseAccent(view, i, hover, focus) == 1) {
-            vtx = drawRoundRectStroke(line, vtx, cap, fbW, fbH, mainRX(view, i), mainRY(view, i), mainRW(view, i), mainRH(view, i), defaultCornerRadius());
+    if (G_READY[0] == 0) {
+        return 0;
+    }
+    if (view == 1) {
+        GuiColor b1 = G_THEMEBTN[0].drawLine();
+        if (isAccentLine(b1) == 1) {
+            vtx = G_THEMEBTN[0].paintOn(line, vtx, fbW, fbH);
+        }
+        GuiColor b2 = G_BACK1[0].drawLine();
+        if (isAccentLine(b2) == 1) {
+            vtx = G_BACK1[0].paintOn(line, vtx, fbW, fbH);
+        }
+        return vtx;
+    } else {
+        if (view == 2) {
+            GuiColor c1 = G_BACK2[0].drawLine();
+            if (isAccentLine(c1) == 1) {
+                vtx = G_BACK2[0].paintOn(line, vtx, fbW, fbH);
+            }
+            return vtx;
+        } else {
+            GuiColor g0 = G_CHROME[0].drawLine();
+            if (isAccentLine(g0) == 1) {
+                vtx = G_CHROME[0].paintOn(line, vtx, fbW, fbH);
+            }
+            GuiColor g4 = G_BTNA[0].drawLine();
+            if (isAccentLine(g4) == 1) {
+                vtx = G_BTNA[0].paintOn(line, vtx, fbW, fbH);
+            }
+            GuiColor g5 = G_BTNB[0].drawLine();
+            if (isAccentLine(g5) == 1) {
+                vtx = G_BTNB[0].paintOn(line, vtx, fbW, fbH);
+            }
+            GuiColor g6 = G_TBTEXT[0].drawLine();
+            if (isAccentLine(g6) == 1) {
+                vtx = G_TBTEXT[0].paintOn(line, vtx, fbW, fbH);
+            }
+            GuiColor g12 = G_CHK[0].drawLine();
+            if (isAccentLine(g12) == 1) {
+                vtx = G_CHK[0].paintOn(line, vtx, fbW, fbH);
+            }
+            GuiColor g13 = G_RDA[0].drawLine();
+            if (isAccentLine(g13) == 1) {
+                vtx = G_RDA[0].paintOn(line, vtx, fbW, fbH);
+            }
+            GuiColor g14 = G_RDB[0].drawLine();
+            if (isAccentLine(g14) == 1) {
+                vtx = G_RDB[0].paintOn(line, vtx, fbW, fbH);
+            }
+            GuiColor g15 = G_TGL[0].drawLine();
+            if (isAccentLine(g15) == 1) {
+                vtx = G_TGL[0].paintOn(line, vtx, fbW, fbH);
+            }
+            GuiColor g24 = G_PICK[0].drawLine();
+            if (isAccentLine(g24) == 1) {
+                vtx = G_PICK[0].paintOn(line, vtx, fbW, fbH);
+            }
+            return vtx;
         }
     }
-    return vtx;
 }
 
 int paintMainLines(int[] line, int view, int fbW, int fbH, int frame, int useAtlas, int hover, int focus) {
     int vtx = 0;
+    if (G_READY[0] == 0) {
+        return 0;
+    }
     int cap = line.length;
-    int n = mainViewCount(view);
-    for (int i = 0; i < n; i++) {
-        if (mainUseAccent(view, i, hover, focus) == 0) {
-            vtx = drawRoundRectStroke(line, vtx, cap, fbW, fbH, mainRX(view, i), mainRY(view, i), mainRW(view, i), mainRH(view, i), defaultCornerRadius());
+    if (view == 1) {
+        GuiColor b0 = G_SETLBL[0].drawLine();
+        if (isAccentLine(b0) == 0) {
+            vtx = G_SETLBL[0].paintOn(line, vtx, fbW, fbH);
+        }
+        GuiColor b1 = G_THEMEBTN[0].drawLine();
+        if (isAccentLine(b1) == 0) {
+            vtx = G_THEMEBTN[0].paintOn(line, vtx, fbW, fbH);
+        }
+        GuiColor b2 = G_BACK1[0].drawLine();
+        if (isAccentLine(b2) == 0) {
+            vtx = G_BACK1[0].paintOn(line, vtx, fbW, fbH);
+        }
+    } else {
+        if (view == 2) {
+            GuiColor c0 = G_ABOUTLBL[0].drawLine();
+            if (isAccentLine(c0) == 0) {
+                vtx = G_ABOUTLBL[0].paintOn(line, vtx, fbW, fbH);
+            }
+            GuiColor c1 = G_BACK2[0].drawLine();
+            if (isAccentLine(c1) == 0) {
+                vtx = G_BACK2[0].paintOn(line, vtx, fbW, fbH);
+            }
+        } else {
+            GuiColor g0 = G_CHROME[0].drawLine();
+            if (isAccentLine(g0) == 0) {
+                vtx = G_CHROME[0].paintOn(line, vtx, fbW, fbH);
+            }
+            GuiColor g1 = G_MENUBAR[0].drawLine();
+            if (isAccentLine(g1) == 0) {
+                vtx = G_MENUBAR[0].paintOn(line, vtx, fbW, fbH);
+            }
+            GuiColor g2 = G_TITLE[0].drawLine();
+            if (isAccentLine(g2) == 0) {
+                vtx = G_TITLE[0].paintOn(line, vtx, fbW, fbH);
+            }
+            GuiColor g3 = G_LINK[0].drawLine();
+            if (isAccentLine(g3) == 0) {
+                vtx = G_LINK[0].paintOn(line, vtx, fbW, fbH);
+            }
+            GuiColor g4 = G_BTNA[0].drawLine();
+            if (isAccentLine(g4) == 0) {
+                vtx = G_BTNA[0].paintOn(line, vtx, fbW, fbH);
+            }
+            GuiColor g5 = G_BTNB[0].drawLine();
+            if (isAccentLine(g5) == 0) {
+                vtx = G_BTNB[0].paintOn(line, vtx, fbW, fbH);
+            }
+            GuiColor g6 = G_TBTEXT[0].drawLine();
+            if (isAccentLine(g6) == 0) {
+                vtx = G_TBTEXT[0].paintOn(line, vtx, fbW, fbH);
+            }
+            GuiColor g7 = G_TBPASS[0].drawLine();
+            if (isAccentLine(g7) == 0) {
+                vtx = G_TBPASS[0].paintOn(line, vtx, fbW, fbH);
+            }
+            GuiColor g8 = G_TBEMAIL[0].drawLine();
+            if (isAccentLine(g8) == 0) {
+                vtx = G_TBEMAIL[0].paintOn(line, vtx, fbW, fbH);
+            }
+            GuiColor g9 = G_TBNUM[0].drawLine();
+            if (isAccentLine(g9) == 0) {
+                vtx = G_TBNUM[0].paintOn(line, vtx, fbW, fbH);
+            }
+            GuiColor g10 = G_NOTES[0].drawLine();
+            if (isAccentLine(g10) == 0) {
+                vtx = G_NOTES[0].paintOn(line, vtx, fbW, fbH);
+            }
+            GuiColor g11 = G_PAD[0].drawLine();
+            if (isAccentLine(g11) == 0) {
+                vtx = G_PAD[0].paintOn(line, vtx, fbW, fbH);
+            }
+            GuiColor g12 = G_CHK[0].drawLine();
+            if (isAccentLine(g12) == 0) {
+                vtx = G_CHK[0].paintOn(line, vtx, fbW, fbH);
+            }
+            GuiColor g13 = G_RDA[0].drawLine();
+            if (isAccentLine(g13) == 0) {
+                vtx = G_RDA[0].paintOn(line, vtx, fbW, fbH);
+            }
+            GuiColor g14 = G_RDB[0].drawLine();
+            if (isAccentLine(g14) == 0) {
+                vtx = G_RDB[0].paintOn(line, vtx, fbW, fbH);
+            }
+            GuiColor g15 = G_TGL[0].drawLine();
+            if (isAccentLine(g15) == 0) {
+                vtx = G_TGL[0].paintOn(line, vtx, fbW, fbH);
+            }
+            GuiColor g16 = G_SLD[0].drawLine();
+            if (isAccentLine(g16) == 0) {
+                vtx = G_SLD[0].paintOn(line, vtx, fbW, fbH);
+            }
+            GuiColor g17 = G_BAR[0].drawLine();
+            if (isAccentLine(g17) == 0) {
+                vtx = G_BAR[0].paintOn(line, vtx, fbW, fbH);
+            }
+            GuiColor g18 = G_LIST[0].drawLine();
+            if (isAccentLine(g18) == 0) {
+                vtx = G_LIST[0].paintOn(line, vtx, fbW, fbH);
+            }
+            GuiColor g19 = G_CLIST[0].drawLine();
+            if (isAccentLine(g19) == 0) {
+                vtx = G_CLIST[0].paintOn(line, vtx, fbW, fbH);
+            }
+            GuiColor g20 = G_TREE[0].drawLine();
+            if (isAccentLine(g20) == 0) {
+                vtx = G_TREE[0].paintOn(line, vtx, fbW, fbH);
+            }
+            GuiColor g21 = G_GRID[0].drawLine();
+            if (isAccentLine(g21) == 0) {
+                vtx = G_GRID[0].paintOn(line, vtx, fbW, fbH);
+            }
+            GuiColor g22 = G_TABS[0].drawLine();
+            if (isAccentLine(g22) == 0) {
+                vtx = G_TABS[0].paintOn(line, vtx, fbW, fbH);
+            }
+            GuiColor g23 = G_PAGES[0].drawLine();
+            if (isAccentLine(g23) == 0) {
+                vtx = G_PAGES[0].paintOn(line, vtx, fbW, fbH);
+            }
+            GuiColor g24 = G_PICK[0].drawLine();
+            if (isAccentLine(g24) == 0) {
+                vtx = G_PICK[0].paintOn(line, vtx, fbW, fbH);
+            }
+            GuiColor g25 = G_SWATCH[0].drawLine();
+            if (isAccentLine(g25) == 0) {
+                vtx = G_SWATCH[0].paintOn(line, vtx, fbW, fbH);
+            }
+            GuiColor g26 = G_CLOCK[0].drawLine();
+            if (isAccentLine(g26) == 0) {
+                vtx = G_CLOCK[0].paintOn(line, vtx, fbW, fbH);
+            }
+            GuiColor g27 = G_LOGO[0].drawLine();
+            if (isAccentLine(g27) == 0) {
+                vtx = G_LOGO[0].paintOn(line, vtx, fbW, fbH);
+            }
+            GuiColor g28 = G_ICON[0].drawLine();
+            if (isAccentLine(g28) == 0) {
+                vtx = G_ICON[0].paintOn(line, vtx, fbW, fbH);
+            }
+            GuiColor g29 = G_DLG[0].drawLine();
+            if (isAccentLine(g29) == 0) {
+                vtx = G_DLG[0].paintOn(line, vtx, fbW, fbH);
+            }
+            GuiColor g30 = G_TIP[0].drawLine();
+            if (isAccentLine(g30) == 0) {
+                vtx = G_TIP[0].paintOn(line, vtx, fbW, fbH);
+            }
+            GuiColor g31 = G_CLIP[0].drawLine();
+            if (isAccentLine(g31) == 0) {
+                vtx = G_CLIP[0].paintOn(line, vtx, fbW, fbH);
+            }
+            GuiColor g32 = G_PANEL[0].drawLine();
+            if (isAccentLine(g32) == 0) {
+                vtx = G_PANEL[0].paintOn(line, vtx, fbW, fbH);
+            }
+            GuiColor g33 = G_RULE[0].drawLine();
+            if (isAccentLine(g33) == 0) {
+                vtx = G_RULE[0].paintOn(line, vtx, fbW, fbH);
+            }
         }
     }
     if (useAtlas == 0) {
-        for (int i = 0; i < n; i++) {
-            string lab = mainLabel(view, i);
-            if (lab != "") {
-                vtx = drawText(line, vtx, lab, mainRX(view, i) + 8, mainRY(view, i) + 6, 2, fbW, fbH, cap);
-            }
-            string lab2 = mainLabel2(view, i);
-            if (lab2 != "") {
-                vtx = drawText(line, vtx, lab2, mainRX(view, i) + 8, mainRY(view, i) + 30, 2, fbW, fbH, cap);
-            }
-        }
         string tag = "FRAME " + frame;
         if (view == 0) {
             vtx = drawText(line, vtx, tag, 640, 712, 2, fbW, fbH, cap);
@@ -785,7 +1495,7 @@ int demoTextScaled(int[] staging, int vtx, FontAtlas atlas, string s, int xPx, i
     double ahd = atlas.height();
     int asc = atlas.ascent();
     double ascD = asc;
-    double baseY = yPx + 2.0 + ascD * sc;
+    double baseY = yPx + ascD * sc;
     double penX = xPx;
     string alpha = SALPHA[0];
     int n = s.length;
@@ -847,131 +1557,244 @@ int demoTextScaled(int[] staging, int vtx, FontAtlas atlas, string s, int xPx, i
     return vtx;
 }
 
+int emitFitted(int[] staging, int vtx, FontAtlas atlas, string s, int rx, int ry, int rw, int rh, int fbW, int fbH) {
+    if (s == "") {
+        return vtx;
+    }
+    if (rw <= 16) {
+        return vtx;
+    }
+    if (rh <= 10) {
+        return vtx;
+    }
+    double phd = atlas.pixelHeight();
+    double rhd = rh - 10;
+    double sc = rhd / phd;
+    if (sc > 1.0) {
+        sc = 1.0;
+    }
+    if (sc < 0.4) {
+        sc = 0.4;
+    }
+    double avd = rw - 16;
+    int maxWu = int(avd / sc);
+    double extD = rh - phd * sc;
+    int padT = int(extD / 2.0);
+    if (padT < 0) {
+        padT = 0;
+    }
+    string fit = demoFitText(atlas, s, maxWu);
+    if (fit == "") {
+        return vtx;
+    }
+    return demoTextScaled(staging, vtx, atlas, fit, rx + 8, ry + padT, sc, fbW, fbH, TEXT_MAX_VERTS);
+}
+
 int paintMainText(int[] text, FontAtlas atlas, int view, int fbW, int fbH, int frame) {
     int vtx = 0;
-    int n = mainViewCount(view);
-    double phd = atlas.pixelHeight();
-    for (int i = 0; i < n; i++) {
-        int rx = mainRX(view, i);
-        int ry = mainRY(view, i);
-        int rw = mainRW(view, i);
-        int rh = mainRH(view, i);
-        double rhd = rh - 10;
-        double sc = rhd / phd;
-        if (sc > 1.0) { sc = 1.0; }
-        if (sc < 0.4) { sc = 0.4; }
-        double avd = rw - 16;
-        int maxWu = int(avd / sc);
-        double extD = rh - phd * sc;
-        int padT = int(extD / 2.0);
-        if (padT < 0) { padT = 0; }
-        string lab = mainLabel(view, i);
-        if (lab != "") {
-            string fit = demoFitText(atlas, lab, maxWu);
-            if (fit != "") {
-                vtx = demoTextScaled(text, vtx, atlas, fit, rx + 8, ry + padT, sc, fbW, fbH, TEXT_MAX_VERTS);
+    if (G_READY[0] == 0) {
+        return 0;
+    }
+    if (frame < 12) {
+        printline("dbg paintMainText view=" + view + " frame=" + frame);
+    }
+    if (view == 1) {
+        vtx = emitFitted(text, vtx, atlas, G_SETLBL[0].text(), G_SETLBL[0].x(), G_SETLBL[0].y(), G_SETLBL[0].width(), G_SETLBL[0].height(), fbW, fbH);
+        vtx = emitFitted(text, vtx, atlas, G_THEMEBTN[0].text(), G_THEMEBTN[0].x(), G_THEMEBTN[0].y(), G_THEMEBTN[0].width(), G_THEMEBTN[0].height(), fbW, fbH);
+        vtx = emitFitted(text, vtx, atlas, G_BACK1[0].text(), G_BACK1[0].x(), G_BACK1[0].y(), G_BACK1[0].width(), G_BACK1[0].height(), fbW, fbH);
+        string tag1 = "FRAME " + frame;
+        vtx = drawAtlasText(text, vtx, atlas, tag1, 20, 116, fbW, fbH, TEXT_MAX_VERTS);
+        return vtx;
+    } else {
+        if (view == 2) {
+            vtx = emitFitted(text, vtx, atlas, G_ABOUTLBL[0].text(), G_ABOUTLBL[0].x(), G_ABOUTLBL[0].y(), G_ABOUTLBL[0].width(), G_ABOUTLBL[0].height(), fbW, fbH);
+            vtx = emitFitted(text, vtx, atlas, G_BACK2[0].text(), G_BACK2[0].x(), G_BACK2[0].y(), G_BACK2[0].width(), G_BACK2[0].height(), fbW, fbH);
+            string tag2 = "FRAME " + frame;
+            vtx = drawAtlasText(text, vtx, atlas, tag2, 20, 116, fbW, fbH, TEXT_MAX_VERTS);
+            return vtx;
+        } else {
+            vtx = emitFitted(text, vtx, atlas, G_CHROME[0].title(), G_CHROME[0].x(), G_CHROME[0].y(), G_CHROME[0].width(), G_CHROME[0].height(), fbW, fbH);
+            vtx = emitFitted(text, vtx, atlas, G_TITLE[0].text(), G_TITLE[0].x(), G_TITLE[0].y(), G_TITLE[0].width(), G_TITLE[0].height(), fbW, fbH);
+            vtx = emitFitted(text, vtx, atlas, G_LINK[0].text(), G_LINK[0].x(), G_LINK[0].y(), G_LINK[0].width(), G_LINK[0].height(), fbW, fbH);
+            vtx = emitFitted(text, vtx, atlas, G_BTNA[0].text(), G_BTNA[0].x(), G_BTNA[0].y(), G_BTNA[0].width(), G_BTNA[0].height(), fbW, fbH);
+            vtx = emitFitted(text, vtx, atlas, G_BTNB[0].text(), G_BTNB[0].x(), G_BTNB[0].y(), G_BTNB[0].width(), G_BTNB[0].height(), fbW, fbH);
+            vtx = emitFitted(text, vtx, atlas, G_TBTEXT[0].displayText(), G_TBTEXT[0].x(), G_TBTEXT[0].y(), G_TBTEXT[0].width(), G_TBTEXT[0].height(), fbW, fbH);
+            vtx = emitFitted(text, vtx, atlas, G_TBPASS[0].displayText(), G_TBPASS[0].x(), G_TBPASS[0].y(), G_TBPASS[0].width(), G_TBPASS[0].height(), fbW, fbH);
+            vtx = emitFitted(text, vtx, atlas, G_TBEMAIL[0].displayText(), G_TBEMAIL[0].x(), G_TBEMAIL[0].y(), G_TBEMAIL[0].width(), G_TBEMAIL[0].height(), fbW, fbH);
+            vtx = emitFitted(text, vtx, atlas, G_TBNUM[0].displayText(), G_TBNUM[0].x(), G_TBNUM[0].y(), G_TBNUM[0].width(), G_TBNUM[0].height(), fbW, fbH);
+            string notesTxt = G_NOTES[0].text();
+            string[] noteLines = notesTxt.split("\n");
+            int nn = noteLines.length;
+            if (nn > 2) {
+                nn = 2;
             }
-        }
-        string lab2 = mainLabel2(view, i);
-        if (lab2 != "") {
-            int line2 = ry + padT + int(phd * sc) + 6;
-            if (line2 + int(phd * sc) <= ry + rh - 2) {
-                string fit2 = demoFitText(atlas, lab2, maxWu);
-                if (fit2 != "") {
-                    vtx = demoTextScaled(text, vtx, atlas, fit2, rx + 8, line2, sc, fbW, fbH, TEXT_MAX_VERTS);
+            for (int i = 0; i < nn; i++) {
+                string ln = noteLines[i];
+                int ly = G_NOTES[0].y() + 7 + i * 18;
+                vtx = emitFitted(text, vtx, atlas, ln, G_NOTES[0].x(), ly, G_NOTES[0].width(), 20, fbW, fbH);
+            }
+            vtx = emitFitted(text, vtx, atlas, G_CHK[0].text(), G_CHK[0].x() + 27, G_CHK[0].y(), G_CHK[0].width() - 27, G_CHK[0].height(), fbW, fbH);
+            vtx = emitFitted(text, vtx, atlas, G_RDA[0].text(), G_RDA[0].x() + 27, G_RDA[0].y(), G_RDA[0].width() - 27, G_RDA[0].height(), fbW, fbH);
+            vtx = emitFitted(text, vtx, atlas, G_RDB[0].text(), G_RDB[0].x() + 27, G_RDB[0].y(), G_RDB[0].width() - 27, G_RDB[0].height(), fbW, fbH);
+            int lc = G_LIST[0].itemCount();
+            if (lc > 5) {
+                lc = 5;
+            }
+            for (int i = 0; i < lc; i++) {
+                string it = G_LIST[0].itemAt(i);
+                int ry = G_LIST[0].rowY(i);
+                vtx = emitFitted(text, vtx, atlas, it, G_LIST[0].x(), ry, G_LIST[0].width(), 20, fbW, fbH);
+            }
+            int cc2 = G_CLIST[0].itemCount();
+            if (cc2 > 5) {
+                cc2 = 5;
+            }
+            for (int i = 0; i < cc2; i++) {
+                string it2 = G_CLIST[0].itemAt(i);
+                int ry2 = G_CLIST[0].rowY(i);
+                vtx = emitFitted(text, vtx, atlas, it2, G_CLIST[0].x() + 24, ry2, G_CLIST[0].width() - 24, 20, fbW, fbH);
+            }
+            int nc = G_TREE[0].nodeCount();
+            if (nc > 5) {
+                nc = 5;
+            }
+            for (int i = 0; i < nc; i++) {
+                string nd = G_TREE[0].nodeAt(i);
+                int ry3 = G_TREE[0].rowY(i);
+                vtx = emitFitted(text, vtx, atlas, nd, G_TREE[0].x(), ry3, G_TREE[0].width(), 20, fbW, fbH);
+            }
+            int tcols = G_GRID[0].colCount();
+            int trows = G_GRID[0].rowCount();
+            if (tcols > 0) {
+                int cw = G_GRID[0].width() / tcols;
+                if (cw < 1) {
+                    cw = 1;
+                }
+                for (int c = 0; c < tcols; c++) {
+                    string hd = G_GRID[0].columnAt(c);
+                    int hx = G_GRID[0].x() + c * cw;
+                    vtx = emitFitted(text, vtx, atlas, hd, hx, G_GRID[0].y() + 4, cw, 20, fbW, fbH);
+                }
+                if (trows > 3) {
+                    trows = 3;
+                }
+                for (int r = 0; r < trows; r++) {
+                    for (int c = 0; c < tcols; c++) {
+                        string cl3 = G_GRID[0].cellAt(r, c);
+                        int cx = G_GRID[0].x() + c * cw;
+                        int cy = G_GRID[0].y() + 24 + r * 20;
+                        vtx = emitFitted(text, vtx, atlas, cl3, cx, cy, cw, 20, fbW, fbH);
+                    }
                 }
             }
+            int tbc = G_TABS[0].tabCount();
+            if (tbc > 4) {
+                tbc = 4;
+            }
+            for (int i = 0; i < tbc; i++) {
+                string tb = G_TABS[0].tabAt(i);
+                int tx = G_TABS[0].tabX(i);
+                vtx = emitFitted(text, vtx, atlas, tb, tx, G_TABS[0].y() + 6, G_TABS[0].tabWidth(), 20, fbW, fbH);
+            }
+            vtx = emitFitted(text, vtx, atlas, G_PICK[0].selected(), G_PICK[0].x(), G_PICK[0].y(), G_PICK[0].width(), G_PICK[0].height(), fbW, fbH);
+            vtx = emitFitted(text, vtx, atlas, G_CLOCK[0].value(), G_CLOCK[0].x(), G_CLOCK[0].y(), G_CLOCK[0].width(), G_CLOCK[0].height(), fbW, fbH);
+            vtx = emitFitted(text, vtx, atlas, G_LOGO[0].path(), G_LOGO[0].x(), G_LOGO[0].y(), G_LOGO[0].width(), 20, fbW, fbH);
+            vtx = emitFitted(text, vtx, atlas, G_ICON[0].summary(), G_ICON[0].x(), G_ICON[0].y(), G_ICON[0].width(), 20, fbW, fbH);
+            vtx = emitFitted(text, vtx, atlas, G_DLG[0].text(), G_DLG[0].x(), G_DLG[0].y(), G_DLG[0].width(), 24, fbW, fbH);
+            vtx = emitFitted(text, vtx, atlas, G_TIP[0].text(), G_TIP[0].x(), G_TIP[0].y(), G_TIP[0].width(), G_TIP[0].height(), fbW, fbH);
+            string clipTxt = G_CLIP[0].text();
+            if (G_CLIP[0].didCopy() == true) {
+                clipTxt = "copied";
+            }
+            vtx = emitFitted(text, vtx, atlas, clipTxt, G_CLIP[0].x() + 24, G_CLIP[0].y(), G_CLIP[0].width() - 24, G_CLIP[0].height(), fbW, fbH);
+            string tag = "FRAME " + frame;
+            vtx = drawAtlasText(text, vtx, atlas, tag, 640, 706, fbW, fbH, TEXT_MAX_VERTS);
+            return vtx;
         }
     }
-    string tag = "FRAME " + frame;
-    if (view == 0) {
-        vtx = drawAtlasText(text, vtx, atlas, tag, 640, 706, fbW, fbH, TEXT_MAX_VERTS);
-    } else {
-        vtx = drawAtlasText(text, vtx, atlas, tag, 20, 116, fbW, fbH, TEXT_MAX_VERTS);
+}
+
+// ---- control-backed paint (second window) ----
+int paintSecondSurf(int[] fillS, int view, int fbW, int fbH, int hover) {
+    int vtx = 0;
+    if (G_READY[0] == 0) {
+        return 0;
+    }
+    GuiColor s0 = G_SEC1[0].drawBg();
+    if (isAccentFill(s0) == 0) {
+        vtx = G_SEC1[0].fillOn(fillS, vtx, fbW, fbH);
+    }
+    GuiColor s1 = G_SEC2[0].drawBg();
+    if (isAccentFill(s1) == 0) {
+        vtx = G_SEC2[0].fillOn(fillS, vtx, fbW, fbH);
+    }
+    GuiColor s2 = G_SECBACK[0].drawBg();
+    if (isAccentFill(s2) == 0) {
+        vtx = G_SECBACK[0].fillOn(fillS, vtx, fbW, fbH);
     }
     return vtx;
 }
 
-// ---- table-driven paint (second window) ----
-int paintSecSurf(int[] fillS, int view, int fbW, int fbH, int hover) {
+int paintSecondAccent(int[] fillA, int view, int fbW, int fbH, int hover) {
     int vtx = 0;
-    int cap = fillS.length;
-    for (int i = 0; i < 3; i++) {
-        if (secUseAccent(i, hover) == 0) {
-            vtx = drawRoundRectFill(fillS, vtx, cap, fbW, fbH, secRX(i), secRY(i), secRW(i), secRH(i), defaultCornerRadius());
-        }
+    if (G_READY[0] == 0) {
+        return 0;
+    }
+    GuiColor s2 = G_SECBACK[0].drawBg();
+    if (isAccentFill(s2) == 1) {
+        vtx = G_SECBACK[0].fillOn(fillA, vtx, fbW, fbH);
     }
     return vtx;
 }
 
-int paintSecAccent(int[] fillA, int view, int fbW, int fbH, int hover) {
+int paintSecondAccentLines(int[] line, int view, int fbW, int fbH, int hover) {
     int vtx = 0;
-    int cap = fillA.length;
-    for (int i = 0; i < 3; i++) {
-        if (secUseAccent(i, hover) == 1) {
-            vtx = drawRoundRectFill(fillA, vtx, cap, fbW, fbH, secRX(i), secRY(i), secRW(i), secRH(i), defaultCornerRadius());
-        }
+    if (G_READY[0] == 0) {
+        return 0;
+    }
+    GuiColor s2 = G_SECBACK[0].drawLine();
+    if (isAccentLine(s2) == 1) {
+        vtx = G_SECBACK[0].paintOn(line, vtx, fbW, fbH);
     }
     return vtx;
 }
 
-int paintSecAccentLines(int[] line, int view, int fbW, int fbH, int hover) {
+int paintSecondLines(int[] line, int view, int fbW, int fbH, int frame, int useAtlas, int hover) {
     int vtx = 0;
+    if (G_READY[0] == 0) {
+        return 0;
+    }
     int cap = line.length;
-    for (int i = 0; i < 3; i++) {
-        if (secUseAccent(i, hover) == 1) {
-            vtx = drawRoundRectStroke(line, vtx, cap, fbW, fbH, secRX(i), secRY(i), secRW(i), secRH(i), defaultCornerRadius());
-        }
+    GuiColor s0 = G_SEC1[0].drawLine();
+    if (isAccentLine(s0) == 0) {
+        vtx = G_SEC1[0].paintOn(line, vtx, fbW, fbH);
     }
-    return vtx;
-}
-
-int paintSecLines(int[] line, int view, int fbW, int fbH, int frame, int useAtlas, int hover) {
-    int vtx = 0;
-    int cap = line.length;
-    for (int i = 0; i < 3; i++) {
-        if (secUseAccent(i, hover) == 0) {
-            vtx = drawRoundRectStroke(line, vtx, cap, fbW, fbH, secRX(i), secRY(i), secRW(i), secRH(i), defaultCornerRadius());
-        }
+    GuiColor s1 = G_SEC2[0].drawLine();
+    if (isAccentLine(s1) == 0) {
+        vtx = G_SEC2[0].paintOn(line, vtx, fbW, fbH);
+    }
+    GuiColor s2 = G_SECBACK[0].drawLine();
+    if (isAccentLine(s2) == 0) {
+        vtx = G_SECBACK[0].paintOn(line, vtx, fbW, fbH);
     }
     if (useAtlas == 0) {
-        for (int i = 0; i < 3; i++) {
-            string lab = secLabel(view, i);
-            if (lab != "") {
-                vtx = drawText(line, vtx, lab, secRX(i) + 8, secRY(i) + 6, 2, fbW, fbH, cap);
-            }
-        }
         string tag = "FRAME " + frame;
         vtx = drawText(line, vtx, tag, 20, 172, 2, fbW, fbH, cap);
     }
     return vtx;
 }
 
-int paintSecText(int[] text, FontAtlas atlas, int view, int fbW, int fbH, int frame) {
+int paintSecondText(int[] text, FontAtlas atlas, int view, int fbW, int fbH, int frame) {
     int vtx = 0;
-    double phd = atlas.pixelHeight();
-    for (int i = 0; i < 3; i++) {
-        int rx = secRX(i);
-        int ry = secRY(i);
-        int rw = secRW(i);
-        int rh = secRH(i);
-        double rhd = rh - 10;
-        double sc = rhd / phd;
-        if (sc > 1.0) { sc = 1.0; }
-        if (sc < 0.4) { sc = 0.4; }
-        double avd = rw - 16;
-        int maxWu = int(avd / sc);
-        double extD = rh - phd * sc;
-        int padT = int(extD / 2.0);
-        if (padT < 0) { padT = 0; }
-        string lab = secLabel(view, i);
-        if (lab != "") {
-            string fit = demoFitText(atlas, lab, maxWu);
-            if (fit != "") {
-                vtx = demoTextScaled(text, vtx, atlas, fit, rx + 8, ry + padT, sc, fbW, fbH, TEXT_MAX_VERTS);
-            }
-        }
+    if (G_READY[0] == 0) {
+        return 0;
     }
+    if (frame < 10) {
+        printline("dbg paintSecText view=" + view + " frame=" + frame);
+    }
+    vtx = emitFitted(text, vtx, atlas, G_SEC1[0].text(), G_SEC1[0].x(), G_SEC1[0].y(), G_SEC1[0].width(), G_SEC1[0].height(), fbW, fbH);
+    vtx = emitFitted(text, vtx, atlas, G_SEC2[0].text(), G_SEC2[0].x(), G_SEC2[0].y(), G_SEC2[0].width(), G_SEC2[0].height(), fbW, fbH);
+    vtx = emitFitted(text, vtx, atlas, G_SECBACK[0].text(), G_SECBACK[0].x(), G_SECBACK[0].y(), G_SECBACK[0].width(), G_SECBACK[0].height(), fbW, fbH);
     string tag = "FRAME " + frame;
     vtx = drawAtlasText(text, vtx, atlas, tag, 20, 166, fbW, fbH, TEXT_MAX_VERTS);
     return vtx;
@@ -1010,79 +1833,271 @@ void setSecTitle(int dpy, int winB, int view) {
 
 // Designated nav: PRIMARY shows Settings, SECONDARY shows About (their
 // trace-era click semantics live on in widgetTrace below).
+void clearTextFocus() {
+    G_TBTEXT[0].setFocused(false);
+    G_TBPASS[0].setFocused(false);
+    G_TBEMAIL[0].setFocused(false);
+    G_TBNUM[0].setFocused(false);
+    G_NOTES[0].setFocused(false);
+}
+
+void clearHoverMain() {
+    G_CHROME[0].setHovered(false);
+    G_TITLE[0].setHovered(false);
+    G_LINK[0].setHovered(false);
+    G_BTNA[0].setHovered(false);
+    G_BTNB[0].setHovered(false);
+    G_CHK[0].setHovered(false);
+    G_RDA[0].setHovered(false);
+    G_RDB[0].setHovered(false);
+    G_TGL[0].setHovered(false);
+    G_SLD[0].setHovered(false);
+    G_PICK[0].setHovered(false);
+    G_CLIP[0].setHovered(false);
+}
+
 void clickMain(int dpy, int winA, int id) {
+    if (G_READY[0] == 0) {
+        return;
+    }
     int view = ST_VIEW_MAIN[0];
     if (view == 0) {
         if (id == 4) {
+            G_BTNA[0].click();
             ST_VIEW_MAIN[0] = 1;
             setMainTitle(dpy, winA, 1);
             printline("click: PRIMARY -> settings");
             return;
         }
         if (id == 5) {
+            G_BTNB[0].click();
             ST_VIEW_MAIN[0] = 2;
             setMainTitle(dpy, winA, 2);
             printline("click: SECONDARY -> about");
             return;
         }
+        if (id == 0) {
+            G_CHROME[0].minimize();
+            printline("click: title minimize");
+            return;
+        }
+        if (id == 1) {
+            G_MENUBAR[0].pressMenu(0);
+            G_MENUBAR[0].pressItem(0, 1);
+            printline("click: menu File Save");
+            return;
+        }
+        if (id == 3) {
+            G_LINK[0].openLink();
+            printline("click: link open");
+            return;
+        }
         if (id == 12) {
-            if (ST_CHK[0] == 1) {
-                ST_CHK[0] = 0;
+            bool cur = G_CHK[0].checked();
+            if (cur == true) {
+                G_CHK[0].setChecked(false);
             } else {
-                ST_CHK[0] = 1;
+                G_CHK[0].setChecked(true);
             }
-            printline("click: checkbox checked=" + ST_CHK[0]);
+            printline("click: checkbox toggled");
             return;
         }
         if (id == 13) {
-            ST_RADIO[0] = 0;
+            G_RDA[0].setSelected(true);
             printline("click: radio LEFT");
             return;
         }
         if (id == 14) {
-            ST_RADIO[0] = 1;
+            G_RDB[0].setSelected(true);
             printline("click: radio RIGHT");
             return;
         }
         if (id == 15) {
-            if (ST_TGL[0] == 1) {
-                ST_TGL[0] = 0;
+            bool on = G_TGL[0].on();
+            if (on == true) {
+                G_TGL[0].setOn(false);
             } else {
-                ST_TGL[0] = 1;
+                G_TGL[0].setOn(true);
             }
-            printline("click: toggle on=" + ST_TGL[0]);
+            printline("click: toggle flipped");
             return;
         }
         if (id == 16) {
-            int v = ST_SLD[0] + 10;
+            int v = G_SLD[0].value() + 10;
             if (v > 100) {
                 v = 0;
             }
-            ST_SLD[0] = v;
-            printline("click: slider value=" + ST_SLD[0]);
+            G_SLD[0].setValue(v);
+            printline("click: slider stepped");
+            return;
+        }
+        if (id == 17) {
+            int bv = G_BAR[0].value() + 10;
+            if (bv > 100) {
+                bv = 0;
+            }
+            G_BAR[0].setValue(bv);
+            printline("click: progress stepped");
+            return;
+        }
+        if (id == 18) {
+            int cnt = G_LIST[0].itemCount();
+            if (cnt > 0) {
+                int cur2 = G_LIST[0].selectedIndex() + 1;
+                if (cur2 >= cnt) {
+                    cur2 = 0;
+                }
+                G_LIST[0].pressItem(cur2);
+            }
+            printline("click: list cycled");
+            return;
+        }
+        if (id == 19) {
+            bool c0 = G_CLIST[0].itemChecked(0);
+            if (c0 == true) {
+                G_CLIST[0].setItemChecked(0, false);
+            } else {
+                G_CLIST[0].setItemChecked(0, true);
+            }
+            printline("click: checklist toggled");
+            return;
+        }
+        if (id == 20) {
+            G_TREE[0].pressNode(0);
+            printline("click: tree pressed");
+            return;
+        }
+        if (id == 21) {
+            G_GRID[0].pressCell(0, 1);
+            printline("click: table pressed");
+            return;
+        }
+        if (id == 22) {
+            int tc = G_TABS[0].tabCount();
+            if (tc > 0) {
+                int nx = G_TABS[0].activeTab() + 1;
+                if (nx >= tc) {
+                    nx = 0;
+                }
+                G_TABS[0].setActiveTab(nx);
+            }
+            printline("click: tab cycled");
+            return;
+        }
+        if (id == 23) {
+            int tc2 = G_TABS[0].tabCount();
+            if (tc2 > 0) {
+                int nx2 = G_PAGES[0].activePage() + 1;
+                if (nx2 >= tc2) {
+                    nx2 = 0;
+                }
+                G_PAGES[0].showPage(nx2);
+            }
+            printline("click: page cycled");
             return;
         }
         if (id == 24) {
-            int p = ST_PICK[0] + 1;
-            if (p > 2) {
-                p = 0;
+            int oc = G_PICK[0].optionCount();
+            if (oc > 0) {
+                int nx3 = G_PICK[0].selectedIndex() + 1;
+                if (nx3 >= oc) {
+                    nx3 = 0;
+                }
+                G_PICK[0].pressOption(nx3);
             }
-            ST_PICK[0] = p;
-            printline("click: selector " + dropOptText(ST_PICK[0]));
+            printline("click: selector cycled");
             return;
         }
-        if (id >= 6) {
-            if (id <= 9) {
-                ST_FOCUS_MAIN[0] = id;
-                printline("click: textbox focus=" + id);
-                return;
+        if (id == 25) {
+            int pc = G_SWATCH[0].paletteCount();
+            if (pc > 0) {
+                int nx4 = G_SWATCH[0].selectedIndex() + 1;
+                if (nx4 >= pc) {
+                    nx4 = 0;
+                }
+                G_SWATCH[0].pressPreset(nx4);
             }
+            printline("click: swatch cycled");
+            return;
+        }
+        if (id == 26) {
+            G_CLOCK[0].stepHourUp();
+            printline("click: clock hour up");
+            return;
+        }
+        if (id == 29) {
+            if (G_DLG[0].shown() == true) {
+                G_DLG[0].dismiss();
+            } else {
+                G_DLG[0].showModal();
+            }
+            printline("click: popup toggled");
+            return;
+        }
+        if (id == 30) {
+            if (G_TIP[0].tipVisible() == true) {
+                G_TIP[0].hideTip();
+            } else {
+                G_TIP[0].showTip();
+            }
+            printline("click: tip toggled");
+            return;
+        }
+        if (id == 31) {
+            G_CLIP[0].copy();
+            printline("click: clipboard copy");
+            return;
+        }
+        if (id == 11) {
+            G_PAD[0].redraw();
+            printline("click: canvas redraw");
+            return;
+        }
+        if (id == 6) {
+            clearTextFocus();
+            G_TBTEXT[0].setFocused(true);
+            ST_FOCUS_MAIN[0] = id;
+            G_TBTEXT[0].submit();
+            printline("click: textbox focus=6");
+            return;
+        }
+        if (id == 7) {
+            clearTextFocus();
+            G_TBPASS[0].setFocused(true);
+            ST_FOCUS_MAIN[0] = id;
+            G_TBPASS[0].submit();
+            printline("click: textbox focus=7");
+            return;
+        }
+        if (id == 8) {
+            clearTextFocus();
+            G_TBEMAIL[0].setFocused(true);
+            ST_FOCUS_MAIN[0] = id;
+            G_TBEMAIL[0].submit();
+            printline("click: textbox focus=8");
+            return;
+        }
+        if (id == 9) {
+            clearTextFocus();
+            G_TBNUM[0].setFocused(true);
+            ST_FOCUS_MAIN[0] = id;
+            G_TBNUM[0].submit();
+            printline("click: textbox focus=9");
+            return;
+        }
+        if (id == 10) {
+            clearTextFocus();
+            G_NOTES[0].setFocused(true);
+            ST_FOCUS_MAIN[0] = id;
+            printline("click: textarea focus");
+            return;
         }
         printline("click: main view0 id=" + id);
         return;
     }
     if (view == 1) {
         if (id == 1) {
+            G_THEMEBTN[0].click();
             if (ST_DARK[0] == 1) {
                 ST_DARK[0] = 0;
                 setTheme(themeLight());
@@ -1094,6 +2109,7 @@ void clickMain(int dpy, int winA, int id) {
             return;
         }
         if (id == 2) {
+            G_BACK1[0].click();
             ST_VIEW_MAIN[0] = 0;
             setMainTitle(dpy, winA, 0);
             printline("click: BACK -> all");
@@ -1103,6 +2119,7 @@ void clickMain(int dpy, int winA, int id) {
         return;
     }
     if (id == 1) {
+        G_BACK2[0].click();
         ST_VIEW_MAIN[0] = 0;
         setMainTitle(dpy, winA, 0);
         printline("click: BACK -> all");
@@ -1112,13 +2129,26 @@ void clickMain(int dpy, int winA, int id) {
 }
 
 void clickSec(int dpy, int winB, int id) {
+    if (G_READY[0] == 0) {
+        return;
+    }
     if (id == 2) {
+        G_SECBACK[0].click();
         int v = ST_VIEW_SEC[0] + 1;
         if (v > 2) {
             v = 0;
         }
         ST_VIEW_SEC[0] = v;
         setSecTitle(dpy, winB, v);
+        if (v == 1) {
+            G_SEC2[0].setText("VIEW SETTINGS");
+        } else {
+            if (v == 2) {
+                G_SEC2[0].setText("VIEW ABOUT");
+            } else {
+                G_SEC2[0].setText("VIEW ALL");
+            }
+        }
         printline("click: second BACK -> view " + v);
         return;
     }
@@ -1131,6 +2161,45 @@ void clickSec(int dpy, int winB, int id) {
 void motionMain(int id) {
     if (id != ST_HOVER_MAIN[0]) {
         ST_HOVER_MAIN[0] = id;
+        if (G_READY[0] == 1) {
+            clearHoverMain();
+            if (id == 0) {
+                G_CHROME[0].setHovered(true);
+            }
+            if (id == 2) {
+                G_TITLE[0].setHovered(true);
+            }
+            if (id == 3) {
+                G_LINK[0].setHovered(true);
+            }
+            if (id == 4) {
+                G_BTNA[0].setHovered(true);
+            }
+            if (id == 5) {
+                G_BTNB[0].setHovered(true);
+            }
+            if (id == 12) {
+                G_CHK[0].setHovered(true);
+            }
+            if (id == 13) {
+                G_RDA[0].setHovered(true);
+            }
+            if (id == 14) {
+                G_RDB[0].setHovered(true);
+            }
+            if (id == 15) {
+                G_TGL[0].setHovered(true);
+            }
+            if (id == 16) {
+                G_SLD[0].setHovered(true);
+            }
+            if (id == 24) {
+                G_PICK[0].setHovered(true);
+            }
+            if (id == 31) {
+                G_CLIP[0].setHovered(true);
+            }
+        }
         printline("hover: main " + id);
     }
 }
@@ -1149,25 +2218,59 @@ int viewAllCapTest() {
 
 int auditPaint() {
     int bad = 0;
-    for (int v = 0; v < 3; v++) {
-        int n = mainViewCount(v);
-        for (int i = 0; i < n; i++) {
-            for (int j = 0; j < n; j++) {
-                if (j <= i) {
-                } else {
-                    if (rectsOverlap(mainRX(v, i), mainRY(v, i), mainRW(v, i), mainRH(v, i), mainRX(v, j), mainRY(v, j), mainRW(v, j), mainRH(v, j))) {
-                        printline("paint overlap main v" + v + " " + i + " vs " + j);
-                        bad = bad + 1;
-                    }
+    if (G_READY[0] == 0) {
+        return 1;
+    }
+    int total = G_VIEWALL[0].childCount();
+    for (int i = 0; i < total; i++) {
+        Control a = G_VIEWALL[0].childAt(i);
+        for (int j = 0; j < total; j++) {
+            if (j <= i) {
+            } else {
+                Control b = G_VIEWALL[0].childAt(j);
+                if (rectsOverlap(a.x(), a.y(), a.width(), a.height(), b.x(), b.y(), b.width(), b.height())) {
+                    printline("paint overlap main all " + i + " vs " + j);
+                    bad = bad + 1;
                 }
             }
         }
     }
-    for (int i = 0; i < 3; i++) {
-        for (int j = 0; j < 3; j++) {
+    int totS = G_VIEWSET[0].childCount();
+    for (int i = 0; i < totS; i++) {
+        Control a = G_VIEWSET[0].childAt(i);
+        for (int j = 0; j < totS; j++) {
             if (j <= i) {
             } else {
-                if (rectsOverlap(secRX(i), secRY(i), secRW(i), secRH(i), secRX(j), secRY(j), secRW(j), secRH(j))) {
+                Control b = G_VIEWSET[0].childAt(j);
+                if (rectsOverlap(a.x(), a.y(), a.width(), a.height(), b.x(), b.y(), b.width(), b.height())) {
+                    printline("paint overlap settings " + i + " vs " + j);
+                    bad = bad + 1;
+                }
+            }
+        }
+    }
+    int totA = G_VIEWABOUT[0].childCount();
+    for (int i = 0; i < totA; i++) {
+        Control a = G_VIEWABOUT[0].childAt(i);
+        for (int j = 0; j < totA; j++) {
+            if (j <= i) {
+            } else {
+                Control b = G_VIEWABOUT[0].childAt(j);
+                if (rectsOverlap(a.x(), a.y(), a.width(), a.height(), b.x(), b.y(), b.width(), b.height())) {
+                    printline("paint overlap about " + i + " vs " + j);
+                    bad = bad + 1;
+                }
+            }
+        }
+    }
+    int tot2 = G_VIEWSEC[0].childCount();
+    for (int i = 0; i < tot2; i++) {
+        Control a = G_VIEWSEC[0].childAt(i);
+        for (int j = 0; j < tot2; j++) {
+            if (j <= i) {
+            } else {
+                Control b = G_VIEWSEC[0].childAt(j);
+                if (rectsOverlap(a.x(), a.y(), a.width(), a.height(), b.x(), b.y(), b.width(), b.height())) {
                     printline("paint overlap sec " + i + " vs " + j);
                     bad = bad + 1;
                 }
@@ -1202,9 +2305,11 @@ void drainEvents(int dpy, int winA, int winB, int delAtom) {
                     if (id >= 0) {
                         if (id < 6) {
                             ST_FOCUS_MAIN[0] = -1;
+                            clearTextFocus();
                         } else {
-                            if (id > 9) {
+                            if (id > 10) {
                                 ST_FOCUS_MAIN[0] = -1;
+                                clearTextFocus();
                             }
                         }
                         clickMain(dpy, winA, id);
@@ -1381,7 +2486,6 @@ int widgetTrace() {
     Canvas pad = new Canvas(610, 215, 560, 120);
     void () padTrace;
     padTrace = (void () {
-        printline("event: canvas draw");
     });
     pad.onDraw(padTrace);
 
@@ -1697,10 +2801,11 @@ int widgetTrace() {
 int drawSurf(CommandBuffer cb, int pipe, int useA, int view, int fw, int fh, int hov, int foc, DeviceMemory mem, Buffer buf, int[] staging) {
     int vtx = 0;
     int cap = staging.length;
+    vtx = drawRoundRectFill(staging, vtx, cap, fw, fh, 0, 0, fw, fh, 0);
     if (useA == 1) {
         vtx = paintMainSurf(staging, view, fw, fh, hov, foc);
     } else {
-        vtx = paintSecSurf(staging, view, fw, fh, hov);
+        vtx = paintSecondSurf(staging, view, fw, fh, hov);
     }
     int ptr = mem.map(buf.reqSize());
     if (ptr == 0) {
@@ -1720,7 +2825,7 @@ int drawAcc(CommandBuffer cb, int pipe, int useA, int view, int fw, int fh, int 
     if (useA == 1) {
         vtx = paintMainAccent(staging, view, fw, fh, hov, foc);
     } else {
-        vtx = paintSecAccent(staging, view, fw, fh, hov);
+        vtx = paintSecondAccent(staging, view, fw, fh, hov);
     }
     int ptr = mem.map(buf.reqSize());
     if (ptr == 0) {
@@ -1740,7 +2845,7 @@ int drawLines(CommandBuffer cb, int pipe, int useA, int view, int fw, int fh, in
     if (useA == 1) {
         vtx = paintMainLines(staging, view, fw, fh, frame, useAtlas, hov, foc);
     } else {
-        vtx = paintSecLines(staging, view, fw, fh, frame, useAtlas, hov);
+        vtx = paintSecondLines(staging, view, fw, fh, frame, useAtlas, hov);
     }
     int ptr = mem.map(buf.reqSize());
     if (ptr == 0) {
@@ -1760,7 +2865,7 @@ int drawAccLines(CommandBuffer cb, int pipe, int useA, int view, int fw, int fh,
     if (useA == 1) {
         vtx = paintMainAccentLines(staging, view, fw, fh, hov, foc);
     } else {
-        vtx = paintSecAccentLines(staging, view, fw, fh, hov);
+        vtx = paintSecondAccentLines(staging, view, fw, fh, hov);
     }
     int ptr = mem.map(buf.reqSize());
     if (ptr == 0) {
@@ -1780,7 +2885,7 @@ int drawAtlasTxt(CommandBuffer cb, int pipe, int layH, int setH, int useA, int v
     if (useA == 1) {
         vtx = paintMainText(staging, atlas, view, fw, fh, frame);
     } else {
-        vtx = paintSecText(staging, atlas, view, fw, fh, frame);
+        vtx = paintSecondText(staging, atlas, view, fw, fh, frame);
     }
     int ptr = mem.map(buf.reqSize());
     if (ptr == 0) {
@@ -1825,7 +2930,6 @@ int runDisplay() {
     XStoreName(dpy, winA, "Silver Full Demo - 1/3 All Controls");
     XStoreName(dpy, winB, "Silver Second - view: All Controls");
     XMapWindow(dpy, winA);
-    XMapWindow(dpy, winB);
     XFlush(dpy);
     printline("windows mapped winA=" + winA + " winB=" + winB);
 
@@ -2191,6 +3295,7 @@ int runDisplay() {
                 msB = createColorAttachment(dev.handle(), gpu.handle(), swapB.format(), ewB, ehB, msaa);
                 if (msA.valid() && msB.valid()) {
                     printline("msaa " + msaa + "x buffers ok");
+                    printline("dbg msa=" + msA.handle() + "," + msA.view() + " msb=" + msB.handle() + "," + msB.view());
                 } else {
                     printline("msaa buffer failed: " + resultMessage(msA.code()) + "/" + resultMessage(msB.code()));
                     code = 1;
@@ -2342,6 +3447,17 @@ int runDisplay() {
                     ST_VIEW_SEC[0] = av;
                     setMainTitle(dpy, winA, av);
                     setSecTitle(dpy, winB, av);
+                    if (G_READY[0] == 1) {
+                        if (av == 1) {
+                            G_SEC2[0].setText("VIEW SETTINGS");
+                        } else {
+                            if (av == 2) {
+                                G_SEC2[0].setText("VIEW ABOUT");
+                            } else {
+                                G_SEC2[0].setText("VIEW ALL");
+                            }
+                        }
+                    }
                     printline("auto view: " + av);
                 }
             }
@@ -2498,12 +3614,28 @@ int runDisplay() {
                             printline("frame" + frame + " text up failed");
                             code = 1;
                         }
+                        if (frame == 8) {
+                            printline("dbg text8 txt=" + stT + " view=" + view + " useA=" + useA);
+                        }
+                        if (frame == 10) {
+                            printline("dbg text10 txt=" + stT + " view=" + view + " useA=" + useA);
+                        }
                     }
                     if (frame < 2) {
                         printline("dbg streams ok=" + stS + "," + stA + "," + stL + "," + stLA);
                     }
                     if (frame < 2) {
-                        printline("dbg widths mRW00=" + mainRW(0, 0) + " sRW0=" + secRW(0) + " mRW10=" + mainRW(1, 0) + " mLab00=" + mainLabel(0, 0) + " sLab00=" + secLabel(0, 0));
+                        printline("dbg fbsA=" + fbsA[0].handle() + "," + fbsA[1].handle() + "," + fbsA[2].handle() + "," + fbsA[3].handle());
+                        printline("dbg viewsA=" + viewsA[0].handle() + "," + viewsA[1].handle() + "," + viewsA[2].handle() + "," + viewsA[3].handle() + " img=" + img);
+                    }
+                    if (frame == 8) {
+                        printline("dbg streams8 ok=" + stS + "," + stA + "," + stL + "," + stLA + " view=" + view + " useA=" + useA);
+                    }
+                    if (frame == 10) {
+                        printline("dbg streams10 ok=" + stS + "," + stA + "," + stL + "," + stLA + " view=" + view + " useA=" + useA);
+                    }
+                    if (frame < 2) {
+                        printline("dbg widths chromeW=" + G_CHROME[0].width() + " secW=" + G_SEC1[0].width() + " title=" + G_TITLE[0].text() + " sec=" + G_SEC1[0].text());
                     }
                     if ((frame % 50) == 0) {
                         printline("dbg live f=" + frame + " rpA=" + rpA.handle() + " fbA0=" + fbsA[0].handle() + " sdA=" + surfDarkA.handle() + " buf=" + fillSurfBuf.handle() + " out=" + outWA + "x" + outHA);
@@ -2695,9 +3827,14 @@ int main() {
         printline("basic_demo done overlaps=" + bad);
         return 1;
     }
+    initGallery();
     int pbad = auditPaint();
     printline("paint overlaps: " + pbad);
-    printline("dbg setup n0=" + mainViewCount(0) + " rad=" + GUI_CORNER_RADIUS + " captest=" + viewAllCapTest());
+    if (pbad != 0) {
+        printline("basic_demo done overlaps=" + pbad);
+        return 1;
+    }
+    printline("dbg setup gallery=" + G_VIEWALL[0].childCount() + " rad=" + GUI_CORNER_RADIUS + " captest=" + viewAllCapTest());
     int dc = runDisplay();
     printline("basic_demo done overlaps=0 display=" + dc);
     return dc;

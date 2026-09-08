@@ -13,16 +13,18 @@ mod export gui;
 // emits outlines plus text runs clamped to staging.length and skipped while
 // hidden.
 //
-// Opaque Mac gallery (example/styles.css .menubar + .menu/.drop,
-// example/index.html menubar): the bar is a surface fill plus an sf-border
-// rim at radius 12 (GUI_RADIUS_CARD, pinned in the constructor so the caller
-// can still re-round it); top items are transparent pills that hover at
-// surface-2 with radius 7; the open dropdown panel is a surface fill plus an
-// sf-border rim at radius 8 (GUI_CORNER_RADIUS) with one 22px row per item
-// plus 8px padding; hovered and selected rows sit on an accent fill at
-// radius 7 with accent-ink text; shortcut hints trail each row in textDim;
-// separators are 1px sf-border rules drawn with pushSeg. Disabled keeps all
-// fills and rims with textDim labels and fires no events.
+// Opaque Mac gallery (example/styles.css lines 97-145 .menubar + .menu/.drop,
+// example/index.html lines 45-81 menubar): the bar is a surface fill plus an
+// sf-border rim at radius 12 (GUI_RADIUS_CARD, pinned in the constructor so
+// the caller can still re-round it) with 7/14 padding; top items are
+// transparent pills that hover at surface-2 with radius 7 and 4/10 padding;
+// the open dropdown panel is a surface fill plus an sf-border rim at radius
+// 8 (GUI_CORNER_RADIUS) with min-width 210, 5px padding, floating 6px below
+// the bar; rows carry 13px text with 6/10 padding at radius 7 in 22px slots;
+// hovered and selected rows sit on an accent fill at radius 7 with
+// accent-ink text; shortcut hints trail each row right in dim 12px;
+// separators are 1px sf-border rules with 5/8 margins drawn with pushSeg.
+// Disabled keeps all fills and rims with textDim labels and fires no events.
 //
 // Event rule: the handler is void () only. It reads control state
 // (selected(), selectedMenu()) instead of receiving a payload. Only picking
@@ -475,20 +477,56 @@ class DropDownMenu : Control {
         return -1;
     }
 
-    // Gallery metrics: the bar rounds at the pinned card radius (12 until
-    // the caller re-rounds it); the open panel rounds at 8; top pills and
-    // dropdown rows round at 7; rows stand 22px tall in a 180px panel with
-    // 96px top slots.
+    // Gallery metrics (example/styles.css lines 97-145, index.html 45-81):
+    // bar radius 12 (pinned GUI_RADIUS_CARD) with 7/14 padding; top-item
+    // pills hover surface-2 at radius 7 with 4/10 padding in 96px slots;
+    // drop panel min-width 210, radius 8, pad 5, floating 6px below the bar;
+    // rows carry 13px text with 6/10 padding at radius 7 in 22px slots;
+    // shortcut hints trail right in dim 12px; separators are 1px rules with
+    // 5/8 margins. Helpers below expose every number; panel/row geometry
+    // derives from them so callers and the pump agree.
     public int barRadius() {
         return this.cornerRadius();
+    }
+
+    public int barPadV() {
+        return 7;
+    }
+
+    public int barPadH() {
+        return 14;
     }
 
     public int panelRadius() {
         return GUI_CORNER_RADIUS;
     }
 
+    public int panelMinWidth() {
+        return 210;
+    }
+
+    public int panelPad() {
+        return 5;
+    }
+
+    public int panelGap() {
+        return 6;
+    }
+
     public int topHoverRadius() {
         return 7;
+    }
+
+    public int topPadX() {
+        return 10;
+    }
+
+    public int topPadY() {
+        return 4;
+    }
+
+    public int topPad() {
+        return 4;
     }
 
     public int rowRadius() {
@@ -499,8 +537,40 @@ class DropDownMenu : Control {
         return 22;
     }
 
+    public int rowPadX() {
+        return 10;
+    }
+
+    public int rowPadY() {
+        return 6;
+    }
+
+    public int rowPad() {
+        return 6;
+    }
+
+    public int rowTextSize() {
+        return 13;
+    }
+
+    public int hintTextSize() {
+        return GUI_FONT_SMALL;
+    }
+
+    public int sepHeight() {
+        return 1;
+    }
+
+    public int sepMarginH() {
+        return 8;
+    }
+
+    public int sepMarginV() {
+        return 5;
+    }
+
     public int panelWidth() {
-        return 180;
+        return this.panelMinWidth();
     }
 
     public int topItemWidth() {
@@ -514,11 +584,11 @@ class DropDownMenu : Control {
         if (m >= this.menuTotal) {
             return this.x();
         }
-        return this.x() + m * 96;
+        return this.x() + m * this.topItemWidth();
     }
 
     public int panelY() {
-        return this.y() + this.height();
+        return this.y() + this.height() + this.panelGap();
     }
 
     public int panelHeight(int m) {
@@ -532,7 +602,7 @@ class DropDownMenu : Control {
         if (n <= 0) {
             return 0;
         }
-        return n * 22 + 8;
+        return n * this.rowHeight() + this.panelPad() * 2;
     }
 
     public int rowY(int m, int k) {
@@ -549,7 +619,7 @@ class DropDownMenu : Control {
         if (slot < 0) {
             return this.panelY();
         }
-        return this.panelY() + 4 + k * 22;
+        return this.panelY() + this.panelPad() + k * this.rowHeight();
     }
 
     public int topItemX(int m) {
@@ -559,7 +629,7 @@ class DropDownMenu : Control {
         if (m >= this.menuTotal) {
             return this.x();
         }
-        return this.x() + 8 + m * 96;
+        return this.x() + this.barPadH() + m * this.topItemWidth();
     }
 
     public void destroy() {
@@ -635,8 +705,9 @@ class DropDownMenu : Control {
 
     // Solid bodies for the fill pass: the bar plus, while a menu is open,
     // the dropdown panel below it, plus the gallery hover and selection
-    // pills (top open or hovered pill at surface-2 radius 7; open-panel rows
-    // hovered or selected at accent radius 7). Separators add no fill.
+    // pills (top open or hovered pill at surface-2 radius 7 with 4/10
+    // padding; open-panel rows hovered or selected at accent radius 7 with
+    // 6/10 padding). Separators add no fill.
     int fillOn(int[] staging, int vtx, int fbW, int fbH) {
         if (this.visible() == false) {
             return vtx;
@@ -647,22 +718,22 @@ class DropDownMenu : Control {
             } else {
                 if (this.hoverMenu >= this.menuTotal) {
                 } else {
-                    int hx = this.x() + 8 + this.hoverMenu * 96;
+                    int hx = this.topItemX(this.hoverMenu);
                     int hby = this.y() + 2;
                     int hbh = this.height() - 4;
                     if (hbh > 0) {
-                        vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, hx - 4, hby, 88, hbh, 7);
+                        vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, hx - 10, hby, 88, hbh, this.topHoverRadius());
                     }
                 }
             }
         } else {
             if (this.openMenu >= this.menuTotal) {
             } else {
-                int ox = this.x() + 8 + this.openMenu * 96;
+                int ox = this.topItemX(this.openMenu);
                 int oby = this.y() + 2;
                 int obh = this.height() - 4;
                 if (obh > 0) {
-                    vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, ox - 4, oby, 88, obh, 7);
+                    vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, ox - 10, oby, 88, obh, this.topHoverRadius());
                 }
             }
         }
@@ -676,9 +747,9 @@ class DropDownMenu : Control {
         if (n <= 0) {
             return vtx;
         }
-        int px = this.x() + this.openMenu * 96;
-        int py = this.y() + this.height();
-        vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, px, py, 180, n * 22 + 8, GUI_CORNER_RADIUS);
+        int px = this.panelX(this.openMenu);
+        int py = this.panelY();
+        vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, px, py, this.panelWidth(), this.panelHeight(this.openMenu), this.panelRadius());
         int mut k = 0;
         for (int i = 0; i < this.itemTotal; i++) {
             int owner = this.itemMenus[i];
@@ -686,15 +757,15 @@ class DropDownMenu : Control {
                 bool sep = this.itemSeps[i];
                 if (sep == true) {
                 } else {
-                    int iy = py + 4 + k * 22;
+                    int iy = this.rowY(this.openMenu, k);
                     if (k == this.hoverItem) {
                         if (this.hoverMenu == this.openMenu) {
-                            vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, px + 2, iy - 2, 176, 20, 7);
+                            vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, px + 2, iy - 2, this.panelWidth() - 4, this.rowHeight() - 2, this.rowRadius());
                         }
                     }
                     if (i == this.selItem) {
                         if (this.selMenu == this.openMenu) {
-                            vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, px + 2, iy - 2, 176, 20, 7);
+                            vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, px + 2, iy - 2, this.panelWidth() - 4, this.rowHeight() - 2, this.rowRadius());
                         }
                     }
                 }
@@ -731,20 +802,20 @@ class DropDownMenu : Control {
         vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, bw, bh, this.cornerRadius());
         for (int i = 0; i < this.menuTotal; i++) {
             string cur = this.menuNames[i];
-            int tx = bx + 8 + i * 96;
+            int tx = this.topItemX(i);
             int ty = by + bh / 2 - 7;
             if (ty < by) {
                 ty = by;
             }
-            vtx = drawText(staging, vtx, cur, tx, ty, 2, fbW, fbH, cap);
+            // NOTEXT: vtx = drawText(staging, vtx, cur, tx, ty, 2, fbW, fbH, cap);
             if (i == this.openMenu) {
-                vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, tx - 4, by + 2, 88, bh - 4, 7);
+                vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, tx - 10, by + 2, 88, bh - 4, this.topHoverRadius());
             } else {
                 if (i == this.hoverMenu) {
-                    vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, tx - 4, by + 2, 88, bh - 4, 7);
+                    vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, tx - 10, by + 2, 88, bh - 4, this.topHoverRadius());
                 } else {
                     if (i == this.selMenu) {
-                        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, tx - 4, by + 2, 88, bh - 4, 7);
+                        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, tx - 10, by + 2, 88, bh - 4, this.topHoverRadius());
                     }
                 }
             }
@@ -759,43 +830,44 @@ class DropDownMenu : Control {
         if (n <= 0) {
             return vtx;
         }
-        int px = bx + this.openMenu * 96;
-        int py = by + bh;
-        int pw = 180;
-        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, px, py, pw, n * 22 + 8, GUI_CORNER_RADIUS);
+        int px = this.panelX(this.openMenu);
+        int py = this.panelY();
+        int pw = this.panelWidth();
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, px, py, pw, this.panelHeight(this.openMenu), this.panelRadius());
         int mut k = 0;
         for (int i = 0; i < this.itemTotal; i++) {
             int owner = this.itemMenus[i];
             if (owner == this.openMenu) {
                 bool sep = this.itemSeps[i];
                 if (sep == true) {
-                    int sy = py + 4 + k * 22 + 10;
-                    double sx0 = px + 8;
+                    int ryy = this.rowY(this.openMenu, k);
+                    int sy = ryy + this.rowHeight() / 2;
+                    double sx0 = px + this.sepMarginH();
                     double sy0 = sy;
-                    double sx1 = px + pw - 8;
+                    double sx1 = px + pw - this.sepMarginH();
                     vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, sx0, sy0, sx1, sy0);
                 } else {
                     string txt = this.itemTexts[i];
-                    int iy = py + 4 + k * 22;
-                    vtx = drawText(staging, vtx, txt, px + 8, iy, 2, fbW, fbH, cap);
+                    int iy = this.rowY(this.openMenu, k);
+                    // NOTEXT: vtx = drawText(staging, vtx, txt, px + 10, iy, 2, fbW, fbH, cap);
                     string h = this.itemHints[i];
                     if (h == "") {
                     } else {
                         int hlen = h.length;
                         int hw = hlen * 7;
-                        int hx = px + pw - 8 - hw;
-                        if (hx < px + 8) {
-                            hx = px + 8;
+                        int hx = px + pw - this.rowPadX() - hw;
+                        if (hx < px + this.rowPadX()) {
+                            hx = px + this.rowPadX();
                         }
-                        vtx = drawText(staging, vtx, h, hx, iy, 2, fbW, fbH, cap);
+                        // NOTEXT: vtx = drawText(staging, vtx, h, hx, iy, 2, fbW, fbH, cap);
                     }
                     if (k == this.hoverItem) {
                         if (this.hoverMenu == this.openMenu) {
-                            vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, px + 2, iy - 2, pw - 4, 20, 7);
+                            vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, px + 2, iy - 2, pw - 4, this.rowHeight() - 2, this.rowRadius());
                         }
                     }
                     if (i == this.selItem) {
-                        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, px + 2, iy - 2, pw - 4, 20, 7);
+                        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, px + 2, iy - 2, pw - 4, this.rowHeight() - 2, this.rowRadius());
                     }
                 }
                 k++;

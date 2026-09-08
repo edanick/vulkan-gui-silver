@@ -10,18 +10,24 @@ mod export gui;
 // elements (the documented exception to the rounded-default rule); list and
 // tree rows use the shared theme metrics.
 //
-// Opaque Mac gallery (example/styles.css lists plus table plus sheet,
-// example/index.html lists plus tableduo): the list container is a
-// surface-2 fill plus an sf-border rim at radius 8 (GUI_CORNER_RADIUS);
-// rows are transparent pills that hover at surface radius 7 and select at
-// accent radius 7 with accent-ink text; the tree indents by depth while the
-// selected node reads the same accent pill; the record-table header row is
-// a surface-2 fill with dim 12px text over 1px grid lines and the selected
-// row reads accent with white text; the spreadsheet sheet beside it cues
-// lettered column headers plus numbered row headers (dim on surface-2)
-// with full cell grid lines, an accent selected cell with white text, and
-// a 2px accent focus outline. Disabled keeps all fills and rims with
-// textDim text and fires no events.
+// Opaque Mac gallery (example/styles.css lines 377-413 lists plus table
+// plus sheet, example/index.html lines 263-305 lists plus tableduo): the
+// list container pads 4 (containerPad()) in a surface-2 fill plus an
+// sf-border rim at radius 8 (GUI_CORNER_RADIUS, panelRadius()); rows carry
+// 13.5px text (rowTextSize() maps to GUI_FONT_SIZE 14, nearest int pixel
+// size, same mapping as button) with 6px vertical / 10px horizontal padding
+// (rowPadV/H) in transparent pills that hover at surface radius 7
+// (rowRadius()) and select at accent radius 7 with accent-ink text; the
+// tree indents 18px per depth step (indentPx()) while the selected node
+// reads the same accent pill; the record-table header row is a surface-2
+// fill with dim 12px text (headerTextSize() is GUI_FONT_SMALL) over 1px
+// grid lines (gridWidth() is GUI_BORDER_WIDTH) and the selected row reads
+// accent with white text; the spreadsheet sheet beside it cues lettered
+// column headers plus numbered row headers (dim on surface-2) with a 34px
+// row-header column (sheetRowHeaderWidth()), full cell grid lines, 6px
+// vertical / 8px horizontal cell padding (cellPadV/H), an accent selected
+// cell with white text, and a 2px accent focus outline. Disabled keeps all
+// fills and rims with textDim text and fires no events.
 //
 // Event rule: every handler is void () only. Handlers read control state
 // (selectedIndex()/selected(), itemChecked(), selectedRow()/
@@ -55,7 +61,7 @@ mod export gui;
 // cell, or node draws one extra highlight rect around its row so the pump
 // accent pass has geometry to recolor. CheckListView draws one checkbox
 // square per row plus an "x" mark when checked. TreeView indents text by
-// depth (slash count in the path) times 12px. Table draws the header row
+// depth (slash count in the path) times indentPx() (18px per step). Table draws the header row
 // first at even-split column widths, then the scrolled cell window with
 // full 1px grid lines, a hover cell pill, an accent selected cell, and a
 // 2px accent focus outline around the focused cell.
@@ -206,7 +212,7 @@ class ListView : Control {
     }
 
     public int visibleRows() {
-        int fit = this.height() / 20;
+        int fit = this.height() / this.rowHeight();
         if (fit < 1) {
             fit = 1;
         }
@@ -237,7 +243,82 @@ class ListView : Control {
             return this.y();
         }
         int rh = this.rowHeight();
-        return this.y() + 4 + (i - this.topIdx) * rh;
+        return this.y() + this.containerPad() + (i - this.topIdx) * rh;
+    }
+
+    // Gallery inset and text metrics (example/styles.css lines 377-387,
+    // index.html lines 263-280): container pad 4; rows carry 13.5px text
+    // (rowTextSize maps to GUI_FONT_SIZE 14, nearest int pixel size) with
+    // 6px vertical / 10px horizontal padding at radius 7. rowTextX/Y give
+    // the gallery text origin inside a row; gridOriginX/Y give the
+    // scroll-independent grid base (first row top at scroll 0) and
+    // gridOrigin() is the y base. headerHeight is 0 (no header row; Table
+    // carries the 22px header) and indentPx is 0 (flat list; TreeView
+    // carries 18px per step).
+    public int containerPad() {
+        return 4;
+    }
+
+    public int rowPadH() {
+        return 10;
+    }
+
+    public int rowPadV() {
+        return 6;
+    }
+
+    public int rowPadX() {
+        return 10;
+    }
+
+    public int rowPadY() {
+        return 6;
+    }
+
+    public int rowPad() {
+        return 6;
+    }
+
+    public int rowTextSize() {
+        return GUI_FONT_SIZE;
+    }
+
+    public int textSize() {
+        return GUI_FONT_SIZE;
+    }
+
+    public int headerHeight() {
+        return 0;
+    }
+
+    public int indentPx() {
+        return 0;
+    }
+
+    public int gridOriginX() {
+        return this.x() + this.containerPad();
+    }
+
+    public int gridOriginY() {
+        return this.y() + this.containerPad();
+    }
+
+    public int gridOrigin() {
+        return this.gridOriginY();
+    }
+
+    public int rowTextX() {
+        return this.x() + this.containerPad() + this.rowPadH();
+    }
+
+    public int rowTextY(int i) {
+        if (i < 0) {
+            return this.y();
+        }
+        if (i >= this.rowTotal) {
+            return this.y();
+        }
+        return this.rowY(i) + this.rowPadV();
     }
 
     public int focusWidth() {
@@ -301,7 +382,7 @@ class ListView : Control {
             return vtx;
         }
         vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
-        int rowH = 20;
+        int rowH = this.rowHeight();
         int fit = this.visibleRows();
         int end = this.topIdx + fit;
         if (end > this.rowTotal) {
@@ -313,8 +394,8 @@ class ListView : Control {
                     if (this.hovIdx < end) {
                         if (this.hovIdx != this.selIdx) {
                             int slot = this.hovIdx - this.topIdx;
-                            int hy = this.y() + 4 + slot * rowH;
-                            vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x() + 2, hy - 2, this.width() - 4, rowH, 7);
+                            int hy = this.y() + this.containerPad() + slot * rowH;
+                            vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x() + 2, hy - 2, this.width() - 4, rowH, this.rowRadius());
                         }
                     }
                 }
@@ -325,8 +406,8 @@ class ListView : Control {
                 if (this.selIdx >= this.topIdx) {
                     if (this.selIdx < end) {
                         int slot2 = this.selIdx - this.topIdx;
-                        int sy = this.y() + 4 + slot2 * rowH;
-                        vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x() + 2, sy - 2, this.width() - 4, rowH, 7);
+                        int sy = this.y() + this.containerPad() + slot2 * rowH;
+                        vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x() + 2, sy - 2, this.width() - 4, rowH, this.rowRadius());
                     }
                 }
             }
@@ -362,7 +443,7 @@ class ListView : Control {
         int by = this.y();
         int bw = this.width();
         vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, bw, this.height(), this.cornerRadius());
-        int rowH = 20;
+        int rowH = this.rowHeight();
         int fit = this.visibleRows();
         int end = this.topIdx + fit;
         if (end > this.rowTotal) {
@@ -371,23 +452,23 @@ class ListView : Control {
         for (int k = this.topIdx; k < end; k++) {
             string item = this.rows[k];
             int slot = k - this.topIdx;
-            int ry = by + 4 + slot * rowH;
+            int ry = by + this.containerPad() + slot * rowH;
             if (k == this.selIdx) {
-                vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx + 2, ry - 2, bw - 4, rowH, 7);
+                vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx + 2, ry - 2, bw - 4, rowH, this.rowRadius());
             }
             if (k == this.hovIdx) {
                 if (k != this.selIdx) {
-                    vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx + 2, ry - 2, bw - 4, rowH, 7);
+                    vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx + 2, ry - 2, bw - 4, rowH, this.rowRadius());
                 }
             }
-            vtx = drawText(staging, vtx, item, bx + GUI_PADDING, ry, 2, fbW, fbH, cap);
+            // NOTEXT: vtx = drawText(staging, vtx, item, this.rowTextX(), this.rowTextY(k), 2, fbW, fbH, cap);
         }
         if (this.focusFlag == true) {
             if (this.enabled() == true) {
-                int fx = bx - 2;
-                int fy = by - 2;
-                int fw = bw + 4;
-                int fh = this.height() + 4;
+                int fx = bx - this.focusOffset();
+                int fy = by - this.focusOffset();
+                int fw = bw + this.focusOffset() * 2;
+                int fh = this.height() + this.focusOffset() * 2;
                 vtx = this.cornerSeg(staging, vtx, cap, fbW, fbH, fx, fy, fw, fh, this.cornerRadius());
             }
         }
@@ -574,7 +655,7 @@ class CheckListView : Control {
     }
 
     public int visibleRows() {
-        int fit = this.height() / 20;
+        int fit = this.height() / this.rowHeight();
         if (fit < 1) {
             fit = 1;
         }
@@ -605,7 +686,7 @@ class CheckListView : Control {
     }
 
     public int boxX() {
-        return this.x() + 4;
+        return this.x() + this.containerPad();
     }
 
     public int boxY(int i) {
@@ -616,7 +697,7 @@ class CheckListView : Control {
             return this.y();
         }
         int rh = this.rowHeight();
-        return this.y() + 4 + (i - this.topIdx) * rh;
+        return this.y() + this.containerPad() + (i - this.topIdx) * rh;
     }
 
     public int rowY(int i) {
@@ -627,7 +708,94 @@ class CheckListView : Control {
             return this.y();
         }
         int rh = this.rowHeight();
-        return this.y() + 4 + (i - this.topIdx) * rh;
+        return this.y() + this.containerPad() + (i - this.topIdx) * rh;
+    }
+
+    // Gallery inset and text metrics (example/styles.css lines 377-387,
+    // index.html lines 263-280): container pad 4; rows carry 13.5px text
+    // (rowTextSize maps to GUI_FONT_SIZE 14, nearest int pixel size) with
+    // 6px vertical / 10px horizontal padding at radius 7. The label trails
+    // the checkbox square by gap() (10px, gallery .ccheck gap); rowTextX/Y
+    // give the gallery label origin and checkX/checkY(i) give the "x" mark
+    // origin inside the box. gridOriginX/Y give the scroll-independent grid
+    // base and gridOrigin() is the y base. headerHeight is 0 (no header
+    // row) and indentPx is 0 (flat list).
+    public int containerPad() {
+        return 4;
+    }
+
+    public int rowPadH() {
+        return 10;
+    }
+
+    public int rowPadV() {
+        return 6;
+    }
+
+    public int rowPadX() {
+        return 10;
+    }
+
+    public int rowPadY() {
+        return 6;
+    }
+
+    public int rowPad() {
+        return 6;
+    }
+
+    public int rowTextSize() {
+        return GUI_FONT_SIZE;
+    }
+
+    public int textSize() {
+        return GUI_FONT_SIZE;
+    }
+
+    public int gap() {
+        return 10;
+    }
+
+    public int headerHeight() {
+        return 0;
+    }
+
+    public int indentPx() {
+        return 0;
+    }
+
+    public int gridOriginX() {
+        return this.x() + this.containerPad();
+    }
+
+    public int gridOriginY() {
+        return this.y() + this.containerPad();
+    }
+
+    public int gridOrigin() {
+        return this.gridOriginY();
+    }
+
+    public int checkX() {
+        return this.boxX() + 3;
+    }
+
+    public int checkY(int i) {
+        return this.boxY(i);
+    }
+
+    public int rowTextX() {
+        return this.boxX() + this.boxSize() + this.gap();
+    }
+
+    public int rowTextY(int i) {
+        if (i < 0) {
+            return this.y();
+        }
+        if (i >= this.rowTotal) {
+            return this.y();
+        }
+        return this.rowY(i) + this.rowPadV();
     }
 
     public int focusWidth() {
@@ -699,7 +867,7 @@ class CheckListView : Control {
             return vtx;
         }
         vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
-        int rowH = 20;
+        int rowH = this.rowHeight();
         int fit = this.visibleRows();
         int end = this.topIdx + fit;
         if (end > this.rowTotal) {
@@ -710,8 +878,8 @@ class CheckListView : Control {
                 if (this.hovIdx >= this.topIdx) {
                     if (this.hovIdx < end) {
                         int slot = this.hovIdx - this.topIdx;
-                        int hy = this.y() + 4 + slot * rowH;
-                        vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x() + 2, hy - 2, this.width() - 4, rowH, 7);
+                        int hy = this.y() + this.containerPad() + slot * rowH;
+                        vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x() + 2, hy - 2, this.width() - 4, rowH, this.rowRadius());
                     }
                 }
             }
@@ -720,8 +888,8 @@ class CheckListView : Control {
             bool ticked = this.flags[k];
             if (ticked == true) {
                 int slot2 = k - this.topIdx;
-                int by2 = this.y() + 4 + slot2 * rowH;
-                vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x() + 4, by2, 12, 12, 6);
+                int by2 = this.y() + this.containerPad() + slot2 * rowH;
+                vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.boxX(), by2, this.boxSize(), this.boxSize(), this.boxRadius());
             }
         }
         return vtx;
@@ -755,7 +923,7 @@ class CheckListView : Control {
         int by = this.y();
         int bw = this.width();
         vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, bw, this.height(), this.cornerRadius());
-        int rowH = 20;
+        int rowH = this.rowHeight();
         int fit = this.visibleRows();
         int end = this.topIdx + fit;
         if (end > this.rowTotal) {
@@ -765,22 +933,22 @@ class CheckListView : Control {
             string item = this.rows[k];
             bool ticked = this.flags[k];
             int slot = k - this.topIdx;
-            int ry = by + 4 + slot * rowH;
+            int ry = by + this.containerPad() + slot * rowH;
             if (k == this.hovIdx) {
-                vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx + 2, ry - 2, bw - 4, rowH, 7);
+                vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx + 2, ry - 2, bw - 4, rowH, this.rowRadius());
             }
-            vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx + 4, ry, 12, 12, 6);
+            vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, this.boxX(), ry, this.boxSize(), this.boxSize(), this.boxRadius());
             if (ticked == true) {
-                vtx = drawText(staging, vtx, "x", bx + 7, ry, 2, fbW, fbH, cap);
+                // NOTEXT: vtx = drawText(staging, vtx, "x", this.checkX(), this.checkY(k), 2, fbW, fbH, cap);
             }
-            vtx = drawText(staging, vtx, item, bx + GUI_PADDING + 16, ry, 2, fbW, fbH, cap);
+            // NOTEXT: vtx = drawText(staging, vtx, item, this.rowTextX(), this.rowTextY(k), 2, fbW, fbH, cap);
         }
         if (this.focusFlag == true) {
             if (this.enabled() == true) {
-                int fx = bx - 2;
-                int fy = by - 2;
-                int fw = bw + 4;
-                int fh = this.height() + 4;
+                int fx = bx - this.focusOffset();
+                int fy = by - this.focusOffset();
+                int fw = bw + this.focusOffset() * 2;
+                int fh = this.height() + this.focusOffset() * 2;
                 vtx = this.cornerSeg(staging, vtx, cap, fbW, fbH, fx, fy, fw, fh, this.cornerRadius());
             }
         }
@@ -1018,7 +1186,7 @@ class TreeView : Control {
     }
 
     public int visibleRows() {
-        int fit = this.height() / 20;
+        int fit = this.height() / this.rowHeight();
         if (fit < 1) {
             fit = 1;
         }
@@ -1026,8 +1194,8 @@ class TreeView : Control {
     }
 
     // Gallery metrics: rows stand 20px tall with radius-7 hover and
-    // selection pills; depth indents 12px per slash; the container rounds
-    // at the panel radius (8).
+    // selection pills; depth indents 18px per slash (indentPx, gallery
+    // .tree padding-left); the container rounds at the panel radius (8).
     public int rowHeight() {
         return 20;
     }
@@ -1041,7 +1209,7 @@ class TreeView : Control {
     }
 
     public int indentWidth() {
-        return 12;
+        return this.indentPx();
     }
 
     public int rowY(int i) {
@@ -1052,7 +1220,88 @@ class TreeView : Control {
             return this.y();
         }
         int rh = this.rowHeight();
-        return this.y() + 4 + (i - this.topIdx) * rh;
+        return this.y() + this.containerPad() + (i - this.topIdx) * rh;
+    }
+
+    // Gallery inset and text metrics (example/styles.css lines 377-390,
+    // index.html lines 274-280): container pad 4; rows carry 13.5px text
+    // (rowTextSize maps to GUI_FONT_SIZE 14, nearest int pixel size) with
+    // 6px vertical / 10px horizontal padding at radius 7; each depth step
+    // indents 18px. rowTextX(i)/rowTextY(i) give the gallery text origin
+    // for node i (out-of-range reads as the container top-left);
+    // gridOriginX/Y give the scroll-independent grid base and gridOrigin()
+    // is the y base. headerHeight is 0 (no header row).
+    public int containerPad() {
+        return 4;
+    }
+
+    public int rowPadH() {
+        return 10;
+    }
+
+    public int rowPadV() {
+        return 6;
+    }
+
+    public int rowPadX() {
+        return 10;
+    }
+
+    public int rowPadY() {
+        return 6;
+    }
+
+    public int rowPad() {
+        return 6;
+    }
+
+    public int rowTextSize() {
+        return GUI_FONT_SIZE;
+    }
+
+    public int textSize() {
+        return GUI_FONT_SIZE;
+    }
+
+    public int indentPx() {
+        return 18;
+    }
+
+    public int headerHeight() {
+        return 0;
+    }
+
+    public int gridOriginX() {
+        return this.x() + this.containerPad();
+    }
+
+    public int gridOriginY() {
+        return this.y() + this.containerPad();
+    }
+
+    public int gridOrigin() {
+        return this.gridOriginY();
+    }
+
+    public int rowTextX(int i) {
+        if (i < 0) {
+            return this.gridOriginX();
+        }
+        if (i >= this.nodeTotal) {
+            return this.gridOriginX();
+        }
+        int depth = this.depthAt(i);
+        return this.x() + this.containerPad() + this.rowPadH() + depth * this.indentPx();
+    }
+
+    public int rowTextY(int i) {
+        if (i < 0) {
+            return this.y();
+        }
+        if (i >= this.nodeTotal) {
+            return this.y();
+        }
+        return this.rowY(i) + this.rowPadV();
     }
 
     public int focusWidth() {
@@ -1116,7 +1365,7 @@ class TreeView : Control {
             return vtx;
         }
         vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
-        int rowH = 20;
+        int rowH = this.rowHeight();
         int fit = this.visibleRows();
         int end = this.topIdx + fit;
         if (end > this.nodeTotal) {
@@ -1130,8 +1379,8 @@ class TreeView : Control {
                         if (this.hovIdx != selAt) {
                             if (this.isHiddenByCollapse(this.hovIdx) == false) {
                                 int slot = this.hovIdx - this.topIdx;
-                                int hy = this.y() + 4 + slot * rowH;
-                                vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x() + 2, hy - 2, this.width() - 4, rowH, 7);
+                                int hy = this.y() + this.containerPad() + slot * rowH;
+                                vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x() + 2, hy - 2, this.width() - 4, rowH, this.rowRadius());
                             }
                         }
                     }
@@ -1144,8 +1393,8 @@ class TreeView : Control {
                     if (selAt < end) {
                         if (this.isHiddenByCollapse(selAt) == false) {
                             int slot2 = selAt - this.topIdx;
-                            int sy = this.y() + 4 + slot2 * rowH;
-                            vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x() + 2, sy - 2, this.width() - 4, rowH, 7);
+                            int sy = this.y() + this.containerPad() + slot2 * rowH;
+                            vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x() + 2, sy - 2, this.width() - 4, rowH, this.rowRadius());
                         }
                     }
                 }
@@ -1182,7 +1431,7 @@ class TreeView : Control {
         int by = this.y();
         int bw = this.width();
         vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, bw, this.height(), this.cornerRadius());
-        int rowH = 20;
+        int rowH = this.rowHeight();
         int fit = this.visibleRows();
         int end = this.topIdx + fit;
         if (end > this.nodeTotal) {
@@ -1193,26 +1442,26 @@ class TreeView : Control {
                 string p = this.nodes[k];
                 int depth = this.depthOf(p);
                 int slot = k - this.topIdx;
-                int ry = by + 4 + slot * rowH;
-                int ix = bx + GUI_PADDING + depth * 12;
+                int ry = by + this.containerPad() + slot * rowH;
+                int ix = bx + this.containerPad() + this.rowPadH() + depth * this.indentPx();
                 if (p == this.sel) {
-                    vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx + 2, ry - 2, bw - 4, rowH, 7);
+                    vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx + 2, ry - 2, bw - 4, rowH, this.rowRadius());
                 }
                 if (k == this.hovIdx) {
                     if (p == this.sel) {
                     } else {
-                        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx + 2, ry - 2, bw - 4, rowH, 7);
+                        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx + 2, ry - 2, bw - 4, rowH, this.rowRadius());
                     }
                 }
-                vtx = drawText(staging, vtx, p, ix, ry, 2, fbW, fbH, cap);
+                // NOTEXT: vtx = drawText(staging, vtx, p, this.rowTextX(k), this.rowTextY(k), 2, fbW, fbH, cap);
             }
         }
         if (this.focusFlag == true) {
             if (this.enabled() == true) {
-                int fx = bx - 2;
-                int fy = by - 2;
-                int fw = bw + 4;
-                int fh = this.height() + 4;
+                int fx = bx - this.focusOffset();
+                int fy = by - this.focusOffset();
+                int fw = bw + this.focusOffset() * 2;
+                int fh = this.height() + this.focusOffset() * 2;
                 vtx = this.cornerSeg(staging, vtx, cap, fbW, fbH, fx, fy, fw, fh, this.cornerRadius());
             }
         }
@@ -1574,6 +1823,100 @@ class Table : Control {
         return GUI_FONT_SIZE;
     }
 
+    // Gallery inset and grid metrics (example/styles.css lines 392-413,
+    // index.html lines 283-305 tableduo): container pad 4; the sheet grid
+    // pads cells 6px vertical / 8px horizontal (cellPadV/H) over 1px
+    // sf-border grid lines (gridWidth); record header cells pad 7px
+    // vertical / 10px horizontal (headerPadV/H) under the 12px dim header
+    // (headerTextSize); the corner row-header column spans 34px
+    // (sheetRowHeaderWidth) at the panel radius (8). headerTextX(c) and
+    // headerTextY() give the gallery header text origin; cellTextX(c) and
+    // cellTextY(r) give the gallery cell text origin (out-of-range reads
+    // as the container top-left). gridOriginX/Y give the
+    // scroll-independent grid base (first cell top-left at scroll 0) and
+    // gridOrigin() is the y base. indentPx is 0 (no tree indent).
+    public int containerPad() {
+        return 4;
+    }
+
+    public int cellPadH() {
+        return 8;
+    }
+
+    public int cellPadV() {
+        return 6;
+    }
+
+    public int cellPadX() {
+        return 8;
+    }
+
+    public int cellPadY() {
+        return 6;
+    }
+
+    public int cellPad() {
+        return 6;
+    }
+
+    public int headerPadH() {
+        return 10;
+    }
+
+    public int headerPadV() {
+        return 7;
+    }
+
+    public int indentPx() {
+        return 0;
+    }
+
+    public int gridOriginX() {
+        return this.x() + this.containerPad();
+    }
+
+    public int gridOriginY() {
+        return this.y() + this.headerHeight() + this.containerPad();
+    }
+
+    public int gridOrigin() {
+        return this.gridOriginY();
+    }
+
+    public int headerTextX(int c) {
+        if (c < 0) {
+            return this.gridOriginX();
+        }
+        if (c >= this.colTotal) {
+            return this.gridOriginX();
+        }
+        return this.cellX(c) + this.headerPadH();
+    }
+
+    public int headerTextY() {
+        return this.y() + this.headerPadV();
+    }
+
+    public int cellTextX(int c) {
+        if (c < 0) {
+            return this.gridOriginX();
+        }
+        if (c >= this.colTotal) {
+            return this.gridOriginX();
+        }
+        return this.cellX(c) + this.cellPadH();
+    }
+
+    public int cellTextY(int r) {
+        if (r < 0) {
+            return this.gridOriginY();
+        }
+        if (r >= this.rowTotal) {
+            return this.gridOriginY();
+        }
+        return this.cellY(r) + this.cellPadV();
+    }
+
     public int cellX(int c) {
         if (c < 0) {
             return this.x();
@@ -1582,7 +1925,7 @@ class Table : Control {
             return this.x();
         }
         int cw = this.columnWidth(0);
-        return this.x() + 4 + (c - this.leftCol) * cw;
+        return this.x() + this.containerPad() + (c - this.leftCol) * cw;
     }
 
     public int cellY(int r) {
@@ -1592,9 +1935,9 @@ class Table : Control {
         if (r >= this.rowTotal) {
             return this.y();
         }
-        int headH = 22;
-        int rowH = 20;
-        return this.y() + headH + 4 + (r - this.topRow) * rowH;
+        int headH = this.headerHeight();
+        int rowH = this.rowHeight();
+        return this.y() + headH + this.containerPad() + (r - this.topRow) * rowH;
     }
 
     public int focusWidth() {
@@ -1658,7 +2001,7 @@ class Table : Control {
     }
 
     public int visibleRows() {
-        int fit = (this.height() - 22) / 20;
+        int fit = (this.height() - this.headerHeight()) / this.rowHeight();
         if (fit < 1) {
             fit = 1;
         }
@@ -1737,8 +2080,8 @@ class Table : Control {
             return vtx;
         }
         int cw = this.columnWidth(0);
-        int headH = 22;
-        int rowH = 20;
+        int headH = this.headerHeight();
+        int rowH = this.rowHeight();
         int fit = this.visibleRows();
         int rend = this.topRow + fit;
         if (rend > this.rowTotal) {
@@ -1752,9 +2095,9 @@ class Table : Control {
                             if (this.hovRow < rend) {
                                 if (this.hovCol >= this.leftCol) {
                                     int hslot = this.hovRow - this.topRow;
-                                    int hys = this.y() + headH + 4 + hslot * rowH;
-                                    int hxs = this.x() + 4 + (this.hovCol - this.leftCol) * cw;
-                                    vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, hxs - 2, hys - 2, cw - 2, rowH, 2);
+                                    int hys = this.y() + headH + this.containerPad() + hslot * rowH;
+                                    int hxs = this.x() + this.containerPad() + (this.hovCol - this.leftCol) * cw;
+                                    vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, hxs - 2, hys - 2, cw - 2, rowH, this.cellRadius());
                                 }
                             }
                         }
@@ -1770,9 +2113,9 @@ class Table : Control {
                             if (this.selRow < rend) {
                                 if (this.selCol >= this.leftCol) {
                                     int sslot = this.selRow - this.topRow;
-                                    int sys = this.y() + headH + 4 + sslot * rowH;
-                                    int sxs = this.x() + 4 + (this.selCol - this.leftCol) * cw;
-                                    vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, sxs - 2, sys - 2, cw - 2, rowH, 2);
+                                    int sys = this.y() + headH + this.containerPad() + sslot * rowH;
+                                    int sxs = this.x() + this.containerPad() + (this.selCol - this.leftCol) * cw;
+                                    vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, sxs - 2, sys - 2, cw - 2, rowH, this.cellRadius());
                                 }
                             }
                         }
@@ -1815,13 +2158,13 @@ class Table : Control {
             return vtx;
         }
         int cw = this.columnWidth(0);
-        int headH = 22;
-        int rowH = 20;
+        int headH = this.headerHeight();
+        int rowH = this.rowHeight();
         for (int c = this.leftCol; c < this.colTotal; c++) {
             string head = this.colNames[c];
             int slot = c - this.leftCol;
-            int cx = bx + 4 + slot * cw;
-            vtx = drawText(staging, vtx, head, cx, by + 4, 2, fbW, fbH, cap);
+            int cx = bx + this.containerPad() + slot * cw;
+            // NOTEXT: vtx = drawText(staging, vtx, head, this.headerTextX(c), this.headerTextY(), 2, fbW, fbH, cap);
         }
         double lx0 = bx;
         double ly0 = by + headH;
@@ -1834,14 +2177,14 @@ class Table : Control {
         }
         for (int r = this.topRow; r < rend; r++) {
             int rslot = r - this.topRow;
-            int ry = by + headH + 4 + rslot * rowH;
+            int ry = by + headH + this.containerPad() + rslot * rowH;
             double gx0 = bx;
             double gy0 = ry + rowH;
             double gx1 = bx + bw;
             vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, gx0, gy0, gx1, gy0);
             for (int c = this.leftCol; c < this.colTotal; c++) {
                 int cslot = c - this.leftCol;
-                int cx = bx + 4 + cslot * cw;
+                int cx = bx + this.containerPad() + cslot * cw;
                 double vx0 = bx + cslot * cw;
                 if (cslot > 0) {
                     double vy0 = by + headH;
@@ -1851,7 +2194,7 @@ class Table : Control {
                 string cell = this.grid[r * this.gridStride + c];
                 if (r == this.selRow) {
                     if (c == this.selCol) {
-                        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, cx - 2, ry - 2, cw - 2, rowH, 2);
+                        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, cx - 2, ry - 2, cw - 2, rowH, this.cellRadius());
                     }
                 }
                 if (r == this.hovRow) {
@@ -1859,14 +2202,14 @@ class Table : Control {
                         if (r == this.selRow) {
                             if (c == this.selCol) {
                             } else {
-                                vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, cx - 2, ry - 2, cw - 2, rowH, 2);
+                                vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, cx - 2, ry - 2, cw - 2, rowH, this.cellRadius());
                             }
                         } else {
-                            vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, cx - 2, ry - 2, cw - 2, rowH, 2);
+                            vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, cx - 2, ry - 2, cw - 2, rowH, this.cellRadius());
                         }
                     }
                 }
-                vtx = drawText(staging, vtx, cell, cx, ry, 2, fbW, fbH, cap);
+                // NOTEXT: vtx = drawText(staging, vtx, cell, this.cellTextX(c), this.cellTextY(r), 2, fbW, fbH, cap);
             }
         }
         if (this.focusFlag == true) {
@@ -1879,9 +2222,9 @@ class Table : Control {
                                     if (this.focusRow < rend) {
                                         if (this.focusCol >= this.leftCol) {
                                             int fslot = this.focusRow - this.topRow;
-                                            int fy = by + headH + 4 + fslot * rowH;
-                                            int fx = bx + 4 + (this.focusCol - this.leftCol) * cw;
-                                            vtx = this.cornerSeg(staging, vtx, cap, fbW, fbH, fx - 2, fy - 2, cw - 2, rowH, 2);
+                                            int fy = by + headH + this.containerPad() + fslot * rowH;
+                                            int fx = bx + this.containerPad() + (this.focusCol - this.leftCol) * cw;
+                                            vtx = this.cornerSeg(staging, vtx, cap, fbW, fbH, fx - 2, fy - 2, cw - 2, rowH, this.cellRadius());
                                         }
                                     }
                                 }

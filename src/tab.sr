@@ -16,15 +16,20 @@ mod export gui;
 // (receiver dispatch, no global-name cost); this file declares no free
 // functions.
 //
-// Opaque Mac gallery (example/styles.css .tabs plus .tabpage,
-// example/index.html tabs card): the strip is a surface-2 fill plus an
-// sf-border rim at radius 9 carrying transparent tabs with 13px text; the
-// active tab is a surface fill plus an inset sf-border ring at radius 7;
-// the hovered tab tints with the same surface fill; a focused strip draws a
-// second 2px accent outline ring offset by 2 outside the body via cornerSeg
-// (GUI_FOCUS_WIDTH offset, drawFocus()). The TabView page is a surface-2
-// fill plus an sf-border rim at radius 8 (GUI_CORNER_RADIUS). Disabled keeps
-// all fills and rims with a textDim label and fires no events.
+// Opaque Mac gallery (example/styles.css lines 419-424 .tabs plus
+// .tabs button plus .tabpage, example/index.html lines 307-319 tabs card):
+// the strip is a surface-2 fill plus an sf-border rim at radius 9 with
+// 2px padding (stripPad) and a 2px gap between tabs (tabGap), carrying
+// transparent tabs with 13px text (tabTextSize) padded 5 vertical / 14
+// horizontal (tabPadV/H) at radius 7 (tabRadius); the active tab is a
+// surface fill plus an inset sf-border ring at radius 7; the hovered tab
+// tints with the same surface fill; a focused strip draws a second 2px
+// accent outline ring offset by 2 outside the body via cornerSeg
+// (GUI_FOCUS_WIDTH width, focusOffset, drawFocus()). The TabView page is
+// a surface-2 fill plus an sf-border rim at radius 8 (GUI_CORNER_RADIUS,
+// pageRadius) with 10px vertical / 12px horizontal padding (pagePadV/H).
+// Disabled keeps all fills and rims with a textDim label and fires no
+// events.
 //
 // Event rule: the handler is void () only. It reads control state
 // (activeTab()) instead of receiving a payload. Programmatic sets
@@ -167,12 +172,30 @@ class TabControl : Control {
         this.hasTab = true;
     }
 
-    // Gallery metrics: the strip rounds at 9 (pinned in the constructor so
-    // the caller can still re-round it); each tab pill rounds at 7; tab
-    // text reads 13px. The tab slots share the strip width inside 2px of
-    // padding per side; the active and hover pills inset 2px top and bottom.
+    // Gallery metrics (example/styles.css lines 419-424 .tabs plus
+    // .tabs button, example/index.html lines 307-319 tabs card): the strip
+    // rounds at 9 (pinned in the constructor so the caller can still
+    // re-round it) with 2px padding per side (stripPad) and a 2px gap
+    // between tabs (tabGap); each tab pill rounds at 7 (tabRadius) with
+    // 5px vertical / 14px horizontal padding (tabPadV/H) carrying 13px
+    // text (tabTextSize). The tab slots share the strip width inside the
+    // strip padding and gaps; the active and hover pills inset one strip
+    // pad top and bottom. Helpers below expose every number; slot geometry
+    // derives from them so callers and the pump agree.
     public int stripRadius() {
         return this.cornerRadius();
+    }
+
+    public int stripPad() {
+        return 2;
+    }
+
+    public int stripPadH() {
+        return this.stripPad();
+    }
+
+    public int stripPadV() {
+        return this.stripPad();
     }
 
     public int tabRadius() {
@@ -183,6 +206,38 @@ class TabControl : Control {
         return 13;
     }
 
+    public int textSize() {
+        return this.tabTextSize();
+    }
+
+    public int tabPadH() {
+        return 14;
+    }
+
+    public int tabPadV() {
+        return 5;
+    }
+
+    public int tabPadX() {
+        return this.tabPadH();
+    }
+
+    public int tabPadY() {
+        return this.tabPadV();
+    }
+
+    public int tabPad() {
+        return this.tabPadV();
+    }
+
+    public int tabGap() {
+        return 2;
+    }
+
+    public int gap() {
+        return this.tabGap();
+    }
+
     public int focusWidth() {
         return GUI_FOCUS_WIDTH;
     }
@@ -191,13 +246,14 @@ class TabControl : Control {
         return 2;
     }
 
-    // Even-split tab slot width inside the strip padding; 0 with no tabs,
-    // minimum 1px once tabs exist. The pump positions slots from tabX().
+    // Even-split tab slot width inside the strip padding and gaps; 0 with
+    // no tabs, minimum 1px once tabs exist. The pump positions slots from
+    // tabX().
     public int tabWidth() {
         if (this.tabTotal <= 0) {
             return 0;
         }
-        int mut inner = this.width() - 4;
+        int mut inner = this.width() - this.stripPad() * 2 - (this.tabTotal - 1) * this.tabGap();
         if (inner < 0) {
             inner = 0;
         }
@@ -216,19 +272,31 @@ class TabControl : Control {
         if (i >= this.tabTotal) {
             return this.x();
         }
-        return this.x() + 2 + i * this.tabWidth();
+        return this.x() + this.stripPad() + i * (this.tabWidth() + this.tabGap());
     }
 
     public int tabInnerY() {
-        return this.y() + 2;
+        return this.y() + this.stripPad();
     }
 
     public int tabInnerH() {
-        int mut h = this.height() - 4;
+        int mut h = this.height() - this.stripPad() * 2;
         if (h < 0) {
             h = 0;
         }
         return h;
+    }
+
+    // Tab text origin for slot i; out-of-range slots read as the strip
+    // origin plus the horizontal tab pad.
+    public int tabTextX(int i) {
+        if (i < 0) {
+            return this.x() + this.tabPadH();
+        }
+        if (i >= this.tabTotal) {
+            return this.x() + this.tabPadH();
+        }
+        return this.tabX(i) + this.tabPadH();
     }
 
     // Tab text baseline, vertically centered for the 13px run; clamped to
@@ -386,19 +454,19 @@ class TabControl : Control {
                     }
                     for (int i = 0; i < this.tabTotal; i++) {
                         string nm = this.tabs[i];
-                        int slotX = this.tabX(i);
+                        int tx = this.tabTextX(i);
                         int ty = this.tabTextY();
-                        vtx = drawText(staging, vtx, nm, slotX + GUI_PADDING, ty, 2, fbW, fbH, cap);
+                        // NOTEXT: vtx = drawText(staging, vtx, nm, tx, ty, 2, fbW, fbH, cap);
                     }
                 }
             }
         }
         if (this.focusFlag == true) {
             if (this.enabled() == true) {
-                int fx = bx - 2;
-                int fy = by - 2;
-                int fw = bw + 4;
-                int fh = bh + 4;
+                int fx = bx - this.focusOffset();
+                int fy = by - this.focusOffset();
+                int fw = bw + this.focusOffset() * 2;
+                int fh = bh + this.focusOffset() * 2;
                 vtx = this.cornerSeg(staging, vtx, cap, fbW, fbH, fx, fy, fw, fh, this.cornerRadius());
             }
         }
@@ -469,9 +537,66 @@ class TabView : Control {
         return this.hasLink;
     }
 
-    // Gallery metric: the page panel rounds at the shared panel radius (8).
+    // Gallery metrics (example/styles.css line 423 .tabpage,
+    // example/index.html lines 316-318 pages): the page panel rounds at
+    // the shared panel radius (8, GUI_CORNER_RADIUS) with 10px vertical /
+    // 12px horizontal padding (pagePadV/H). pageInner* gives the content
+    // rect inside the padding; panel* aliases keep the panel naming shared
+    // with list and dropdown callers.
     public int pageRadius() {
         return GUI_CORNER_RADIUS;
+    }
+
+    public int panelRadius() {
+        return this.pageRadius();
+    }
+
+    public int pagePadH() {
+        return 12;
+    }
+
+    public int pagePadV() {
+        return 10;
+    }
+
+    public int pagePadX() {
+        return this.pagePadH();
+    }
+
+    public int pagePadY() {
+        return this.pagePadV();
+    }
+
+    public int pagePad() {
+        return this.pagePadV();
+    }
+
+    public int panelPad() {
+        return this.pagePad();
+    }
+
+    public int pageInnerX() {
+        return this.x() + this.pagePadH();
+    }
+
+    public int pageInnerY() {
+        return this.y() + this.pagePadV();
+    }
+
+    public int pageInnerW() {
+        int mut w = this.width() - this.pagePadH() * 2;
+        if (w < 0) {
+            w = 0;
+        }
+        return w;
+    }
+
+    public int pageInnerH() {
+        int mut h = this.height() - this.pagePadV() * 2;
+        if (h < 0) {
+            h = 0;
+        }
+        return h;
     }
 
     void draw() {

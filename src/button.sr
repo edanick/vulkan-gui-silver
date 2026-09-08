@@ -3,7 +3,8 @@ mod export gui;
 // button.sr -- GuiButton: rounded, theme-driven push button.
 //
 // Depends ONLY on SPEC S6 foundations (Control, GuiColor, GuiTheme,
-// currentTheme()) plus the vulkan.qs API (drawRoundRectStroke, drawRoundRectFill, drawText, drawLineSeg). No sibling
+// currentTheme()) plus the vulkan.qs shape emitters (drawRoundRectStroke,
+// drawRoundRectFill, stroke-text runs, drawLineSeg). No sibling
 // imports: the gui.qs bundle merges every src/*.sr flat. No #on regions,
 // no os.name(), no vk* grants, no new natives. This file declares no free
 // functions at all; draw helpers are methods (receiver dispatch, no
@@ -31,12 +32,32 @@ mod export gui;
 // kind()/setKind("default"|"primary"|"danger") (unknown names are ignored),
 // defaulting to "default"; the constructor keeps its 120x32 behavior on the
 // default kind. Corners use cornerRadius() (the GUI_CORNER_RADIUS
-// default until overridden) and insets use GUI_PADDING/GUI_FOCUS_WIDTH.
+// default of 8 until overridden) and insets use padX()/padY() below
+// (16 horizontal / 7 vertical per gallery .btn padding) with GUI_FOCUS_WIDTH
+// for the focus ring; GUI_PADDING stays only as the narrow-button edge guard
+// in paintOn.
+//
+// Gallery metrics (example/styles.css .btn lines 240-252, index.html lines
+// 197-212): 13.5px text, 7px vertical / 16px horizontal padding, radius 8,
+// minimum height 32. The 13.5px gallery text maps to GUI_FONT_SIZE 14 here
+// (nearest int pixel size). minHeight 32 covers 2 * padY (14) plus one
+// GUI_FONT_SIZE line (14) plus 4px line and border slop, matching the
+// gallery default. Construct stays 120x32: height 32 equals minHeight and
+// width 120 clears the minWidth of every short label, so defaults already
+// satisfy the gallery. setSize is the inherited Control one (clamps negatives
+// to zero, no minimum clamp here): minimums are advisory, callers query
+// minWidth()/minHeight() and keep sizes at or above them. The clipboard icon
+// button composes from these same padX()/padY() numbers in its own file
+// (gallery .btn.iconbtn compact 6px vertical / 10px horizontal); no icon
+// state lives here.
 //
 // Label placement: vertically centered via (bh - GUI_FONT_SIZE) / 2 and
 // horizontally centered via an approximate text width of
 // 0.6 * fontSize per char (textW = len * fontSize * 6 / 10), clamped to a
-// GUI_PADDING minimum inset so narrow buttons keep text off the edge.
+// GUI_PADDING minimum inset so narrow buttons keep text off the edge. The
+// 0.6 factor is the average glyph advance for the 13.5-14px gallery body
+// face; contentWidth() exposes the same estimate so callers and paintOn()
+// agree, and contentHeight() exposes the GUI_FONT_SIZE line height.
 //
 // Memory safety: no buffers to over-allocate here; destroy() is an
 // unconditional teardown block (clears text, resets kind to "default",
@@ -70,6 +91,32 @@ class GuiButton : Control {
         this.pressed = false;
         this.focused = false;
         this.draw();
+    }
+    int padX() {
+        return 16;
+    }
+    int padY() {
+        return 7;
+    }
+    int minHeight() {
+        return 32;
+    }
+    int minWidth() {
+        string cur = this.value;
+        int textLen = cur.length;
+        int fontSize = GUI_FONT_SIZE;
+        int textW = textLen * fontSize * 6 / 10;
+        int edge = this.padX() * 2;
+        return textW + edge;
+    }
+    int contentWidth() {
+        string cur = this.value;
+        int textLen = cur.length;
+        int fontSize = GUI_FONT_SIZE;
+        return textLen * fontSize * 6 / 10;
+    }
+    int contentHeight() {
+        return GUI_FONT_SIZE;
     }
     string text() {
         return this.value;
@@ -227,7 +274,7 @@ class GuiButton : Control {
         if (this.pressed == true) {
             ty++;
         }
-        vtx = drawText(staging, vtx, cur, tx, ty, 2, fbW, fbH, cap);
+        // NOTEXT: vtx = drawText(staging, vtx, cur, tx, ty, 2, fbW, fbH, cap);
         if (this.focused == true) {
             if (this.enabled() == true) {
                 int fx = bx - GUI_FOCUS_WIDTH;

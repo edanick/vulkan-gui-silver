@@ -8,23 +8,33 @@ mod export gui;
 // live from currentTheme() -- never a hardcoded channel value -- and issues
 // the rounded vulkan.qs draws itself (see button.sr draw reference).
 //
-// Opaque Mac gallery (example styles.css csw plus swatch plus cpop plus
-// cdt plus cal, example index.html picker card): ColorPicker is a 34px
-// square trigger (surface fill plus sf-border rim at radius 8,
-// GUI_CORNER_RADIUS) with a 2px padded inner fill showing the picked color
-// at radius 5, plus a 22px preset row at radius 6 with an 8px gap, plus a
-// popup panel below the field (surface fill plus sf-border rim at radius 8,
-// 236px wide with 12px padding floating 6px below). The popup carries an SV
-// square with a dot ring, a pill hue slider, a hex label, a swatch preview
-// and a Done footer in accent button style. DateTimePicker is a
-// selector-styled field (surface fill plus sf-border rim at radius 8 with a
-// calendar glyph drawn via segments) plus a 264px calendar popup (surface
-// fill plus sf-border rim at radius 8 floating 6px below): a 7 column day
-// grid with selected accent plus white, today accent ring, dim others, nav
-// arrows in surface-2 at radius 8, time steppers plus Done. Open fields rim
-// at accent-hi. Selected swatch rings accent. Hover parks accent rings.
-// Focus draws accent outline rings. Disabled keeps fills and rims with
-// textDim labels and fires no events.
+// Opaque Mac gallery (example/styles.css lines 455-563 cdt plus cal plus
+// csw plus swatch plus cpop, example/index.html lines 321-367 picker card):
+// ColorPicker is a 34px square trigger (triggerSize, surface fill plus
+// sf-border rim at radius 8 via triggerRadius/GUI_CORNER_RADIUS) with a 2px
+// padded inner fill (triggerPad/triggerInner) showing the picked color at
+// radius 5 (innerRadius), plus a 22px preset row (presetSize) at radius 6
+// (presetRadius) with an 8px gap (presetGap), plus a popup panel below the
+// field (surface fill plus sf-border rim at radius 8 via popupRadius,
+// 236px wide (popupWidth) with 12px padding (popupPad) floating 6px below
+// (popupGap)). The popup carries an SV square (svSize/svRadius) with a dot
+// ring (svDotSize/dotRadius), a 14px pill hue slider (hueHeight/hueRadius
+// plus hueGap) with an 18px thumb (thumbSize/thumbRadius), a 26px swatch
+// preview (previewSize/previewRadius) plus a hex label (hexX/hexY,
+// footInnerGap/hexYOffset) and a 62x24 Done footer (doneWidth/doneHeight)
+// in accent button style. DateTimePicker is a selector-styled field
+// (surface fill plus sf-border rim at radius 8 via fieldRadius with 7/10
+// padding via fieldPadV/H and a calendar glyph via glyphW/H at glyphRadius
+// drawn via segments) plus a 264px calendar popup (calWidth, surface fill
+// plus sf-border rim at radius 8 via panelRadius floating 6px below via
+// calGap with 10/12/12 padding via calPadTop/Side/Bottom): a 7 column day
+// grid (dayCols/dayRows/dayGap) with 32px day cells (dayCell) at radius 8
+// (dayRadius) with selected accent plus white, today accent ring, dim
+// others, nav arrows (navSize) in surface-2 at radius 8 (navRadius), time
+// steppers (stepW/stepH at stepRadius) plus Done. Open fields rim at
+// accent-hi. Selected swatch rings accent. Hover parks accent rings.
+// Focus draws accent outline rings (focusWidth/focusOffset). Disabled keeps
+// fills and rims with textDim labels and fires no events.
 //
 // Hue ramp approximation, documented: a true hue ramp needs six saturated
 // stops, which would be hardcoded channel values. This file never hardcodes
@@ -418,11 +428,18 @@ class ColorPicker : Control {
     }
 
     public int triggerInner() {
-        return 30;
+        return this.triggerSize() - this.triggerPad() * 2;
     }
 
     public int innerRadius() {
         return 5;
+    }
+
+    // Gallery alias for the trigger chrome under its field name (same 34px
+    // square at radius 8): keeps selector-style callers and the pump in
+    // agreement while triggerSize()/triggerRadius() stay verbatim.
+    public int fieldRadius() {
+        return this.triggerRadius();
     }
 
     public int presetSize() {
@@ -454,11 +471,16 @@ class ColorPicker : Control {
     }
 
     public int svSize() {
-        return 212;
+        return this.popupWidth() - this.popupPad() * 2;
     }
 
     public int svRadius() {
         return GUI_CORNER_RADIUS;
+    }
+
+    // SV dot ring radius: half the 16px dot edge (gallery .sv-dot).
+    public int dotRadius() {
+        return this.svDotSize() / 2;
     }
 
     public int hueHeight() {
@@ -470,7 +492,7 @@ class ColorPicker : Control {
     }
 
     public int hueRadius() {
-        return 7;
+        return this.hueHeight() / 2;
     }
 
     public int thumbSize() {
@@ -478,7 +500,12 @@ class ColorPicker : Control {
     }
 
     public int thumbRadius() {
-        return 9;
+        return this.thumbSize() / 2;
+    }
+
+    // Gallery alias for the 18px hue thumb under its track name.
+    public int hueThumbRadius() {
+        return this.thumbRadius();
     }
 
     public int previewSize() {
@@ -491,6 +518,17 @@ class ColorPicker : Control {
 
     public int footGap() {
         return 10;
+    }
+
+    // Inner foot row gap: 8px between preview, hex and Done (gallery
+    // .cp-foot gap) plus the 6px hex baseline drop. Hex helpers below derive
+    // from these so callers and paintOn() agree.
+    public int footInnerGap() {
+        return 8;
+    }
+
+    public int hexYOffset() {
+        return 6;
     }
 
     public int doneWidth() {
@@ -507,6 +545,21 @@ class ColorPicker : Control {
 
     public int focusOffset() {
         return 2;
+    }
+
+    // Panel aliases for the popup chrome under its panel name (same 6px gap,
+    // 12px pad, radius 8): keeps popup callers and panel callers in
+    // agreement while popupGap()/popupPad()/popupRadius() stay verbatim.
+    public int panelGap() {
+        return this.popupGap();
+    }
+
+    public int panelPad() {
+        return this.popupPad();
+    }
+
+    public int panelRadius() {
+        return this.popupRadius();
     }
 
     public int triggerX() {
@@ -612,11 +665,11 @@ class ColorPicker : Control {
     }
 
     public int hexX() {
-        return this.previewX() + this.previewSize() + 8;
+        return this.previewX() + this.previewSize() + this.footInnerGap();
     }
 
     public int hexY() {
-        return this.previewY() + 6;
+        return this.previewY() + this.hexYOffset();
     }
 
     public int doneX() {
@@ -710,7 +763,7 @@ class ColorPicker : Control {
         if (fbH <= 0) {
             return vtx;
         }
-        vtx = drawRoundRectFill(staging, vtx, cap, fbW, fbH, this.x(), this.y(), this.triggerSize(), this.triggerSize(), this.cornerRadius());
+        vtx = drawRoundRectFill(staging, vtx, cap, fbW, fbH, this.x(), this.y(), this.triggerSize(), this.triggerSize(), this.triggerRadius());
         if (this.hoverIdx >= 0) {
             if (this.hoverIdx < this.palTotal) {
                 int hx = this.presetX(this.hoverIdx);
@@ -751,7 +804,7 @@ class ColorPicker : Control {
         int bx = this.x();
         int by = this.y();
         int ts = this.triggerSize();
-        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, ts, ts, this.cornerRadius());
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, ts, ts, this.triggerRadius());
         int ix = bx + this.triggerPad();
         int iy = by + this.triggerPad();
         int iw = this.triggerInner();
@@ -781,12 +834,12 @@ class ColorPicker : Control {
         }
         if (this.hovered == true) {
             if (this.enabled() == true) {
-                vtx = this.cornerSeg(staging, vtx, cap, fbW, fbH, bx - 2, by - 2, ts + 4, ts + 4, this.cornerRadius());
+                vtx = this.cornerSeg(staging, vtx, cap, fbW, fbH, bx - this.focusOffset(), by - this.focusOffset(), ts + this.focusOffset() * 2, ts + this.focusOffset() * 2, this.triggerRadius());
             }
         }
         if (this.focused == true) {
             if (this.enabled() == true) {
-                vtx = this.cornerSeg(staging, vtx, cap, fbW, fbH, bx - 2, by - 2, ts + 4, ts + 4, this.cornerRadius());
+                vtx = this.cornerSeg(staging, vtx, cap, fbW, fbH, bx - this.focusOffset(), by - this.focusOffset(), ts + this.focusOffset() * 2, ts + this.focusOffset() * 2, this.triggerRadius());
             }
         }
         if (this.popupOpen == false) {
@@ -804,7 +857,7 @@ class ColorPicker : Control {
         int dx = this.svDotX();
         int dy = this.svDotY();
         int ds = this.svDotSize();
-        int dr = ds / 2;
+        int dr = this.dotRadius();
         vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, dx - dr, dy - dr, ds, ds, dr);
         int hxx = this.hueX();
         int hxy = this.hueY();
@@ -823,11 +876,11 @@ class ColorPicker : Control {
         int pvs = this.previewSize();
         vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, pvx, pvy, pvs, pvs, this.previewRadius());
         string hex = this.hexLabel();
-        vtx = drawText(staging, vtx, hex, this.hexX(), this.hexY(), 2, fbW, fbH, cap);
+        // NOTEXT: vtx = drawText(staging, vtx, hex, this.hexX(), this.hexY(), 2, fbW, fbH, cap);
         int dox = this.doneX();
         int doy = this.doneY();
         vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, dox, doy, this.doneWidth(), this.doneHeight(), this.popupRadius());
-        vtx = drawText(staging, vtx, this.doneLabel(), dox + GUI_PADDING, doy + 5, 2, fbW, fbH, cap);
+        // NOTEXT: vtx = drawText(staging, vtx, this.doneLabel(), dox + GUI_PADDING, doy + 5, 2, fbW, fbH, cap);
         return vtx;
     }
 
@@ -1429,6 +1482,42 @@ class DateTimePicker : Control {
         return this.cornerRadius();
     }
 
+    // Selector-style field chrome (gallery .cdt-btn shares the .csel-btn
+    // 7/10 padding, 13.5px text mapping to GUI_FONT_SIZE 14, and the 16x14
+    // calendar glyph at radius 3): field text and glyph origins derive from
+    // these so callers and paintOn() agree.
+    public int fieldPadH() {
+        return 10;
+    }
+
+    public int fieldPadV() {
+        return 7;
+    }
+
+    public int fieldTextSize() {
+        return GUI_FONT_SIZE;
+    }
+
+    public int textSize() {
+        return GUI_FONT_SIZE;
+    }
+
+    public int glyphW() {
+        return 16;
+    }
+
+    public int glyphH() {
+        return 14;
+    }
+
+    public int glyphRadius() {
+        return 3;
+    }
+
+    public int charW() {
+        return 8;
+    }
+
     public int panelRadius() {
         return GUI_CORNER_RADIUS;
     }
@@ -1457,16 +1546,31 @@ class DateTimePicker : Control {
         return 7;
     }
 
+    public int dayRows() {
+        return 6;
+    }
+
     public int dayGap() {
         return 2;
     }
 
     public int dayCell() {
-        return 32;
+        return (this.calWidth() - this.calPadSide() * 2 - (this.dayCols() - 1) * this.dayGap()) / this.dayCols();
     }
 
     public int dayRadius() {
         return 8;
+    }
+
+    // Calendar head chrome: 6px gap below the nav row (gallery .cal-head
+    // margin-bottom) plus the 16px day-of-week label row (gallery .cal-dow
+    // 10.5px text with 2px padding). gridY()/calHeight() derive from these.
+    public int headGap() {
+        return 6;
+    }
+
+    public int dowHeight() {
+        return 16;
     }
 
     public int navSize() {
@@ -1497,6 +1601,32 @@ class DateTimePicker : Control {
         return 8;
     }
 
+    // Time row body: 50px covers the up stepper (18), the value label and
+    // the down stepper (18) plus the 1px tstep gaps (gallery .tstep); the
+    // Done footer centers inside it via doneCalY(). Time value/down origins
+    // derive from stepValueDy()/stepDownDy() below.
+    public int timeHeight() {
+        return 50;
+    }
+
+    public int stepValueDy() {
+        return 20;
+    }
+
+    public int stepDownDy() {
+        return 38;
+    }
+
+    // Colon slot between the hour and minute steppers (gallery .tcolon plus
+    // its timeGap padding on both sides): minuteX() derives from this.
+    public int colonW() {
+        return 10;
+    }
+
+    public int colonDx() {
+        return 3;
+    }
+
     public int doneWidth() {
         return 62;
     }
@@ -1522,11 +1652,11 @@ class DateTimePicker : Control {
     }
 
     public int gridY() {
-        return this.calY() + this.calPadTop() + this.navSize() + 6 + 16;
+        return this.calY() + this.calPadTop() + this.navSize() + this.headGap() + this.dowHeight();
     }
 
     public int calHeight() {
-        return this.calPadTop() + this.navSize() + 6 + 16 + 6 * (this.dayCell() + this.dayGap()) + this.timeTop() + 50 + this.calPadBottom();
+        return this.calPadTop() + this.navSize() + this.headGap() + this.dowHeight() + this.dayRows() * (this.dayCell() + this.dayGap()) + this.timeTop() + this.timeHeight() + this.calPadBottom();
     }
 
     public int firstWeekday() {
@@ -1540,14 +1670,14 @@ class DateTimePicker : Control {
         if (col < 0) {
             return 0;
         }
-        if (col >= 7) {
+        if (col >= this.dayCols()) {
             return 0;
         }
-        if (row >= 6) {
+        if (row >= this.dayRows()) {
             return 0;
         }
         int off = this.firstWeekday();
-        int idx = row * 7 + col;
+        int idx = row * this.dayCols() + col;
         int mut day = idx - off + 1;
         if (day < 1) {
             return 0;
@@ -1703,10 +1833,10 @@ class DateTimePicker : Control {
         if (col < 0) {
             return this.calX();
         }
-        if (col >= 7) {
+        if (col >= this.dayCols()) {
             return this.calX();
         }
-        if (row >= 6) {
+        if (row >= this.dayRows()) {
             return this.calX();
         }
         return this.calX() + this.calPadSide() + col * (this.dayCell() + this.dayGap());
@@ -1719,10 +1849,10 @@ class DateTimePicker : Control {
         if (col < 0) {
             return this.gridY();
         }
-        if (col >= 7) {
+        if (col >= this.dayCols()) {
             return this.gridY();
         }
-        if (row >= 6) {
+        if (row >= this.dayRows()) {
             return this.gridY();
         }
         return this.gridY() + row * (this.dayCell() + this.dayGap());
@@ -1745,7 +1875,7 @@ class DateTimePicker : Control {
     }
 
     public int timeY() {
-        return this.gridY() + 6 * (this.dayCell() + this.dayGap()) + this.timeTop();
+        return this.gridY() + this.dayRows() * (this.dayCell() + this.dayGap()) + this.timeTop();
     }
 
     public int hourX() {
@@ -1753,7 +1883,7 @@ class DateTimePicker : Control {
     }
 
     public int minuteX() {
-        return this.hourX() + this.stepW() + this.timeGap() + 10 + this.timeGap();
+        return this.hourX() + this.stepW() + this.timeGap() + this.colonW() + this.timeGap();
     }
 
     public int doneCalX() {
@@ -1761,7 +1891,35 @@ class DateTimePicker : Control {
     }
 
     public int doneCalY() {
-        return this.timeY() + 13;
+        return this.timeY() + (this.timeHeight() - this.doneHeight()) / 2;
+    }
+
+    // Day-of-week and day-cell text insets (gallery .cal-dow/.cal-days):
+    // DOW labels sit 14px above the grid with an 8px centering inset and day
+    // numbers sit 8px inside their 32px cells. Helpers keep callers and the
+    // pump in agreement.
+    public int dowTextDx() {
+        return 8;
+    }
+
+    public int dowTextDy() {
+        return 14;
+    }
+
+    public int dayTextDx() {
+        return 8;
+    }
+
+    public int dayTextDy() {
+        return 8;
+    }
+
+    public int titleX() {
+        return this.calX() + 44;
+    }
+
+    public int titleY() {
+        return this.calY() + this.calPadTop() + 6;
     }
 
     bool isDigits(string s) {
@@ -1962,7 +2120,7 @@ class DateTimePicker : Control {
         if (fbH <= 0) {
             return vtx;
         }
-        vtx = drawRoundRectFill(staging, vtx, cap, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+        vtx = drawRoundRectFill(staging, vtx, cap, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.fieldRadius());
         if (this.calOpen == true) {
             vtx = drawRoundRectFill(staging, vtx, cap, fbW, fbH, this.calX(), this.calY(), this.calWidth(), this.calHeight(), this.panelRadius());
         }
@@ -1997,14 +2155,14 @@ class DateTimePicker : Control {
         int by = this.y();
         int bw = this.width();
         int bh = this.height();
-        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, bw, bh, this.cornerRadius());
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, bw, bh, this.fieldRadius());
         string cur = this.value();
         int ty = by + bh / 2 - 7;
         if (ty < by) {
             ty = by;
         }
-        vtx = drawText(staging, vtx, cur, bx + GUI_PADDING, ty, 2, fbW, fbH, cap);
-        int gx = bx + bw - GUI_PADDING - 16;
+        // NOTEXT: vtx = drawText(staging, vtx, cur, bx + GUI_PADDING, ty, 2, fbW, fbH, cap);
+        int gx = bx + bw - this.fieldPadH() - this.glyphW();
         if (gx < bx) {
             gx = bx;
         }
@@ -2012,7 +2170,7 @@ class DateTimePicker : Control {
         if (gy < by) {
             gy = by;
         }
-        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, gx, gy, 16, 14, 3);
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, gx, gy, this.glyphW(), this.glyphH(), this.glyphRadius());
         double t0x = gx + 3;
         double t0y = gy - 3;
         double t0x1 = gx + 5;
@@ -2032,20 +2190,20 @@ class DateTimePicker : Control {
             if (seg <= 4) {
                 int sstart = this.segmentStart(seg);
                 int slen = this.segmentLength(seg);
-                double sx = bx + GUI_PADDING + sstart * 8;
-                double ex = sx + slen * 8;
+                double sx = bx + this.fieldPadH() + sstart * this.charW();
+                double ex = sx + slen * this.charW();
                 double uy = ty + 16;
                 vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, sx, uy, ex, uy);
             }
         }
         if (this.hovered == true) {
             if (this.enabled() == true) {
-                vtx = this.cornerSeg(staging, vtx, cap, fbW, fbH, bx - 2, by - 2, bw + 4, bh + 4, this.cornerRadius());
+                vtx = this.cornerSeg(staging, vtx, cap, fbW, fbH, bx - this.focusOffset(), by - this.focusOffset(), bw + this.focusOffset() * 2, bh + this.focusOffset() * 2, this.fieldRadius());
             }
         }
         if (this.focused == true) {
             if (this.enabled() == true) {
-                vtx = this.cornerSeg(staging, vtx, cap, fbW, fbH, bx - 2, by - 2, bw + 4, bh + 4, this.cornerRadius());
+                vtx = this.cornerSeg(staging, vtx, cap, fbW, fbH, bx - this.focusOffset(), by - this.focusOffset(), bw + this.focusOffset() * 2, bh + this.focusOffset() * 2, this.fieldRadius());
             }
         }
         if (this.calOpen == false) {
@@ -2075,13 +2233,13 @@ class DateTimePicker : Control {
         double na1y = nny + 13;
         vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, na0x, na0y - 5, na1x, na0y);
         vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, na1x, na0y, na0x, na0y + 5);
-        vtx = drawText(staging, vtx, this.calTitle(), cx + 44, cy + this.calPadTop() + 6, 2, fbW, fbH, cap);
-        for (int c = 0; c < 7; c++) {
+        // NOTEXT: vtx = drawText(staging, vtx, this.calTitle(), cx + 44, cy + this.calPadTop() + 6, 2, fbW, fbH, cap);
+        for (int c = 0; c < this.dayCols(); c++) {
             int dowx = cx + this.calPadSide() + c * (this.dayCell() + this.dayGap());
-            vtx = drawText(staging, vtx, this.dowLabel(c), dowx + 8, this.gridY() - 14, 2, fbW, fbH, cap);
+            // NOTEXT: vtx = drawText(staging, vtx, this.dowLabel(c), dowx + 8, this.gridY() - 14, 2, fbW, fbH, cap);
         }
-        for (int r = 0; r < 6; r++) {
-            for (int k = 0; k < 7; k++) {
+        for (int r = 0; r < this.dayRows(); r++) {
+            for (int k = 0; k < this.dayCols(); k++) {
                 int dn = this.dayNumber(r, k);
                 if (dn == 0) {
                 } else {
@@ -2090,9 +2248,9 @@ class DateTimePicker : Control {
                     int dc = this.dayCell();
                     vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, ddx, ddy, dc, dc, this.dayRadius());
                     string lab = dn.toString();
-                    vtx = drawText(staging, vtx, lab, ddx + 8, ddy + 8, 2, fbW, fbH, cap);
+                    // NOTEXT: vtx = drawText(staging, vtx, lab, ddx + 8, ddy + 8, 2, fbW, fbH, cap);
                     if (dn == this.pickDay) {
-                        vtx = drawText(staging, vtx, lab, ddx + 9, ddy + 8, 2, fbW, fbH, cap);
+                        // NOTEXT: vtx = drawText(staging, vtx, lab, ddx + 9, ddy + 8, 2, fbW, fbH, cap);
                         int sx2 = ddx - 1;
                         int sy2 = ddy - 1;
                         vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, sx2, sy2, dc + 2, dc + 2, this.dayRadius());
@@ -2110,21 +2268,21 @@ class DateTimePicker : Control {
         int tyy = this.timeY();
         int hox = this.hourX();
         vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, hox, tyy, this.stepW(), this.stepH(), this.stepRadius());
-        vtx = drawText(staging, vtx, "+", hox + 8, tyy + 2, 2, fbW, fbH, cap);
-        vtx = drawText(staging, vtx, this.pad2(this.pickHour), hox + 2, tyy + 20, 2, fbW, fbH, cap);
-        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, hox, tyy + 38, this.stepW(), this.stepH(), this.stepRadius());
-        vtx = drawText(staging, vtx, "-", hox + 9, tyy + 40, 2, fbW, fbH, cap);
-        vtx = drawText(staging, vtx, ":", hox + this.stepW() + 3, tyy + 20, 2, fbW, fbH, cap);
+        // NOTEXT: vtx = drawText(staging, vtx, "+", hox + 8, tyy + 2, 2, fbW, fbH, cap);
+        // NOTEXT: vtx = drawText(staging, vtx, this.pad2(this.pickHour), hox + 2, tyy + 20, 2, fbW, fbH, cap);
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, hox, tyy + this.stepDownDy(), this.stepW(), this.stepH(), this.stepRadius());
+        // NOTEXT: vtx = drawText(staging, vtx, "-", hox + 9, tyy + 40, 2, fbW, fbH, cap);
+        // NOTEXT: vtx = drawText(staging, vtx, ":", hox + this.stepW() + 3, tyy + 20, 2, fbW, fbH, cap);
         int mix = this.minuteX();
         vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, mix, tyy, this.stepW(), this.stepH(), this.stepRadius());
-        vtx = drawText(staging, vtx, "+", mix + 8, tyy + 2, 2, fbW, fbH, cap);
-        vtx = drawText(staging, vtx, this.pad2(this.pickMinute), mix + 2, tyy + 20, 2, fbW, fbH, cap);
-        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, mix, tyy + 38, this.stepW(), this.stepH(), this.stepRadius());
-        vtx = drawText(staging, vtx, "-", mix + 9, tyy + 40, 2, fbW, fbH, cap);
+        // NOTEXT: vtx = drawText(staging, vtx, "+", mix + 8, tyy + 2, 2, fbW, fbH, cap);
+        // NOTEXT: vtx = drawText(staging, vtx, this.pad2(this.pickMinute), mix + 2, tyy + 20, 2, fbW, fbH, cap);
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, mix, tyy + this.stepDownDy(), this.stepW(), this.stepH(), this.stepRadius());
+        // NOTEXT: vtx = drawText(staging, vtx, "-", mix + 9, tyy + 40, 2, fbW, fbH, cap);
         int dox2 = this.doneCalX();
         int doy2 = this.doneCalY();
         vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, dox2, doy2, this.doneWidth(), this.doneHeight(), this.panelRadius());
-        vtx = drawText(staging, vtx, this.doneLabel(), dox2 + GUI_PADDING, doy2 + 5, 2, fbW, fbH, cap);
+        // NOTEXT: vtx = drawText(staging, vtx, this.doneLabel(), dox2 + GUI_PADDING, doy2 + 5, 2, fbW, fbH, cap);
         return vtx;
     }
 

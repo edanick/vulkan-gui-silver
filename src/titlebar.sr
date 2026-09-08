@@ -84,7 +84,7 @@ class TitleBar : Control {
     GuiColor focus;
 
     construct(string title) {
-        super(0, 0, 640, 32);
+        super(0, 0, 640, 38);
         this.barTitle = title;
         this.barAlign = 1;
         this.barIcon = "";
@@ -156,6 +156,12 @@ class TitleBar : Control {
         }
         string ch0 = cur[0];
         return ch0;
+    }
+
+    // Gallery bar height (example/styles.css .titlebar padding 10px 14px
+    // around the 18px icon row: 10 plus 18 plus 10).
+    public int barHeight() {
+        return 38;
     }
 
     public int lightSize() {
@@ -261,6 +267,13 @@ class TitleBar : Control {
 
     public int actionH() {
         return 20;
+    }
+
+    // Gallery action width by single-size name (example/styles.css
+    // .win-actions button padding 3px 9px at a 12px label: 28 wide sitting
+    // 20 tall); the height reads back through actionH().
+    public int actionSize() {
+        return 28;
     }
 
     public int actionY() {
@@ -486,21 +499,21 @@ class TitleBar : Control {
         string cur = this.barTitle;
         int tx = this.titleX();
         int ty = this.titleY();
-        vtx = drawText(staging, vtx, cur, tx, ty, 2, fbW, fbH, cap);
+        // NOTEXT: vtx = drawText(staging, vtx, cur, tx, ty, 2, fbW, fbH, cap);
         string init = this.iconInitial();
         if (init == "") {
         } else {
             if (this.barIcon == "") {
             } else {
-                vtx = drawText(staging, vtx, init, this.iconX() + 5, this.iconY() + 3, 2, fbW, fbH, cap);
+                // NOTEXT: vtx = drawText(staging, vtx, init, this.iconX() + 5, this.iconY() + 3, 2, fbW, fbH, cap);
             }
         }
         vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, this.minBtnX(), this.actionY(), this.actionW(), this.actionH(), this.actionRadius());
         vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, this.maxBtnX(), this.actionY(), this.actionW(), this.actionH(), this.actionRadius());
         vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, this.closeBtnX(), this.actionY(), this.actionW(), this.actionH(), this.actionRadius());
-        vtx = drawText(staging, vtx, "-", this.minBtnX() + 10, this.actionY() + 3, 2, fbW, fbH, cap);
-        vtx = drawText(staging, vtx, "+", this.maxBtnX() + 10, this.actionY() + 3, 2, fbW, fbH, cap);
-        vtx = drawText(staging, vtx, "x", this.closeBtnX() + 10, this.actionY() + 3, 2, fbW, fbH, cap);
+        // NOTEXT: vtx = drawText(staging, vtx, "-", this.minBtnX() + 10, this.actionY() + 3, 2, fbW, fbH, cap);
+        // NOTEXT: vtx = drawText(staging, vtx, "+", this.maxBtnX() + 10, this.actionY() + 3, 2, fbW, fbH, cap);
+        // NOTEXT: vtx = drawText(staging, vtx, "x", this.closeBtnX() + 10, this.actionY() + 3, 2, fbW, fbH, cap);
         return vtx;
     }
 

@@ -1,0 +1,1283 @@
+import * from vulkan;
+import { XOpenDisplay, XCloseDisplay, XDefaultRootWindow, XCreateSimpleWindow, XStoreName, XMapWindow, XUnmapWindow, XDestroyWindow, XFlush, XSelectInput, XPending, XNextEvent, XInternAtom, XSetWMProtocols } from x11;
+import { nanosleep, memcpy } from linux.libc;
+
+// gallery -- the `gui.qs` visual reference (vulkan-gui-silver/example/)
+// rebuilt 1:1 as a native Silver + Vulkan screen. No HTML, no CSS, no
+// browser: every pixel is a vkCmdDraw.
+//
+// This file is the FOUNDATION layer described by
+// examples/gallery/GALLERY_SPEC.md:
+//
+//   * the app scaffold  -- X11 window, xlib surface, 8x MSAA swapchain,
+//     per-frame staging upload, non-blocking event pump, reverse teardown
+//     (structure copied from vulkan-gui-silver/examples/basic_demo);
+//   * the theme         -- both palettes of SPEC 1 as data, live-switchable,
+//     addressed only by role (colBg(), colSfBorder(), ...). There is no RGB
+//     literal at any draw site in this file;
+//   * the layout helpers -- card(), cardTitle(), cardCaption(), codeChip(),
+//     wrapText() and the text/fill emitter wrappers the content cards build
+//     on;
+//   * the page chrome   -- menu bar, window frame, toolbar switchers and the
+//     view-pane strip, at the geometry SPEC 3 measured off the reference
+//     render.
+//
+// The 14 content cards of SPEC 4 are NOT drawn here; the grid geometry and
+// the empty card shells are, so the card layer only has to fill them.
+//
+// Drawing model: TWO pipelines, both from vulkan.qs.
+//   * createColorPipelineMS  -- per-vertex colour fills. Every rect, ring,
+//     dot, dash and shadow in the whole page lands in ONE vertex buffer and
+//     ONE draw.
+//   * createColorTexPipelineMS -- tinted atlas text, one buffer + one draw
+//     per font face. Faces are built at their TRUE pixel size (SPEC 2.2),
+//     not scaled down from one big atlas.
+// Fills are drawn first and text second, so glyphs always land on top of
+// the surfaces that carry them.
+//
+// Colour convention: helpers take ordinary sRGB bytes. The linear expansion
+// the _SRGB swapchain needs happens inside rgb8()/pushColorVtx(), so a draw
+// site never pre-converts.
+//
+// Imports stay ungated (bare grants): `vulkan1` resolves per target, and the
+// `x11` / `linux.libc` grants emit nothing on targets whose regions never
+// call them. All OS-specific CODE lives in #on regions; Windows is a
+// compile-only stub until the Win32-surface milestone.
+
+// ---- window ----------------------------------------------------------
+// The reference page is 1280 logical px wide (SPEC 2.3). 900 tall shows the
+// chrome plus the first card row and the head of the second.
+int WIN_W = 1280;
+int WIN_H = 900;
+int ACQUIRE_TIMEOUT = 3000000000;
+int FRAME_CAP = 200000;
+int WATCHDOG_FRAMES = 120000;
+int MSAA_WANT = 8;
+int EV_BUTTON_PRESS = 4;
+int EV_CLIENT = 33;
+int EV_MASK = 4;
+
+// ---- SPEC 1: palette --------------------------------------------------
+// 15 roles, both themes, alpha 255 everywhere. `code-bg` aliases surface-2
+// in both themes (SPEC 1.1/1.2). Module globals are read-only in Silver, so
+// the live palette lives in a fixed-length array whose ELEMENTS are stored
+// through the handle -- the same one-slot trick src/theme.sr uses.
+int ROLE_BG = 0;
+int ROLE_SURFACE = 1;
+int ROLE_SURFACE2 = 2;
+int ROLE_BG_BORDER = 3;
+int ROLE_SF_BORDER = 4;
+int ROLE_TEXT = 5;
+int ROLE_TEXT_DIM = 6;
+int ROLE_ACCENT = 7;
+int ROLE_ACCENT_HI = 8;
+int ROLE_ACCENT_INK = 9;
+int ROLE_DANGER = 10;
+int ROLE_WARN = 11;
+int ROLE_OK = 12;
+int ROLE_TRACK = 13;
+int ROLE_CODE_BG = 14;
+
+int[] PAL = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+int[] THEME_DARK = [0];
+
+void setThemeDark(bool dark) {
+    if (dark) {
+        THEME_DARK[0] = 1;
+        PAL[ROLE_BG] = rgb8(30, 30, 36);
+        PAL[ROLE_SURFACE] = rgb8(46, 46, 53);
+        PAL[ROLE_SURFACE2] = rgb8(37, 37, 44);
+        PAL[ROLE_BG_BORDER] = rgb8(60, 60, 68);
+        PAL[ROLE_SF_BORDER] = rgb8(65, 65, 74);
+        PAL[ROLE_TEXT] = rgb8(243, 243, 246);
+        PAL[ROLE_TEXT_DIM] = rgb8(155, 155, 164);
+        PAL[ROLE_ACCENT] = rgb8(47, 139, 242);
+        PAL[ROLE_ACCENT_HI] = rgb8(90, 165, 245);
+        PAL[ROLE_ACCENT_INK] = rgb8(255, 255, 255);
+        PAL[ROLE_DANGER] = rgb8(244, 110, 102);
+        PAL[ROLE_WARN] = rgb8(242, 207, 61);
+        PAL[ROLE_OK] = rgb8(56, 196, 94);
+        PAL[ROLE_TRACK] = rgb8(74, 74, 82);
+        PAL[ROLE_CODE_BG] = rgb8(37, 37, 44);
+    } else {
+        THEME_DARK[0] = 0;
+        PAL[ROLE_BG] = rgb8(239, 241, 244);
+        PAL[ROLE_SURFACE] = rgb8(255, 255, 255);
+        PAL[ROLE_SURFACE2] = rgb8(231, 233, 237);
+        PAL[ROLE_BG_BORDER] = rgb8(211, 214, 219);
+        PAL[ROLE_SF_BORDER] = rgb8(220, 223, 228);
+        PAL[ROLE_TEXT] = rgb8(32, 32, 39);
+        PAL[ROLE_TEXT_DIM] = rgb8(111, 111, 120);
+        PAL[ROLE_ACCENT] = rgb8(10, 108, 214);
+        PAL[ROLE_ACCENT_HI] = rgb8(53, 137, 227);
+        PAL[ROLE_ACCENT_INK] = rgb8(255, 255, 255);
+        PAL[ROLE_DANGER] = rgb8(245, 99, 89);
+        PAL[ROLE_WARN] = rgb8(240, 180, 41);
+        PAL[ROLE_OK] = rgb8(43, 184, 77);
+        PAL[ROLE_TRACK] = rgb8(208, 209, 216);
+        PAL[ROLE_CODE_BG] = rgb8(231, 233, 237);
+    }
+}
+
+bool themeIsDark() { return THEME_DARK[0] == 1; }
+
+int colBg() { return PAL[ROLE_BG]; }
+int colSurface() { return PAL[ROLE_SURFACE]; }
+int colSurface2() { return PAL[ROLE_SURFACE2]; }
+int colBgBorder() { return PAL[ROLE_BG_BORDER]; }
+int colSfBorder() { return PAL[ROLE_SF_BORDER]; }
+int colText() { return PAL[ROLE_TEXT]; }
+int colTextDim() { return PAL[ROLE_TEXT_DIM]; }
+int colAccent() { return PAL[ROLE_ACCENT]; }
+int colAccentHi() { return PAL[ROLE_ACCENT_HI]; }
+int colAccentInk() { return PAL[ROLE_ACCENT_INK]; }
+int colDanger() { return PAL[ROLE_DANGER]; }
+int colWarn() { return PAL[ROLE_WARN]; }
+int colOk() { return PAL[ROLE_OK]; }
+int colTrack() { return PAL[ROLE_TRACK]; }
+int colCodeBg() { return PAL[ROLE_CODE_BG]; }
+
+// Shadow alpha differs per theme (SPEC 1.1/1.2: .18 light, .55 dark).
+int shadowAlpha() {
+    if (themeIsDark()) { return 140; }
+    return 46;
+}
+
+// ---- SPEC 2.1: radii ---------------------------------------------------
+int RADIUS_WINDOW = 14;
+int RADIUS_CARD = 12;
+int RADIUS_SMALL = 7;
+int RADIUS_CHIP = 6;
+int RADIUS_STRIP = 9;
+// The Radius switcher re-skins every control with no per-control override.
+int[] RADIUS_SLOT = [8];
+int themeRadius() { return RADIUS_SLOT[0]; }
+
+// ---- SPEC 3: page geometry, all logical px ----------------------------
+int COL_X = 50;
+int COL_W = 1180;
+int MENU_Y = 28;
+int MENU_H = 44;
+int WINDOW_Y = 86;
+int WINDOW_H = 2411;
+int TITLEBAR_RULE_Y = 133;
+int TOOLBAR_RULE_Y = 190;
+int HEADER_BOTTOM = 190;
+int VP_X = 69;
+int VP_Y = 205;
+int VP_W = 1142;
+int VP_H = 73;
+int FOOTER_Y = 2511;
+int FOOTER_H = 81;
+int GALLERY_PAD_SIDE = 18;
+
+// Measured text baselines (SPEC 3; a CSS line box at line-height 1.45 puts
+// the baseline 0.3465 em below the box centre -- baselineIn() below -- but
+// the chrome rows are pinned to the numbers read off the reference render).
+int MENU_BASE = 55;
+int MENU_STATUS_BASE = 54;
+int TITLE_BASE = 114;
+int TITLE_CY = 110;
+int TB_LABEL_BASE = 165;
+int SEG_LABEL_BASE = 166;
+int SEG_STRIP_Y = 146;
+int SEG_STRIP_H = 32;
+int SEG_BTN_Y = 149;
+int SEG_BTN_H = 26;
+int VP_TITLE_BASE = 235;
+int VP_BODY_BASE = 257;
+
+// Gallery grid (SPEC 2.3: 3 columns of 371.33 in 1142, gap 14).
+int[] GRID_X = [69, 454, 840];
+int[] GRID_W = [372, 372, 371];
+int[] ROW_Y = [296, 619, 1096, 1602, 1922, 2298];
+int[] ROW_H = [309, 463, 492, 306, 362, 178];
+
+// ---- font faces --------------------------------------------------------
+// One atlas per (family, weight, size) at its TRUE pixel height: a 12 px
+// label built at 12 px is far crisper than the same run scaled down from a
+// 32 px atlas. FACE_* index every per-face array below.
+int FACE_R12 = 0;
+int FACE_R13 = 1;
+int FACE_R14 = 2;
+int FACE_B11 = 3;
+int FACE_B13 = 4;
+int FACE_B14 = 5;
+int FACE_M12 = 6;
+int FACE_COUNT = 7;
+int[] FACE_PX = [12, 13, 14, 11, 13, 14, 12];
+
+FontAtlas[] GATLAS = [];
+
+// ---- staging -----------------------------------------------------------
+// GBUF[0] is the fill staging (3 slots/vertex, stride 24); GBUF[1 + face] is
+// that face's text staging (4 slots/vertex, stride 32). GLEN mirrors them
+// with live vertex counts.
+int FILL_SLOTS = 196608;
+int FILL_CAP = 65536;
+int TEXT_SLOTS = 49152;
+int TEXT_CAP = 12288;
+int FILL_BYTES = 1572864;
+int TEXT_BYTES = 393216;
+
+int[][] GBUF = [];
+int[] GLEN = [0, 0, 0, 0, 0, 0, 0, 0];
+int[] GFB = [1280, 900];
+int[] DIRTY = [1];
+
+void allocStaging() {
+    GBUF.push(new int[FILL_SLOTS]);
+    for (int i = 0; i < FACE_COUNT; i++) {
+        GBUF.push(new int[TEXT_SLOTS]);
+    }
+}
+
+void resetScene() {
+    for (int i = 0; i < GLEN.length; i++) {
+        GLEN[i] = 0;
+    }
+}
+
+// ---- fill emitters -----------------------------------------------------
+void gfill(int x, int y, int w, int h, int rad, int col) {
+    int[] st = GBUF[0];
+    GLEN[0] = drawRoundRectFillCol(st, GLEN[0], FILL_CAP, GFB[0], GFB[1], x, y, w, h, rad, col);
+}
+
+// SPEC 1.3 border rule: an outline is a lighter shade of its own fill, so
+// every ring in the design is (borderRole, fillRole) from the same family.
+void gborder(int x, int y, int w, int h, int rad, int bcol, int body) {
+    int[] st = GBUF[0];
+    GLEN[0] = drawRoundRectBorderCol(st, GLEN[0], FILL_CAP, GFB[0], GFB[1], x, y, w, h, rad, bcol, body);
+}
+
+// SPEC 2.5: dy 12, blur 32 under the menu bar, window, footer and popups.
+void gshadow(int x, int y, int w, int h, int rad) {
+    int[] st = GBUF[0];
+    GLEN[0] = drawShadowCol(st, GLEN[0], FILL_CAP, GFB[0], GFB[1], x, y, w, h, rad, 12, 32, shadowAlpha(), 10);
+}
+
+void gDiagBar(double ax, double ay, double bx, double by, double ox, double oy, int col) {
+    int[] st = GBUF[0];
+    GLEN[0] = drawTriCol(st, GLEN[0], FILL_CAP, GFB[0], GFB[1], ax + ox, ay + oy, bx + ox, by + oy, bx - ox, by - oy, col);
+    GLEN[0] = drawTriCol(st, GLEN[0], FILL_CAP, GFB[0], GFB[1], ax + ox, ay + oy, bx - ox, by - oy, ax - ox, ay - oy, col);
+}
+
+// ---- text emitters -----------------------------------------------------
+int gtw(int face, string s) { return atlasTextWidth(GATLAS[face], s); }
+
+// One text run on a BASELINE (drawAtlasTextCol takes the line top, so the
+// ascent comes back out here). Long runs are chunked because the emitter
+// caps a single call at VK_ATLAS_TEXT_MAX_CHARS = 64 glyphs; advances are
+// integers, so width(a + b) == width(a) + width(b) and the split is
+// lossless. Returns the advance so inline runs compose.
+int gtext(int face, string s, int x, int base, int col) {
+    int[] st = GBUF[face + 1];
+    int top = base - GATLAS[face].ascent();
+    int n = s.length;
+    int i = 0;
+    int px = x;
+    while (i < n) {
+        int len = 48;
+        if (i + len > n) { len = n - i; }
+        string part = s.substring(i, len);
+        GLEN[face + 1] = drawAtlasTextCol(st, GLEN[face + 1], GATLAS[face], part, px, top, GFB[0], GFB[1], TEXT_CAP, col);
+        px += atlasTextWidth(GATLAS[face], part);
+        i += len;
+    }
+    return px - x;
+}
+
+int gtextC(int face, string s, int cx, int base, int col) {
+    return gtext(face, s, cx - gtw(face, s) / 2, base, col);
+}
+
+int gtextR(int face, string s, int rx, int base, int col) {
+    return gtext(face, s, rx - gtw(face, s), base, col);
+}
+
+// Baseline of a line-height-1.45 line box centred on cy (SPEC 2.2). Verified
+// against the reference: the 14 px menu row centred on y 50 lands at 55.
+int baselineIn(int cy, int sizePx) {
+    return cy + (sizePx * 3465 + 5000) / 10000;
+}
+
+// The atlas alphabet is ASCII 32..126, so the punctuation the reference uses
+// outside it is drawn as geometry instead of substituted with a lookalike.
+// Each returns the glyph advance so runs still compose.
+
+// U+2014 EM DASH: a 0.94 em bar 0.28 em above the baseline, 1 em advance.
+int gEmDash(int x, int base, int size, int col) {
+    int w = (size * 94) / 100;
+    int t = (size * 5 + 50) / 100;
+    if (t < 1) { t = 1; }
+    gfill(x + (size - w) / 2, base - (size * 28) / 100, w, t, 0, col);
+    return size;
+}
+
+// U+2013 EN DASH: half-width bar, 0.556 em advance.
+int gEnDash(int x, int base, int size, int col) {
+    int adv = (size * 556 + 500) / 1000;
+    int w = (size * 50) / 100;
+    int t = (size * 5 + 50) / 100;
+    if (t < 1) { t = 1; }
+    gfill(x + (adv - w) / 2, base - (size * 28) / 100, w, t, 0, col);
+    return adv;
+}
+
+// U+00B7 MIDDLE DOT: the separator every card title uses.
+int gMiddot(int x, int base, int size, int col) {
+    int adv = (size * 278 + 500) / 1000;
+    int d = (size * 14 + 50) / 100;
+    if (d < 2) { d = 2; }
+    gfill(x + (adv - d) / 2, base - (size * 31) / 100 - d / 2, d, d, d / 2, col);
+    return adv;
+}
+
+// U+00D7 MULTIPLICATION SIGN: two crossed bars, for the window close button.
+int gTimes(int x, int base, int size, int col) {
+    int adv = (size * 584 + 500) / 1000;
+    double ds = size;
+    double dx = x;
+    double dadv = adv;
+    double h = ds * 0.21;
+    double t = ds * 0.085;
+    if (t < 1.0) { t = 1.0; }
+    double cx = dx + dadv / 2.0;
+    double cy = base - ds * 0.26;
+    double o = t * 0.35355339;
+    gDiagBar(cx - h, cy - h, cx + h, cy + h, o, 0.0 - o, col);
+    gDiagBar(cx - h, cy + h, cx + h, cy - h, o, o, col);
+    return adv;
+}
+
+// ---- SPEC 8.1 blocker: inline `code` chips -----------------------------
+// Roughly 60 strings in this gallery are a sentence with a differently
+// styled sub-run: a mono 12 px chip on `code-bg` inside a `bg-border` ring
+// (the one deliberate exception to the border rule, SPEC 1.3), 18 px tall,
+// padding 1/6 plus 1 px of border, r 6. Measuring first with
+// atlasTextWidth() is what makes a mixed-style line composable: every
+// helper here returns its advance, so a caller just accumulates x.
+int codeChipWidth(string s) {
+    return gtw(FACE_M12, s) + 14;
+}
+
+int codeChip(int x, int base, string s) {
+    int w = codeChipWidth(s);
+    gborder(x, base - 13, w, 18, RADIUS_CHIP, colBgBorder(), colCodeBg());
+    gtext(FACE_M12, s, x + 7, base, colText());
+    return w;
+}
+
+// ---- SPEC 8.3 blocker: word wrap ---------------------------------------
+// Card subtitles, hints, the Box demo and the footer all wrap to 2-3 lines
+// at their measured widths. Greedy fit, measured in real atlas advances.
+string[] wrapText(int face, string s, int maxW) {
+    string[] lines = [];
+    string cur = "";
+    string word = "";
+    int n = s.length;
+    for (int i = 0; i <= n; i++) {
+        string ch = " ";
+        if (i < n) { ch = s[i]; }
+        if (ch == " ") {
+            if (word != "") {
+                string cand = word;
+                if (cur != "") { cand = cur + " " + word; }
+                if (gtw(face, cand) > maxW) {
+                    if (cur == "") {
+                        cur = cand;
+                    } else {
+                        lines.push(cur);
+                        cur = word;
+                    }
+                } else {
+                    cur = cand;
+                }
+                word = "";
+            }
+        } else {
+            word = word + ch;
+        }
+    }
+    if (cur != "") { lines.push(cur); }
+    return lines;
+}
+
+// Draw a wrapped paragraph from its first baseline down; `step` is the line
+// pitch (1.45 x size, rounded). Returns the baseline the next line would use.
+int gparagraph(int face, string s, int x, int base, int maxW, int step, int col) {
+    string[] lines = wrapText(face, s, maxW);
+    int y = base;
+    for (int i = 0; i < lines.length; i++) {
+        gtext(face, lines[i], x, y, col);
+        y += step;
+    }
+    return y;
+}
+
+// ---- SPEC 4: card shell ------------------------------------------------
+// Identical for all 14 cards: FILL surface, 1 px sf-border ring (a lighter
+// shade of its own fill, SPEC 1.3 / S5), r 12, padding 14 top / 16 sides /
+// 16 bottom.
+int CARD_PAD_TOP = 14;
+int CARD_PAD_SIDE = 16;
+int CARD_PAD_BOT = 16;
+
+void card(int x, int y, int w, int h) {
+    gborder(x, y, w, h, RADIUS_CARD, colSfBorder(), colSurface());
+}
+
+int cardX(int col) { return GRID_X[col]; }
+int cardW(int col) { return GRID_W[col]; }
+int cardContentX(int col) { return GRID_X[col] + CARD_PAD_SIDE; }
+int cardContentW(int col) { return GRID_W[col] - CARD_PAD_SIDE * 2; }
+
+// Baselines measured off the reference (card 1 sits at y 296: title 324,
+// subtitle 344, first content row 361).
+int cardTitleBase(int y) { return y + 28; }
+int cardSubBase(int y) { return y + 48; }
+int cardContentTop(int y) { return y + 65; }
+
+// Card title: 13 px, class names at weight 700 in `text`. Returns advance.
+int cardTitle(int x, int base, string s) {
+    return gtext(FACE_B13, s, x, base, colText());
+}
+
+// Connective punctuation inside a title stays weight 400.
+int cardTitleThin(int x, int base, string s) {
+    return gtext(FACE_R13, s, x, base, colText());
+}
+
+// Card subtitle / hint: 12 px in `text-dim`.
+int cardCaption(int x, int base, string s) {
+    return gtext(FACE_R12, s, x, base, colTextDim());
+}
+
+int cardCaptionWrapped(int x, int base, int maxW, string s) {
+    return gparagraph(FACE_R12, s, x, base, maxW, 17, colTextDim());
+}
+
+// ---- SPEC 3.1: menu bar -------------------------------------------------
+string[] MENU_ITEMS = ["File", "Edit", "View", "Window"];
+
+void drawMenuBar() {
+    gshadow(COL_X, MENU_Y, COL_W, MENU_H, RADIUS_CARD);
+    gborder(COL_X, MENU_Y, COL_W, MENU_H, RADIUS_CARD, colSfBorder(), colSurface());
+
+    // Brand: 10 dia accent dot at x 65..75, 6 px gap, wordmark 14/700.
+    gfill(65, 45, 10, 10, 5, colAccent());
+    int x = 81;
+    x += gtext(FACE_B14, "Silver", x, MENU_BASE, colText());
+    // 8 px brand margin + 4 px item gap + 10 px item padding.
+    x += 22;
+    for (int i = 0; i < MENU_ITEMS.length; i++) {
+        x += gtext(FACE_R14, MENU_ITEMS[i], x, MENU_BASE, colText());
+        x += 24;
+    }
+
+    // Status cluster, right-aligned on x 1215, gap 12, 13 px `text-dim`.
+    int rx = 1215;
+    int wClock = gtw(FACE_R13, "09:41");
+    gtext(FACE_R13, "09:41", rx - wClock, MENU_STATUS_BASE, colTextDim());
+    int batX = rx - wClock - 12 - 26;
+    gborder(batX, 44, 26, 12, 4, colTextDim(), colSurface());
+    gfill(batX + 2, 46, 20, 8, 2, colOk());
+    int wPct = gtw(FACE_R13, "100%");
+    int pctX = batX - 6 - wPct;
+    gtext(FACE_R13, "100%", pctX, MENU_STATUS_BASE, colTextDim());
+    gtextR(FACE_R13, "Wi-Fi", pctX - 12, MENU_STATUS_BASE, colTextDim());
+}
+
+// ---- SPEC 3.2: window frame + title bar --------------------------------
+// 0 = Left, 1 = Center, 2 = Right; the Title switcher re-anchors the block
+// inside the title bar's flexible middle column.
+int[] TITLE_ALIGN = [1];
+
+void drawWindowButton(int x, int w, int glyph) {
+    gborder(x, 97, w, 26, RADIUS_SMALL, colSfBorder(), colSurface2());
+    int cx = x + w / 2;
+    int base = baselineIn(110, 12);
+    if (glyph == 0) {
+        gEnDash(cx - 3, base, 12, colTextDim());
+    } else {
+        if (glyph == 1) {
+            gtextC(FACE_R12, "+", cx, base, colTextDim());
+        } else {
+            gTimes(cx - 3, base, 12, colTextDim());
+        }
+    }
+}
+
+void drawWindowFrame() {
+    gshadow(COL_X, WINDOW_Y, COL_W, WINDOW_H, RADIUS_WINDOW);
+    gborder(COL_X, WINDOW_Y, COL_W, WINDOW_H, RADIUS_WINDOW, colBgBorder(), colBg());
+
+    // Title bar + toolbar are one `surface` block: rounded at the top where
+    // it meets the window frame, square at the bottom where the 1 px
+    // sf-border rule runs the full width.
+    int hx = COL_X + 1;
+    int hw = COL_W - 2;
+    gfill(hx, 87, hw, 26, 13, colSurface());
+    gfill(hx, 100, hw, HEADER_BOTTOM - 100, 0, colSurface());
+    gfill(hx, TITLEBAR_RULE_Y, hw, 1, 0, colSfBorder());
+    gfill(hx, TOOLBAR_RULE_Y, hw, 1, 0, colSfBorder());
+
+    // Traffic lights: 12 dia, gap 8, first centre x 71, centre y 110.
+    gfill(65, 104, 12, 12, 6, colDanger());
+    gfill(85, 104, 12, 12, 6, colWarn());
+    gfill(105, 104, 12, 12, 6, colOk());
+
+    // Centre block: 18 x 18 r 5 app icon + 8 px gap + 13.5/600 title.
+    string head = "Silver App ";
+    string tail = " controls gallery";
+    int textW = gtw(FACE_B13, head) + 13 + gtw(FACE_B13, tail);
+    int blockW = 18 + 8 + textW;
+    int bx = 640 - blockW / 2;
+    if (TITLE_ALIGN[0] == 0) { bx = 154; }
+    if (TITLE_ALIGN[0] == 2) { bx = 1125 - blockW; }
+    gfill(bx, 101, 18, 18, 5, colAccent());
+    gtextC(FACE_B11, "S", bx + 9, baselineIn(110, 11), colAccentInk());
+    int tx = bx + 26;
+    tx += gtext(FACE_B13, head, tx, TITLE_BASE, colText());
+    tx += gEmDash(tx, TITLE_BASE, 13, colText());
+    gtext(FACE_B13, tail, tx, TITLE_BASE, colText());
+
+    // Window actions, right-aligned on x 1215, gap 6 (SPEC 3.2).
+    drawWindowButton(1123, 26, 0);
+    drawWindowButton(1155, 27, 1);
+    drawWindowButton(1188, 27, 2);
+}
+
+// ---- SPEC 3.2: toolbar switchers ---------------------------------------
+// Four segmented groups. Strip x-origins, label x-origins and per-segment
+// widths are the numbers measured off the reference render, so the pressed
+// segment lands exactly where SPEC 3.2 says it does (Home 107..165,
+// Light 367..419, "8" 605..636, Center 822..884).
+string[] TB_LABELS = ["View", "Theme", "Radius", "Title"];
+int[] TB_LABEL_X = [69, 318, 493, 738];
+int[] TB_STRIP_X = [104, 364, 536, 770];
+string[] SEG_TEXT = ["Home", "Settings", "About", "Light", "Dark", "0", "4", "8", "10", "16", "Left", "Center", "Right"];
+int[] SEG_W = [58, 69, 59, 52, 51, 31, 31, 31, 38, 39, 47, 62, 54];
+int[] SEG_FIRST = [0, 3, 5, 10, 13];
+int[] SEG_SEL = [0, 0, 2, 1];
+int[] RADIUS_VALUES = [0, 4, 8, 10, 16];
+
+int segStripWidth(int g) {
+    int s0 = SEG_FIRST[g];
+    int s1 = SEG_FIRST[g + 1];
+    int total = 6 + (s1 - s0 - 1) * 2;
+    for (int i = s0; i < s1; i++) {
+        total += SEG_W[i];
+    }
+    return total;
+}
+
+void drawSegGroup(int g) {
+    gtext(FACE_R12, TB_LABELS[g], TB_LABEL_X[g], TB_LABEL_BASE, colTextDim());
+    int sx = TB_STRIP_X[g];
+    gborder(sx, SEG_STRIP_Y, segStripWidth(g), SEG_STRIP_H, RADIUS_STRIP, colSfBorder(), colSurface2());
+    int s0 = SEG_FIRST[g];
+    int s1 = SEG_FIRST[g + 1];
+    int x = sx + 3;
+    for (int i = s0; i < s1; i++) {
+        int w = SEG_W[i];
+        if (SEG_SEL[g] == i - s0) {
+            gborder(x, SEG_BTN_Y, w, SEG_BTN_H, RADIUS_SMALL, colSfBorder(), colSurface());
+        }
+        gtextC(FACE_R13, SEG_TEXT[i], x + w / 2, SEG_LABEL_BASE, colText());
+        x += w + 2;
+    }
+}
+
+void drawToolbar() {
+    // SPEC 3.2 caveat: the pressed Theme segment follows the LIVE theme, not
+    // the frozen state the reference PNG was captured in.
+    SEG_SEL[1] = THEME_DARK[0];
+    for (int g = 0; g < 4; g++) {
+        drawSegGroup(g);
+    }
+}
+
+// ---- SPEC 3.3: view-pane strip -----------------------------------------
+void drawViewPaneHome() {
+    int x = VP_X + 16;
+    x += gtext(FACE_B14, "Home ", x, VP_TITLE_BASE, colText());
+    x += codeChip(x, VP_TITLE_BASE, "GuiView(0, 0, 800, 600)");
+    x += gtext(FACE_B14, " ", x, VP_TITLE_BASE, colText());
+    x += gEmDash(x, VP_TITLE_BASE, 14, colText());
+    x += gtext(FACE_B14, " ", x, VP_TITLE_BASE, colText());
+    codeChip(x, VP_TITLE_BASE, "win.showView(home)");
+
+    int b = VP_X + 16;
+    b += gtext(FACE_R13, "Control base (", b, VP_BODY_BASE, colTextDim());
+    b += codeChip(b, VP_BODY_BASE, "control.sr");
+    b += gtext(FACE_R13, "): x/y/width/height, visible, enabled, parent/children. ", b, VP_BODY_BASE, colTextDim());
+    b += codeChip(b, VP_BODY_BASE, "GuiApp.run()");
+    b += gtext(FACE_R13, " pumps frames; ", b, VP_BODY_BASE, colTextDim());
+    b += codeChip(b, VP_BODY_BASE, "detectSystemTheme()");
+    gtext(FACE_R13, " runs once at start, then everything is data-driven.", b, VP_BODY_BASE, colTextDim());
+}
+
+void drawViewPaneSettings() {
+    int x = VP_X + 16;
+    x += gtext(FACE_B14, "Settings ", x, VP_TITLE_BASE, colText());
+    x += gEmDash(x, VP_TITLE_BASE, 14, colText());
+    gtext(FACE_B14, " state belongs to the view, switching back restores it", x, VP_TITLE_BASE, colText());
+    gtext(FACE_R13, "Views never own surfaces. Pick a theme or radius above, flip to Home, flip back: the panes keep their state.", VP_X + 16, VP_BODY_BASE, colTextDim());
+}
+
+void drawViewPaneAbout() {
+    int x = VP_X + 16;
+    x += gtext(FACE_B14, "About ", x, VP_TITLE_BASE, colText());
+    x += gEmDash(x, VP_TITLE_BASE, 14, colText());
+    x += gtext(FACE_B14, " one bundle ", x, VP_TITLE_BASE, colText());
+    x += codeChip(x, VP_TITLE_BASE, "build/gui.qs");
+    x += gtext(FACE_B14, ", module ", x, VP_TITLE_BASE, colText());
+    codeChip(x, VP_TITLE_BASE, "gui");
+
+    int b = VP_X + 16;
+    b += gtext(FACE_R13, "Consumers write ", b, VP_BODY_BASE, colTextDim());
+    b += codeChip(b, VP_BODY_BASE, "import * from gui;");
+    gtext(FACE_R13, " All pixels are vulkan.qs draws; no OS-native button, edit, list or dialog is ever instantiated.", b, VP_BODY_BASE, colTextDim());
+}
+
+void drawViewPane() {
+    gborder(VP_X, VP_Y, VP_W, VP_H, RADIUS_CARD, colSfBorder(), colSurface());
+    int pane = SEG_SEL[0];
+    if (pane == 0) {
+        drawViewPaneHome();
+    } else {
+        if (pane == 1) {
+            drawViewPaneSettings();
+        } else {
+            drawViewPaneAbout();
+        }
+    }
+}
+
+// ---- SPEC 4: the card grid ---------------------------------------------
+// Shells only. Rows are stretched to their tallest card (SPEC 3), so the
+// row heights are data; the content layer fills each shell from
+// cardContentX()/cardContentTop().
+void drawCardGrid() {
+    for (int r = 0; r < ROW_Y.length; r++) {
+        if (ROW_Y[r] < GFB[1]) {
+            int cols = 3;
+            if (r == 3) { cols = 1; }
+            for (int c = 0; c < cols; c++) {
+                int w = GRID_W[c];
+                if (cols == 1) { w = VP_W; }
+                card(GRID_X[c], ROW_Y[r], w, ROW_H[r]);
+            }
+        }
+    }
+}
+
+// ---- SPEC 7: footer ----------------------------------------------------
+void drawFooter() {
+    gshadow(COL_X, FOOTER_Y, COL_W, FOOTER_H, RADIUS_CARD);
+    gborder(COL_X, FOOTER_Y, COL_W, FOOTER_H, RADIUS_CARD, colSfBorder(), colSurface());
+    int x = COL_X + 16;
+    int base = FOOTER_Y + 26;
+    gtext(FACE_B13, "Opaque-mac notes.", x, base, colText());
+    gparagraph(FACE_R12, "Shapes follow macOS 26 Tahoe (rounded cards, traffic lights, pill switches, SF stack); fills stay fully opaque like Ubuntu Yaru - no blur, no translucency, so the same pixels ship on every OS.", x, base + 19, COL_W - 32, 18, colTextDim());
+}
+
+// ---- the frame ---------------------------------------------------------
+void buildScene() {
+    resetScene();
+    gfill(0, 0, GFB[0], GFB[1], 0, colBg());
+    drawMenuBar();
+    drawWindowFrame();
+    drawToolbar();
+    drawViewPane();
+    drawCardGrid();
+    drawFooter();
+}
+
+// ---- hit testing -------------------------------------------------------
+bool inBox(int px, int py, int x, int y, int w, int h) {
+    if (px < x) { return false; }
+    if (py < y) { return false; }
+    if (px >= x + w) { return false; }
+    if (py >= y + h) { return false; }
+    return true;
+}
+
+// Toolbar switchers are live: View swaps the pane, Theme repaints the whole
+// page from the other palette, Radius re-skins, Title re-anchors.
+void clickToolbar(int px, int py) {
+    for (int g = 0; g < 4; g++) {
+        int s0 = SEG_FIRST[g];
+        int s1 = SEG_FIRST[g + 1];
+        int x = TB_STRIP_X[g] + 3;
+        for (int i = s0; i < s1; i++) {
+            int w = SEG_W[i];
+            if (inBox(px, py, x, SEG_BTN_Y, w, SEG_BTN_H)) {
+                int sel = i - s0;
+                SEG_SEL[g] = sel;
+                if (g == 1) { setThemeDark(sel == 1); }
+                if (g == 2) { RADIUS_SLOT[0] = RADIUS_VALUES[sel]; }
+                if (g == 3) { TITLE_ALIGN[0] = sel; }
+                DIRTY[0] = 1;
+                printline("switch " + TB_LABELS[g] + " -> " + SEG_TEXT[i]);
+            }
+            x += w + 2;
+        }
+    }
+}
+
+int[] ST_CLOSED = [0];
+
+void drainEvents(int dpy, int win, int delAtom) {
+    #on LINUX
+    int[] ev = new int[32];
+    int pend = XPending(dpy);
+    int guard = 0;
+    while (pend > 0) {
+        if (guard >= 64) { break; }
+        XNextEvent(dpy, ev);
+        int etype = ev[0] & 0xFFFFFFFF;
+        if (etype == EV_BUTTON_PRESS) {
+            int ex = ev[8] & 0xFFFFFFFF;
+            int ey = (ev[8] >> 32) & 0xFFFFFFFF;
+            int ebtn = (ev[10] >> 32) & 0xFFFFFFFF;
+            if (ebtn == 1) {
+                clickToolbar(ex, ey);
+                if (inBox(ex, ey, 1188, 97, 27, 26)) {
+                    ST_CLOSED[0] = 1;
+                    printline("close: window button");
+                }
+            }
+        } else {
+            if (etype == EV_CLIENT) {
+                if (ev[7] == delAtom) {
+                    ST_CLOSED[0] = 1;
+                    printline("close: WM_DELETE_WINDOW");
+                }
+            }
+        }
+        guard++;
+        pend = XPending(dpy);
+    }
+    #off
+}
+
+void nap(int ms) {
+    #on LINUX
+    if (ms < 0) { return; }
+    int[] ts = new int[2];
+    ts[0] = ms / 1000;
+    ts[1] = (ms % 1000) * 1000000;
+    int[] rem = new int[2];
+    nanosleep(ts, rem);
+    #off
+}
+
+// ---- swapchain helpers (same picks as examples/color_demo) -------------
+int pickFormat(int[] pairs) {
+    for (int i = 0; i < pairs.length / 2; i++) {
+        if (pairs[i * 2] == 50 && pairs[i * 2 + 1] == 0) { return i; }
+    }
+    for (int i = 0; i < pairs.length / 2; i++) {
+        if (pairs[i * 2] == 44 && pairs[i * 2 + 1] == 0) { return i; }
+    }
+    return 0;
+}
+
+int pickMode(int[] modes) {
+    for (int i = 0; i < modes.length; i++) {
+        if (modes[i] == 2) { return 2; }
+    }
+    for (int i = 0; i < modes.length; i++) {
+        if (modes[i] == 1) { return 1; }
+    }
+    if (modes.length > 0) { return modes[0]; }
+    return 2;
+}
+
+int pickAlpha(int supported) {
+    if ((supported & 1) != 0) { return 1; }
+    if ((supported & 2) != 0) { return 2; }
+    if ((supported & 4) != 0) { return 4; }
+    if ((supported & 8) != 0) { return 8; }
+    return 1;
+}
+
+// Body copy needs the REGULAR cut: fontPathScore deliberately ranks a bold
+// face first, which is wrong for everything but a heading.
+string faceWant(int face) {
+    if (face == FACE_M12) { return "LiberationMono-Regular.ttf"; }
+    if (face == FACE_B11) { return "LiberationSans-Bold.ttf"; }
+    if (face == FACE_B13) { return "LiberationSans-Bold.ttf"; }
+    if (face == FACE_B14) { return "LiberationSans-Bold.ttf"; }
+    return "LiberationSans-Regular.ttf";
+}
+
+string faceFallback(int face) {
+    if (face == FACE_M12) { return "DejaVuSansMono.ttf"; }
+    if (face == FACE_B11) { return "DejaVuSans-Bold.ttf"; }
+    if (face == FACE_B13) { return "DejaVuSans-Bold.ttf"; }
+    if (face == FACE_B14) { return "DejaVuSans-Bold.ttf"; }
+    return "DejaVuSans.ttf";
+}
+
+// Self-test that runs before any Vulkan object exists: proves the atlases
+// carry real metrics and that the wrap + chip helpers measure in them.
+void reportHelpers() {
+    for (int i = 0; i < FACE_COUNT; i++) {
+        printline("face" + i + " px=" + FACE_PX[i] + " valid=" + GATLAS[i].valid() + " ascent=" + GATLAS[i].ascent() + " skips=" + GATLAS[i].compoundSkips());
+    }
+    printline("seg strips: " + segStripWidth(0) + " " + segStripWidth(1) + " " + segStripWidth(2) + " " + segStripWidth(3) + "  (spec 196 111 184 173)");
+    printline("chip GuiView(0, 0, 800, 600) = " + codeChipWidth("GuiView(0, 0, 800, 600)") + " (ref 178)");
+    printline("chip control.sr = " + codeChipWidth("control.sr") + " (ref 84)");
+    string[] w = wrapText(FACE_R12, "Shapes follow macOS 26 Tahoe (rounded cards, traffic lights, pill switches, SF stack); fills stay fully opaque like Ubuntu Yaru - no blur, no translucency, so the same pixels ship on every OS.", 1148);
+    printline("wrapText -> " + w.length + " lines");
+    for (int i = 0; i < w.length; i++) {
+        printline("  [" + gtw(FACE_R12, w[i]) + "px] " + w[i]);
+    }
+}
+
+int runGallery() {
+    int code = 0;
+    #on LINUX
+    setThemeDark(false);
+    allocStaging();
+
+    string[] roots = ["/usr/share/fonts"];
+    for (int i = 0; i < FACE_COUNT; i++) {
+        string[] wants = [faceWant(i), faceFallback(i)];
+        string path = findSystemFontPreferred(roots, "/", wants);
+        byte[] bytes = readFontFile(path);
+        GATLAS.push(buildFontAtlasAt(bytes, FACE_PX[i]));
+        printline("face" + i + ": " + path);
+    }
+    reportHelpers();
+
+    int dpy = XOpenDisplay(null);
+    if (dpy == 0) {
+        printline("gallery: no X display (is DISPLAY set?)");
+        return 1;
+    }
+    int root = XDefaultRootWindow(dpy);
+    int win = XCreateSimpleWindow(dpy, root, 40, 40, WIN_W, WIN_H, 1, 0, 16777215);
+    if (win == 0) {
+        printline("gallery: XCreateSimpleWindow failed");
+        XCloseDisplay(dpy);
+        return 1;
+    }
+    XSelectInput(dpy, win, EV_MASK);
+    int delAtom = XInternAtom(dpy, "WM_DELETE_WINDOW", 0);
+    int[] protos = new int[2];
+    protos[0] = delAtom;
+    XSetWMProtocols(dpy, win, protos, 1);
+    XStoreName(dpy, win, "Silver App - controls gallery");
+    XMapWindow(dpy, win);
+    XFlush(dpy);
+    printline("window mapped " + WIN_W + "x" + WIN_H);
+
+    Instance inst;
+    Surface surf;
+    PhysicalDevice gpu;
+    Device dev;
+    Queue q;
+    Swapchain swap;
+    RenderPass rp;
+    ColorAttachment msaaBuf;
+    PipelineLayout layout;
+    PipelineLayout texLayout;
+    Pipeline fillPipe;
+    Pipeline textPipe;
+    ShaderModule cVert;
+    ShaderModule cFrag;
+    ShaderModule ctVert;
+    ShaderModule ctFrag;
+    Buffer fillBuf;
+    DeviceMemory fillMem;
+    Buffer stgBuf;
+    DeviceMemory stgMem;
+    CommandPool pool;
+    Semaphore semA;
+    Semaphore semB;
+    Fence frameFence;
+    ImageView[] views = [];
+    Framebuffer[] fbs = [];
+    FontTexture[] ftex = [];
+    Buffer[] tbuf = [];
+    DeviceMemory[] tmem = [];
+    int swapW = 0;
+    int swapH = 0;
+    int family = -1;
+    int msaa = 1;
+
+    string[] wexts = ["VK_KHR_surface", "VK_KHR_xlib_surface"];
+    inst = createInstanceWithExtensions(wexts);
+    if (!inst.valid()) {
+        printline("createInstance failed: " + resultMessage(inst.code()));
+        code = 1;
+    }
+
+    if (code == 0) {
+        surf = createXlibSurface(inst.handle(), dpy, win);
+        if (!surf.valid()) {
+            printline("surface failed: " + resultMessage(surf.code()));
+            code = 1;
+        }
+    }
+
+    if (code == 0) {
+        int gpuScore = 0;
+        for (int i = 0; i < inst.deviceCount(); i++) {
+            PhysicalDevice g = inst.deviceAt(i);
+            int gf = g.presentFamily(surf.handle());
+            if (gf >= 0) {
+                int score = 1;
+                if (g.deviceType() == 1) { score = 2; }
+                if (g.deviceType() == 2) { score = 3; }
+                if (score > gpuScore) {
+                    gpuScore = score;
+                    gpu = g;
+                    family = gf;
+                }
+            }
+        }
+        if (family < 0) {
+            printline("no present-capable graphics family");
+            code = 1;
+        } else {
+            msaa = gpu.bestColorSamples(MSAA_WANT);
+            printline("gpu: " + gpu.name() + " family=" + family + " msaa=" + msaa + "x");
+        }
+    }
+
+    if (code == 0) {
+        string[] dexts = ["VK_KHR_swapchain"];
+        dev = gpu.createDeviceWithExtensions(family, dexts);
+        if (dev.valid()) {
+            q = dev.queue(family, 0);
+            if (!q.valid()) {
+                printline("queue invalid");
+                code = 1;
+            }
+        } else {
+            printline("createDevice failed: " + resultMessage(dev.code()));
+            code = 1;
+        }
+    }
+
+    if (code == 0) {
+        SurfaceCaps caps = gpu.surfaceCaps(surf.handle());
+        int[] pairs = gpu.surfaceFormats(surf.handle());
+        int[] modes = gpu.surfacePresentModes(surf.handle());
+        if (pairs.length < 2 || modes.length < 1) {
+            printline("no surface formats or present modes");
+            code = 1;
+        }
+        if (code == 0) {
+            int fi = pickFormat(pairs);
+            int fmt = pairs[fi * 2];
+            int cs = pairs[fi * 2 + 1];
+            int mode = pickMode(modes);
+            int count = caps.minImageCount() + 1;
+            if (caps.maxImageCount() > 0 && count > caps.maxImageCount()) { count = caps.maxImageCount(); }
+            int ew = caps.extentW();
+            int eh = caps.extentH();
+            if (ew == 4294967295) {
+                ew = WIN_W;
+                eh = WIN_H;
+                if (ew < caps.minW()) { ew = caps.minW(); }
+                if (eh < caps.minH()) { eh = caps.minH(); }
+                if (ew > caps.maxW()) { ew = caps.maxW(); }
+                if (eh > caps.maxH()) { eh = caps.maxH(); }
+            }
+            swap = createSwapchain(dev.handle(), surf.handle(), count, fmt, cs, ew, eh, caps.currentTransform(), pickAlpha(caps.compositeAlpha()), mode);
+            if (swap.valid()) {
+                swapW = ew;
+                swapH = eh;
+                GFB[0] = ew;
+                GFB[1] = eh;
+                printline("swapchain " + ew + "x" + eh + " images=" + swap.imageCount());
+            } else {
+                printline("createSwapchain failed: " + resultMessage(swap.code()));
+                code = 1;
+            }
+        }
+    }
+
+    if (code == 0) {
+        int[] imgs = swap.images();
+        for (int i = 0; i < imgs.length; i++) {
+            ImageView v = createImageView(dev.handle(), imgs[i], swap.format());
+            if (v.valid()) {
+                views.push(v);
+            } else {
+                printline("image view failed: " + resultMessage(v.code()));
+                code = 1;
+            }
+        }
+    }
+
+    if (code == 0) {
+        rp = createColorRenderPassMS(dev.handle(), swap.format(), msaa);
+        msaaBuf = createColorAttachment(dev.handle(), gpu.handle(), swap.format(), swapW, swapH, msaa);
+        if (rp.valid() && msaaBuf.valid()) {
+            printline("msaa render pass ok");
+        } else {
+            printline("render pass / msaa buffer failed: " + resultMessage(rp.code()) + " / " + resultMessage(msaaBuf.code()));
+            code = 1;
+        }
+    }
+
+    if (code == 0) {
+        for (int i = 0; i < views.length; i++) {
+            Framebuffer fb = createFramebufferMS(dev.handle(), rp.handle(), msaaBuf.view(), views[i].handle(), swapW, swapH);
+            if (fb.valid()) {
+                fbs.push(fb);
+            } else {
+                printline("framebuffer failed: " + resultMessage(fb.code()));
+                code = 1;
+            }
+        }
+    }
+
+    if (code == 0) {
+        cVert = createColorVertShader(dev.handle());
+        cFrag = createColorFragShader(dev.handle());
+        layout = createPipelineLayout(dev.handle());
+        if (cVert.valid() && cFrag.valid() && layout.valid()) {
+            fillPipe = createColorPipelineMS(dev.handle(), layout.handle(), rp.handle(), cVert.handle(), cFrag.handle(), swapW, swapH, msaa);
+            if (!fillPipe.valid()) {
+                printline("fill pipeline failed: " + resultMessage(fillPipe.code()));
+                code = 1;
+            }
+        } else {
+            printline("fill shaders/layout failed");
+            code = 1;
+        }
+    }
+
+    if (code == 0) {
+        fillBuf = createBuffer(dev.handle(), FILL_BYTES, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+        if (fillBuf.valid()) {
+            int ti = gpu.hostCoherentType(fillBuf.reqBits());
+            fillMem = allocMemory(dev.handle(), fillBuf.reqSize(), ti);
+            if (fillMem.valid()) {
+                fillMem.bind(fillBuf.handle());
+            } else {
+                printline("fill memory failed: " + resultMessage(fillMem.code()));
+                code = 1;
+            }
+        } else {
+            printline("fill buffer failed: " + resultMessage(fillBuf.code()));
+            code = 1;
+        }
+    }
+
+    // One 512x512 R8 atlas texture per face. The staging buffer is reused
+    // across the uploads; FontTexture exposes image(), NOT handle().
+    if (code == 0) {
+        stgBuf = createBuffer(dev.handle(), 262144, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+        int sti = gpu.hostCoherentType(stgBuf.reqBits());
+        stgMem = allocMemory(dev.handle(), stgBuf.reqSize(), sti);
+        stgMem.bind(stgBuf.handle());
+        CommandPool up = createCommandPool(dev.handle(), family);
+        for (int i = 0; i < FACE_COUNT; i++) {
+            FontTexture ft = createFontTexture(dev.handle(), gpu.handle(), 512, 512);
+            if (!ft.valid() || !GATLAS[i].valid()) {
+                printline("atlas texture " + i + " failed");
+                code = 1;
+            }
+            int sp = stgMem.map(stgBuf.reqSize());
+            if (sp != 0) {
+                memcpy(sp, GATLAS[i].pixels(), 262144);
+                stgMem.unmap();
+            }
+            int urc = uploadFontTexture(dev.handle(), up.handle(), q.handle(), ft.image(), stgBuf.handle(), 512, 512);
+            if (urc != 0) {
+                printline("atlas upload " + i + " rc=" + urc);
+                code = 1;
+            }
+            ftex.push(ft);
+            Buffer tb = createBuffer(dev.handle(), TEXT_BYTES, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+            int tti = gpu.hostCoherentType(tb.reqBits());
+            DeviceMemory tm = allocMemory(dev.handle(), tb.reqSize(), tti);
+            tm.bind(tb.handle());
+            tbuf.push(tb);
+            tmem.push(tm);
+        }
+        up.destroy();
+        printline("atlas textures: " + ftex.length);
+    }
+
+    if (code == 0) {
+        texLayout = createTexturedPipelineLayout(dev.handle(), ftex[0].setLayout());
+        ctVert = createColorTexVertShader(dev.handle());
+        ctFrag = createColorTexFragShader(dev.handle());
+        if (texLayout.valid() && ctVert.valid() && ctFrag.valid()) {
+            textPipe = createColorTexPipelineMS(dev.handle(), texLayout.handle(), rp.handle(), ctVert.handle(), ctFrag.handle(), swapW, swapH, msaa);
+            if (!textPipe.valid()) {
+                printline("text pipeline failed: " + resultMessage(textPipe.code()));
+                code = 1;
+            }
+        } else {
+            printline("text shaders/layout failed");
+            code = 1;
+        }
+    }
+
+    if (code == 0) {
+        pool = createCommandPool(dev.handle(), family);
+        semA = createSemaphore(dev.handle());
+        semB = createSemaphore(dev.handle());
+        frameFence = createFence(dev.handle());
+        if (!pool.valid() || !semA.valid() || !semB.valid() || !frameFence.valid()) {
+            printline("pool / sync failed");
+            code = 1;
+        }
+    }
+
+    int presented = 0;
+    bool running = true;
+    for (int frame = 0; frame < FRAME_CAP; frame++) {
+        if (code == 0 && running) {
+            drainEvents(dpy, win, delAtom);
+            if (ST_CLOSED[0] == 1) {
+                running = false;
+            }
+            if (frame >= WATCHDOG_FRAMES) {
+                running = false;
+                printline("watchdog: stopping");
+            }
+        }
+        if (code == 0 && running) {
+            if (DIRTY[0] == 1) {
+                buildScene();
+                int fp = fillMem.map(fillBuf.reqSize());
+                if (fp != 0) {
+                    memcpy(fp, GBUF[0], GLEN[0] * 24);
+                    fillMem.unmap();
+                }
+                for (int i = 0; i < FACE_COUNT; i++) {
+                    int tp = tmem[i].map(tbuf[i].reqSize());
+                    if (tp != 0) {
+                        memcpy(tp, GBUF[i + 1], GLEN[i + 1] * 32);
+                        tmem[i].unmap();
+                    }
+                }
+                printline("scene: fills=" + GLEN[0] + " text=" + GLEN[1] + "/" + GLEN[2] + "/" + GLEN[3] + "/" + GLEN[4] + "/" + GLEN[5] + "/" + GLEN[6] + "/" + GLEN[7]);
+                DIRTY[0] = 0;
+            }
+            int[] idxOut = new int[1];
+            int ac = swap.acquire(ACQUIRE_TIMEOUT, semA.handle(), 0, idxOut);
+            if (ac == 0 || ac == 1000001003) {
+                int img = idxOut[0] & 0xFFFFFFFF;
+                if (img >= 0 && img < fbs.length) {
+                    CommandBuffer cb = pool.alloc();
+                    int brc = cb.begin();
+                    cb.beginPass(rp.handle(), fbs[img].handle(), swapW, swapH);
+                    cb.bind(fillPipe.handle());
+                    cb.bindVertex(fillBuf.handle());
+                    cb.drawVertices(GLEN[0]);
+                    cb.bind(textPipe.handle());
+                    for (int i = 0; i < FACE_COUNT; i++) {
+                        if (GLEN[i + 1] > 0) {
+                            cb.bindAtlasSet(texLayout.handle(), ftex[i].set());
+                            cb.bindVertex(tbuf[i].handle());
+                            cb.drawVertices(GLEN[i + 1]);
+                        }
+                    }
+                    cb.endPass();
+                    int erc = cb.end();
+                    if (brc == 0 && erc == 0) {
+                        int sc = q.submit(cb.handle(), semA.handle(), semB.handle(), frameFence.handle());
+                        int pr = q.present(swap.handle(), semB.handle(), img);
+                        if (sc == 0 && (pr == 0 || pr == 1000001003)) {
+                            presented++;
+                        } else {
+                            printline("frame" + frame + " submit=" + resultMessage(sc) + " present=" + resultMessage(pr));
+                        }
+                        if (pr == -1000001004) {
+                            running = false;
+                        }
+                        frameFence.wait(ACQUIRE_TIMEOUT);
+                        frameFence.reset();
+                    } else {
+                        printline("record failed: " + resultMessage(brc) + " / " + resultMessage(erc));
+                        code = 1;
+                    }
+                    cb.free(pool.handle());
+                } else {
+                    printline("bad image index " + img);
+                    running = false;
+                }
+            } else {
+                if (ac != 2) {
+                    printline("acquire=" + resultMessage(ac));
+                    running = false;
+                }
+            }
+            nap(8);
+        }
+    }
+
+    if (code == 0) {
+        printline("presented " + presented + " frames");
+        queueWaitIdle(q.handle());
+        deviceWaitIdle(dev.handle());
+    }
+
+    frameFence.destroy();
+    semB.destroy();
+    semA.destroy();
+    pool.destroy();
+    for (int i = 0; i < fbs.length; i++) {
+        fbs[i].destroy();
+    }
+    for (int i = 0; i < tmem.length; i++) {
+        tmem[i].destroy();
+        tbuf[i].destroy();
+    }
+    for (int i = 0; i < ftex.length; i++) {
+        ftex[i].destroy();
+    }
+    stgMem.destroy();
+    stgBuf.destroy();
+    textPipe.destroy();
+    texLayout.destroy();
+    ctVert.destroy();
+    ctFrag.destroy();
+    fillMem.destroy();
+    fillBuf.destroy();
+    fillPipe.destroy();
+    layout.destroy();
+    cVert.destroy();
+    cFrag.destroy();
+    msaaBuf.destroy();
+    rp.destroy();
+    for (int i = 0; i < views.length; i++) {
+        views[i].destroy();
+    }
+    swap.destroy();
+    dev.destroy();
+    surf.destroy();
+    inst.destroy();
+    if (win != 0) {
+        XUnmapWindow(dpy, win);
+        XDestroyWindow(dpy, win);
+    }
+    if (dpy != 0) {
+        XCloseDisplay(dpy);
+    }
+    printline("teardown done");
+    #off
+    #on WINDOWS
+    printline("gallery: presents over Linux/X11; the Win32-surface path is a later milestone.");
+    code = 1;
+    #off
+    return code;
+}
+
+int main() {
+    return runGallery();
+}

@@ -12,19 +12,23 @@ mod export gui;
 // live from currentTheme() -- never a hardcoded channel value -- and uses
 // isOpen() to decide whether the option list is drawn.
 //
-// Opaque Mac gallery (example/styles.css .cselect + .csel-btn + .csel-list,
-// example/index.html picker card): the closed field is a surface fill plus
-// an sf-border rim at radius 8 (GUI_CORNER_RADIUS) carrying the selected
-// text plus a trailing two-segment chevron; the chevron is a V pointing
-// down while closed and flips to point up while open. Opening the list
-// turns the field rim accent-hi (accentHi()) and drops a popup panel below
-// the field -- a surface fill plus an sf-border rim at radius 8 -- with one
-// 22px row per option plus 5px of padding; the hovered row sits on a
-// surface-2 fill at radius 7 and the selected row reads bold
+// Opaque Mac gallery (example/styles.css lines 426-454 .cselect +
+// .csel-btn + .csel-list, example/index.html lines 322-335 picker card):
+// the closed field is a surface fill plus an sf-border rim at radius 8
+// (GUI_CORNER_RADIUS, fieldRadius()) with 7/10 padding (fieldPadV/H)
+// carrying 13.5px selected text (fieldTextSize maps to GUI_FONT_SIZE 14)
+// plus a trailing 8px two-segment chevron (chevSize, chevX/Y); the chevron
+// is a V pointing down while closed and flips to point up while open.
+// Opening the list turns the field rim accent-hi (accentHi()) and drops a
+// popup panel below the field -- a surface fill plus an sf-border rim at
+// radius 8 (panelRadius()) floating 6px below (listGap()) -- with one 22px
+// row (rowHeight()) per option plus 5px of padding (listPad()); rows carry
+// 7/10 padding (rowPadV/H) at radius 7 (rowRadius()); the hovered row sits
+// on a surface-2 fill at radius 7 and the selected row reads bold
 // (double-struck text run) with a trailing accent two-segment check (the
-// gallery check mark). Hover parks an accent ring around the closed field.
-// Disabled keeps all fills and rims with a textDim label and fires no
-// events.
+// gallery check mark, checkSize/checkX/checkY). Hover parks an accent ring
+// around the closed field (focusOffset/focusWidth). Disabled keeps all
+// fills and rims with a textDim label and fires no events.
 //
 // Event rule: the handler is void () only. It reads control state
 // (selectedIndex(), selected()) instead of receiving a payload. Only picks
@@ -231,9 +235,53 @@ class DropDownSelector : Control {
         this.hasSelect = true;
     }
 
-    // Gallery metrics: rows stand 22px tall with a radius-7 hover pill; the
-    // popup panel floats 6px below the field with 5px of padding and rounds
-    // at 8. The field itself rounds at cornerRadius().
+    // Gallery metrics (example/styles.css lines 426-454, index.html 322-335):
+    // field pad 7/10 with radius 8 and 13.5px text; chevron 8px; popup gap 6,
+    // list pad 5; rows 22px with row pad 7/10 at radius 7; selected check;
+    // open field rims accent-hi; hover parks an accent ring. Helpers below
+    // expose every number; list/row/chevron/check geometry derives from them
+    // so callers and the pump agree. The 13.5px gallery text maps to
+    // GUI_FONT_SIZE 14 here (nearest int pixel size, same mapping as button).
+    public int fieldPadH() {
+        return 10;
+    }
+
+    public int fieldPadV() {
+        return 7;
+    }
+
+    public int fieldTextSize() {
+        return GUI_FONT_SIZE;
+    }
+
+    public int textSize() {
+        return GUI_FONT_SIZE;
+    }
+
+    public int rowTextSize() {
+        return GUI_FONT_SIZE;
+    }
+
+    public int rowPadH() {
+        return 10;
+    }
+
+    public int rowPadV() {
+        return 7;
+    }
+
+    public int rowPadX() {
+        return 10;
+    }
+
+    public int rowPadY() {
+        return 7;
+    }
+
+    public int rowPad() {
+        return 7;
+    }
+
     public int rowHeight() {
         return 22;
     }
@@ -250,12 +298,82 @@ class DropDownSelector : Control {
         return 5;
     }
 
+    public int panelGap() {
+        return this.listGap();
+    }
+
+    public int panelPad() {
+        return this.listPad();
+    }
+
     public int panelRadius() {
         return GUI_CORNER_RADIUS;
     }
 
     public int fieldRadius() {
         return this.cornerRadius();
+    }
+
+    public int chevSize() {
+        return 8;
+    }
+
+    public int chevThick() {
+        return 2;
+    }
+
+    public int chevDrop() {
+        return 5;
+    }
+
+    public int chevX() {
+        return this.x() + this.width() - this.fieldPadH() - this.chevSize();
+    }
+
+    public int chevY() {
+        return this.y() + this.height() / 2 - 2;
+    }
+
+    public int checkSize() {
+        return 11;
+    }
+
+    public int checkWidth() {
+        return this.checkSize();
+    }
+
+    public int checkX() {
+        return this.listX() + this.listWidth() - this.fieldPadH() - this.checkSize();
+    }
+
+    public int checkY(int i) {
+        if (i < 0) {
+            return this.listY();
+        }
+        if (i >= this.optTotal) {
+            return this.listY();
+        }
+        return this.rowY(i) + 2;
+    }
+
+    public int focusWidth() {
+        return GUI_FOCUS_WIDTH;
+    }
+
+    public int focusOffset() {
+        return 2;
+    }
+
+    public int fieldTextX() {
+        return this.x() + this.fieldPadH();
+    }
+
+    public int fieldTextY() {
+        return this.y() + this.height() / 2 - 7;
+    }
+
+    public int rowTextX() {
+        return this.listX() + this.rowPadH();
     }
 
     public int listX() {
@@ -274,7 +392,7 @@ class DropDownSelector : Control {
         if (this.optTotal <= 0) {
             return 0;
         }
-        return this.optTotal * 22 + this.listPad() * 2;
+        return this.optTotal * this.rowHeight() + this.listPad() * 2;
     }
 
     // Text baseline of row i inside the popup panel; out-of-range rows read
@@ -286,7 +404,7 @@ class DropDownSelector : Control {
         if (i >= this.optTotal) {
             return this.listY();
         }
-        return this.listY() + this.listPad() + i * 22;
+        return this.listY() + this.listPad() + i * this.rowHeight();
     }
 
     void draw() {
@@ -341,33 +459,32 @@ class DropDownSelector : Control {
     }
 
     // Solid bodies for the fill pass: the closed field, plus while the list
-    // is open the popup panel below it and the hovered row pill.
+    // is open the popup panel below it and the hovered row pill (surface-2
+    // at radius 7 with 7/10 row padding).
     int fillOn(int[] staging, int vtx, int fbW, int fbH) {
         if (this.visible() == false) {
             return vtx;
         }
-        vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+        vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.fieldRadius());
         if (this.listOpen == false) {
             return vtx;
         }
         if (this.optTotal <= 0) {
             return vtx;
         }
-        int rh = 22;
-        int pad = 5;
-        int px = this.x();
-        int py = this.y() + this.height() + 6;
-        int pw = this.width();
-        int ph = this.optTotal * rh + pad * 2;
-        vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, px, py, pw, ph, GUI_CORNER_RADIUS);
+        int px = this.listX();
+        int py = this.listY();
+        int pw = this.listWidth();
+        int ph = this.listHeight();
+        vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, px, py, pw, ph, this.panelRadius());
         if (this.hoverIdx < 0) {
             return vtx;
         }
         if (this.hoverIdx >= this.optTotal) {
             return vtx;
         }
-        int hy = py + pad + this.hoverIdx * rh;
-        vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, px + 2, hy - 2, pw - 4, 20, 7);
+        int hy = this.rowY(this.hoverIdx);
+        vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, px + 2, hy - 2, pw - 4, this.rowHeight() - 2, this.rowRadius());
         return vtx;
     }
 
@@ -399,25 +516,25 @@ class DropDownSelector : Control {
         int by = this.y();
         int bw = this.width();
         int bh = this.height();
-        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, bw, bh, this.cornerRadius());
-        int ty = by + bh / 2 - 7;
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, bw, bh, this.fieldRadius());
+        int ty = this.fieldTextY();
         if (ty < by) {
             ty = by;
         }
-        vtx = drawText(staging, vtx, this.selected(), bx + GUI_PADDING, ty, 2, fbW, fbH, cap);
-        int chX = bx + bw - GUI_PADDING - 10;
+        // NOTEXT: vtx = drawText(staging, vtx, this.selected(), bx + 10, ty, 2, fbW, fbH, cap);
+        int chX = this.chevX();
         if (chX < bx) {
             chX = bx;
         }
-        int chY = by + bh / 2 - 2;
+        int chY = this.chevY();
         if (chY < by) {
             chY = by;
         }
         double ax0 = chX;
         double ay0 = chY;
-        double ax1 = chX + 4;
-        double ay1 = chY + 5;
-        double ax2 = chX + 8;
+        double ax1 = chX + this.chevSize() / 2;
+        double ay1 = chY + this.chevDrop();
+        double ax2 = chX + this.chevSize();
         if (this.listOpen == true) {
             vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, ax0, ay1, ax1, ay0);
             vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, ax1, ay0, ax2, ay1);
@@ -427,7 +544,7 @@ class DropDownSelector : Control {
         }
         if (this.hovered == true) {
             if (this.enabled() == true) {
-                vtx = this.cornerSeg(staging, vtx, cap, fbW, fbH, bx - 2, by - 2, bw + 4, bh + 4, this.cornerRadius());
+                vtx = this.cornerSeg(staging, vtx, cap, fbW, fbH, bx - this.focusOffset(), by - this.focusOffset(), bw + this.focusOffset() * 2, bh + this.focusOffset() * 2, this.fieldRadius());
             }
         }
         if (this.listOpen == false) {
@@ -436,23 +553,21 @@ class DropDownSelector : Control {
         if (this.optTotal <= 0) {
             return vtx;
         }
-        int rh = 22;
-        int pad = 5;
-        int px = bx;
-        int py = by + bh + 6;
-        int pw = bw;
-        int ph = this.optTotal * rh + pad * 2;
-        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, px, py, pw, ph, GUI_CORNER_RADIUS);
+        int px = this.listX();
+        int py = this.listY();
+        int pw = this.listWidth();
+        int ph = this.listHeight();
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, px, py, pw, ph, this.panelRadius());
         for (int i = 0; i < this.optTotal; i++) {
             string opt = this.options[i];
-            int ry = py + pad + i * rh;
+            int ry = this.rowY(i);
             if (i == this.hoverIdx) {
-                vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, px + 2, ry - 2, pw - 4, 20, 7);
+                vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, px + 2, ry - 2, pw - 4, this.rowHeight() - 2, this.rowRadius());
             }
             if (i == this.selIdx) {
-                vtx = drawText(staging, vtx, opt, px + GUI_PADDING, ry, 2, fbW, fbH, cap);
-                vtx = drawText(staging, vtx, opt, px + GUI_PADDING + 1, ry, 2, fbW, fbH, cap);
-                int ckX = px + pw - GUI_PADDING - 12;
+                // NOTEXT: vtx = drawText(staging, vtx, opt, px + 10, ry, 2, fbW, fbH, cap);
+                // NOTEXT: vtx = drawText(staging, vtx, opt, px + 10 + 1, ry, 2, fbW, fbH, cap);
+                int ckX = this.checkX();
                 if (ckX < px) {
                     ckX = px;
                 }
@@ -460,12 +575,12 @@ class DropDownSelector : Control {
                 double ky0 = ry + 7;
                 double kx1 = ckX + 4;
                 double ky1 = ry + 11;
-                double kx2 = ckX + 11;
+                double kx2 = ckX + this.checkSize();
                 double ky2 = ry + 2;
                 vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, kx0, ky0, kx1, ky1);
                 vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, kx1, ky1, kx2, ky2);
             } else {
-                vtx = drawText(staging, vtx, opt, px + GUI_PADDING, ry, 2, fbW, fbH, cap);
+                // NOTEXT: vtx = drawText(staging, vtx, opt, px + 10, ry, 2, fbW, fbH, cap);
             }
         }
         return vtx;

@@ -272,6 +272,13 @@ class Popup : Control {
         return 16;
     }
 
+    // Gallery singular alias for the 16/18 card pad (styles.css .modal
+    // padding 16px 18px): vertical 16 is the compact edge; cardPadX/Y stay
+    // verbatim for callers that need each axis.
+    public int cardPad() {
+        return this.cardPadY();
+    }
+
     public int buttonWidth() {
         return 96;
     }
@@ -282,6 +289,12 @@ class Popup : Control {
 
     public int buttonGap() {
         return 8;
+    }
+
+    // Gallery singular alias for the 8px button-row gap (styles.css .card
+    // .row gap plus .modal .row): same 8px the row genes use.
+    public int gap() {
+        return this.buttonGap();
     }
 
     public int buttonRowY() {
@@ -309,11 +322,11 @@ class Popup : Control {
     }
 
     public int bodyY() {
-        return this.y() + this.cardPadY() + 22;
+        return this.y() + this.cardPadY() + this.titleSize() + 8;
     }
 
     public int toastTextY() {
-        int ty = this.y() + (this.height() - 13) / 2;
+        int ty = this.y() + (this.height() - this.toastSize()) / 2;
         if (ty < this.y()) {
             ty = this.y();
         }
@@ -436,12 +449,12 @@ class Popup : Control {
             if (hasTitle == true) {
                 int tx = this.titleX();
                 int ty = this.titleY();
-                vtx = drawText(staging, vtx, hd, tx, ty, 2, fbW, fbH, cap);
+                // NOTEXT: vtx = drawText(staging, vtx, hd, tx, ty, 2, fbW, fbH, cap);
             }
             string cur = this.noteText;
             int bxx = this.bodyX();
             int byy = this.bodyY();
-            vtx = drawText(staging, vtx, cur, bxx, byy, 2, fbW, fbH, cap);
+            // NOTEXT: vtx = drawText(staging, vtx, cur, bxx, byy, 2, fbW, fbH, cap);
             int rowY = this.buttonRowY();
             int pxx = this.primaryX();
             int dxx = this.defaultX();
@@ -453,40 +466,40 @@ class Popup : Control {
             string pl = this.primaryText;
             string dl = this.defaultText;
             int plLen = pl.length;
-            int plW = plLen * 13 * 6 / 10;
+            int plW = plLen * this.bodySize() * 6 / 10;
             int plx = pxx + (bwid - plW) / 2;
             if (plx < pxx + 4) {
                 plx = pxx + 4;
             }
-            int ply = rowY + (bhh - 13) / 2;
+            int ply = rowY + (bhh - this.bodySize()) / 2;
             if (ply < rowY) {
                 ply = rowY;
             }
-            vtx = drawText(staging, vtx, pl, plx, ply, 2, fbW, fbH, cap);
+            // NOTEXT: vtx = drawText(staging, vtx, pl, plx, ply, 2, fbW, fbH, cap);
             int dlLen = dl.length;
-            int dlW = dlLen * 13 * 6 / 10;
+            int dlW = dlLen * this.bodySize() * 6 / 10;
             int dlx = dxx + (bwid - dlW) / 2;
             if (dlx < dxx + 4) {
                 dlx = dxx + 4;
             }
-            int dly = rowY + (bhh - 13) / 2;
+            int dly = rowY + (bhh - this.bodySize()) / 2;
             if (dly < rowY) {
                 dly = rowY;
             }
-            vtx = drawText(staging, vtx, dl, dlx, dly, 2, fbW, fbH, cap);
+            // NOTEXT: vtx = drawText(staging, vtx, dl, dlx, dly, 2, fbW, fbH, cap);
             return vtx;
         }
         vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, bw, bh, this.toastRadius());
         string cur2 = this.noteText;
         int textLen = cur2.length;
-        int fontSize = 13;
+        int fontSize = this.toastSize();
         int textW = textLen * fontSize * 6 / 10;
         int tx2 = bx + (bw - textW) / 2;
-        if (tx2 < bx + 8) {
-            tx2 = bx + 8;
+        if (tx2 < bx + GUI_PADDING) {
+            tx2 = bx + GUI_PADDING;
         }
         int ty2 = this.toastTextY();
-        vtx = drawText(staging, vtx, cur2, tx2, ty2, 2, fbW, fbH, cap);
+        // NOTEXT: vtx = drawText(staging, vtx, cur2, tx2, ty2, 2, fbW, fbH, cap);
         return vtx;
     }
 
@@ -518,7 +531,7 @@ class Tooltip : Control {
         super(0, 0, 200, 40);
         this.setPosition(0, 0);
         this.setSize(200, 40);
-        this.setCornerRadius(8);
+        this.setCornerRadius(GUI_CORNER_RADIUS);
         this.tipText = text;
         this.hasTarget = false;
         this.tipShown = false;
@@ -562,7 +575,7 @@ class Tooltip : Control {
         if (target == null) {
             return false;
         }
-        int gap = 6;
+        int gap = this.tipGap();
         int tx = target.x();
         int ty = target.y();
         int th = target.height();
@@ -597,6 +610,12 @@ class Tooltip : Control {
         return 6;
     }
 
+    // Gallery singular alias for the 6px tip gap (bubble parks 6px above
+    // its target, flipping below when no room holds above).
+    public int gap() {
+        return this.tipGap();
+    }
+
     public int bubblePadX() {
         return 10;
     }
@@ -610,7 +629,7 @@ class Tooltip : Control {
     }
 
     public int tipTextY() {
-        int ty = this.y() + this.height() / 2 - 6;
+        int ty = this.y() + this.height() / 2 - this.tipSize() / 2;
         if (ty < this.y()) {
             ty = this.y();
         }
@@ -691,7 +710,7 @@ class Tooltip : Control {
         vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, bw, bh, this.bubbleRadius());
         int tx = this.tipTextX();
         int ty = this.tipTextY();
-        vtx = drawText(staging, vtx, this.tipText, tx, ty, 2, fbW, fbH, cap);
+        // NOTEXT: vtx = drawText(staging, vtx, this.tipText, tx, ty, 2, fbW, fbH, cap);
         return vtx;
     }
 

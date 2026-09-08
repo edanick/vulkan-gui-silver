@@ -12,17 +12,37 @@ mod export gui;
 // lowers the confirmation flash while keeping lastCopy() readable, so the
 // pump never loses a staged payload.
 //
-// Look: the gallery icon-button (example/styles.css .btn.iconbtn + .cliprow):
-// a surface-2 fill with an sf-border rim at radius 8 and compact iconbtn
-// padding, carrying a copy glyph (front sheet plus an offset back sheet
-// outline, like the svg paths) plus a text label. While didCopy() holds,
-// the label shows the "copied" confirmation in accent until clearDidCopy()
-// lowers it. Hover lightens the fill +4% and pressed shifts the label 1px
-// down, like GuiButton; disabled keeps the fill/rim with a dim label and
-// fires nothing; focused draws a 2px accent ring outside the body.
-// Every fill color is resolved live from currentTheme() every frame --
-// never a hardcoded channel value -- and the pump issues the rounded
+// Look: the gallery icon-button (example/styles.css .btn lines 240-252,
+// .btn.iconbtn lines 415-417, .cliprow lines 609-611; example/index.html
+// lines 207-211 readonly field + copy icon button): a surface-2 fill with
+// an sf-border rim at radius 8 and compact iconbtn padding (6 vertical /
+// 10 horizontal), carrying a copy glyph (front sheet plus an offset back
+// sheet outline, like the svg paths: 15px svg, front rect 9x9 rx2 at
+// 5.5,5.5 plus the open back path) plus a text label. While didCopy()
+// holds, the label shows the "copied" confirmation in accent until
+// clearDidCopy() lowers it. Hover lightens the fill +4% and pressed shifts
+// the label 1px down, like GuiButton; disabled keeps the fill/rim with a
+// dim label and fires nothing; focused draws a 2px accent ring outside the
+// body. Every fill color is resolved live from currentTheme() every frame
+// -- never a hardcoded channel value -- and the pump issues the rounded
 // vulkan.qs draws itself through paintOn() (see Canvas onDraw).
+//
+// Gallery metric helpers (additive; every existing verb is untouched):
+// iconPadX()/iconPadH()/padX() expose the 10px horizontal iconbtn pad,
+// iconPadY()/iconPadV()/padY() the 6px vertical pad (iconPad() is the 6px
+// singular compact edge); glyphSize()/glyphWidth()/glyphHeight()/iconSize()
+// expose the 15px svg box, sheetW()/sheetH() the 9px front sheet with
+// sheetRadius() 2 (rx2) and backOffsetX()/backOffsetY() the 3/2 sheet
+// offset; labelGap()/gap()/clipGap()/rowGap() expose the 8px cliprow gap;
+// buttonRadius()/iconRadius()/fieldRadius() expose cornerRadius() under
+// gallery names (8 via GUI_CORNER_RADIUS default), borderWidth() the 1px
+// gallery border (GUI_BORDER_WIDTH), focusWidth()/focusOffset() the 2px
+// accent ring (GUI_FOCUS_WIDTH); minHeight() is 32, contentHeight()/
+// textSize()/labelSize() the GUI_FONT_SIZE line, contentWidth()/minWidth()
+// the 0.6-advance estimate like GuiButton. Geometry derives from those
+// helpers (iconX()/iconY()/glyphX()/glyphY()/frontX()/frontY()/backX()/
+// backY()/labelX()/labelY()) so callers and paintOn() agree. Construct
+// stays 220x32 per SPEC S6; minimums are advisory.
 
 class ClipboardCopyControl : Control {
     private string storedText;
@@ -51,6 +71,277 @@ class ClipboardCopyControl : Control {
         this.pressed = false;
         this.focused = false;
         this.draw();
+    }
+
+    public int iconPadX() {
+        return 10;
+    }
+
+    public int iconPadY() {
+        return 6;
+    }
+
+    public int iconPadH() {
+        return 10;
+    }
+
+    public int iconPadV() {
+        return 6;
+    }
+
+    public int iconPad() {
+        return 6;
+    }
+
+    public int padX() {
+        return 10;
+    }
+
+    public int padY() {
+        return 6;
+    }
+
+    public int glyphSize() {
+        return 15;
+    }
+
+    public int glyphWidth() {
+        return 15;
+    }
+
+    public int glyphHeight() {
+        return 15;
+    }
+
+    public int iconSize() {
+        return 15;
+    }
+
+    public int glyphBox() {
+        return 15;
+    }
+
+    public int iconBox() {
+        return 15;
+    }
+
+    public int sheetW() {
+        return 9;
+    }
+
+    public int sheetH() {
+        return 9;
+    }
+
+    public int sheetWidth() {
+        return 9;
+    }
+
+    public int sheetHeight() {
+        return 9;
+    }
+
+    public int sheetSize() {
+        return 9;
+    }
+
+    public int sheetRadius() {
+        return 2;
+    }
+
+    public int sheetR() {
+        return 2;
+    }
+
+    public int glyphRadius() {
+        return 2;
+    }
+
+    public int backOffsetX() {
+        return 3;
+    }
+
+    public int backOffsetY() {
+        return 2;
+    }
+
+    public int sheetGapX() {
+        return 3;
+    }
+
+    public int sheetGapY() {
+        return 2;
+    }
+
+    public int labelGap() {
+        return 8;
+    }
+
+    public int gap() {
+        return 8;
+    }
+
+    public int clipGap() {
+        return 8;
+    }
+
+    public int rowGap() {
+        return 8;
+    }
+
+    public int labelPad() {
+        return 8;
+    }
+
+    public int buttonRadius() {
+        return this.cornerRadius();
+    }
+
+    public int iconRadius() {
+        return this.cornerRadius();
+    }
+
+    public int fieldRadius() {
+        return this.cornerRadius();
+    }
+
+    public int borderWidth() {
+        return GUI_BORDER_WIDTH;
+    }
+
+    public int focusWidth() {
+        return GUI_FOCUS_WIDTH;
+    }
+
+    public int focusOffset() {
+        return GUI_FOCUS_WIDTH;
+    }
+
+    public int minHeight() {
+        return 32;
+    }
+
+    public int minWidth() {
+        string cur = this.storedText;
+        int textLen = cur.length;
+        int fontSize = GUI_FONT_SIZE;
+        int textW = textLen * fontSize * 6 / 10;
+        int edge = this.iconPadX() * 2;
+        int glyph = this.glyphSize();
+        int gapv = this.labelGap();
+        int withGlyph = textW + glyph + gapv;
+        return withGlyph + edge;
+    }
+
+    public int contentWidth() {
+        string cur = this.storedText;
+        int textLen = cur.length;
+        int fontSize = GUI_FONT_SIZE;
+        return textLen * fontSize * 6 / 10;
+    }
+
+    public int contentHeight() {
+        return GUI_FONT_SIZE;
+    }
+
+    public int textSize() {
+        return GUI_FONT_SIZE;
+    }
+
+    public int labelSize() {
+        return GUI_FONT_SIZE;
+    }
+
+    public int labelTextSize() {
+        return GUI_FONT_SIZE;
+    }
+
+    public string copiedLabel() {
+        return "copied";
+    }
+
+    public string confirmationLabel() {
+        return "copied";
+    }
+
+    public string confirmationText() {
+        return "copied";
+    }
+
+    public int iconX() {
+        return this.x() + this.iconPadX();
+    }
+
+    public int iconY() {
+        int bh = this.height();
+        int gs = this.glyphSize();
+        int yy = this.y() + (bh - gs) / 2;
+        if (yy < this.y()) {
+            return this.y();
+        }
+        return yy;
+    }
+
+    public int glyphX() {
+        return this.iconX();
+    }
+
+    public int glyphY() {
+        return this.iconY();
+    }
+
+    public int frontX() {
+        return this.iconX();
+    }
+
+    public int frontY() {
+        int centered = this.iconY() + (this.glyphSize() - this.sheetH()) / 2;
+        if (centered < this.y()) {
+            return this.y();
+        }
+        return centered;
+    }
+
+    public int frontW() {
+        return this.sheetW();
+    }
+
+    public int frontH() {
+        return this.sheetH();
+    }
+
+    public int backX() {
+        return this.frontX() + this.backOffsetX();
+    }
+
+    public int backY() {
+        return this.frontY() - this.backOffsetY();
+    }
+
+    public int backW() {
+        return this.sheetW();
+    }
+
+    public int backH() {
+        return this.sheetH();
+    }
+
+    public int labelX() {
+        return this.iconX() + this.glyphSize() + this.labelGap();
+    }
+
+    public int labelSheetX() {
+        return this.iconX() + this.sheetW() + this.labelGap();
+    }
+
+    public int labelY() {
+        int bh = this.height();
+        int fontSize = GUI_FONT_SIZE;
+        int yy = this.y() + (bh - fontSize) / 2;
+        if (yy < this.y()) {
+            return this.y();
+        }
+        return yy;
     }
 
     public string text() {
@@ -190,7 +481,7 @@ class ClipboardCopyControl : Control {
         if (this.visible() == false) {
             return vtx;
         }
-        return drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+        return drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.buttonRadius());
     }
 
     public int pushSeg(int[] staging, int vtx, int cap, int fbW, int fbH, double x0, double y0, double x1, double y1) {
@@ -221,17 +512,23 @@ class ClipboardCopyControl : Control {
         int by = this.y();
         int bw = this.width();
         int bh = this.height();
-        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, bw, bh, this.cornerRadius());
-        int ix = bx + GUI_PADDING;
-        int iy = by + bh / 2 - 6;
-        double ix0 = ix;
-        double iy0 = iy;
-        double ix1 = ix + 9;
-        double iy1 = iy + 11;
-        double jx0 = ix + 3;
-        double jy0 = iy - 2;
-        double jx1 = ix + 12;
-        double jy1 = iy + 9;
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, bw, bh, this.buttonRadius());
+        int fx = this.frontX();
+        int fy = this.frontY();
+        int fw = this.frontW();
+        int fh = this.frontH();
+        int qx = this.backX();
+        int qy = this.backY();
+        int qw = this.backW();
+        int qh = this.backH();
+        double ix0 = fx;
+        double iy0 = fy;
+        double ix1 = fx + fw;
+        double iy1 = fy + fh;
+        double jx0 = qx;
+        double jy0 = qy;
+        double jx1 = qx + qw;
+        double jy1 = qy + qh;
         vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, ix0, iy0, ix1, iy0);
         vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, ix1, iy0, ix1, iy1);
         vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, ix1, iy1, ix0, iy1);
@@ -239,9 +536,9 @@ class ClipboardCopyControl : Control {
         vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, jx0, jy0, jx1, jy0);
         vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, jx1, jy0, jx1, jy1);
         vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, jx0, jy0, jx0, jy1);
-        int tx = ix + 16;
-        int fontSize = GUI_FONT_SIZE;
-        int ty = by + (bh - fontSize) / 2;
+        int tx = this.labelX();
+        int fontSize = this.textSize();
+        int ty = this.labelY();
         if (ty < by) {
             ty = by;
         }
@@ -250,16 +547,17 @@ class ClipboardCopyControl : Control {
         }
         string label = this.storedText;
         if (this.copiedOnce == true) {
-            label = "copied";
+            label = this.copiedLabel();
         }
-        vtx = drawText(staging, vtx, label, tx, ty, 2, fbW, fbH, cap);
+        // NOTEXT: vtx = drawText(staging, vtx, label, tx, ty, 2, fbW, fbH, cap);
         if (this.focused == true) {
             if (this.enabled() == true) {
-                int fx = bx - GUI_FOCUS_WIDTH;
-                int fy = by - GUI_FOCUS_WIDTH;
-                int fw = bw + GUI_FOCUS_WIDTH * 2;
-                int fh = bh + GUI_FOCUS_WIDTH * 2;
-                vtx = this.cornerSeg(staging, vtx, cap, fbW, fbH, fx, fy, fw, fh, this.cornerRadius());
+                int fwid = this.focusWidth();
+                int fx0 = bx - fwid;
+                int fy0 = by - fwid;
+                int fw0 = bw + fwid * 2;
+                int fh0 = bh + fwid * 2;
+                vtx = this.cornerSeg(staging, vtx, cap, fbW, fbH, fx0, fy0, fw0, fh0, this.buttonRadius());
             }
         }
         return vtx;

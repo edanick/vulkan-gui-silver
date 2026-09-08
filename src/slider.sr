@@ -69,7 +69,7 @@ class Slider : Control {
     GuiColor focus;
 
     construct(int lo, int hi, int start) {
-        super(0, 0, 200, 28);
+        super(0, 0, 200, 26);
         int mut lowV = lo;
         int mut highV = hi;
         if (highV < lowV) {
@@ -214,6 +214,13 @@ class Slider : Control {
         this.setValue(v);
     }
 
+    // Hit strip height: 26px tall per gallery .slider (styles.css 343-344,
+    // index.html s1/s2). The construct defaults to this height; callers may
+    // still setSize, while trackY()/thumbY() keep centering in height().
+    public int stripHeight() {
+        return 26;
+    }
+
     // Centered 6px track bar; short controls shrink the track instead of
     // pushing it outside the rect.
     public int trackHeight() {
@@ -293,8 +300,9 @@ class Slider : Control {
         return a - b;
     }
 
-    // Thumb knob edge: 12px at rest, 16px while hovered or dragging so the
-    // hovered handle reads enlarged next frame.
+    // Thumb knob edge: 20px at rest per gallery .sthumb (styles.css 359-364:
+    // width/height 20 with margin -10 centering), 16px while hovered or
+    // dragging so the hovered handle keeps its current enlarged feel.
     public int thumbSize() {
         if (this.hoverFlag == true) {
             return 16;
@@ -302,7 +310,7 @@ class Slider : Control {
         if (this.dragFlag == true) {
             return 16;
         }
-        return 12;
+        return 20;
     }
 
     public int thumbY() {
@@ -606,6 +614,18 @@ class ProgressBar : Control {
     // Centered 10px bar; short controls shrink the bar instead of pushing
     // it outside the rect.
     public int barHeight() {
+        int h = this.height();
+        if (h < 10) {
+            return h;
+        }
+        return 10;
+    }
+
+    // Gallery metric alias for the 10px pill (styles.css .pbar 370-373).
+    // Same shrink rule as barHeight(); kept as a separate helper so callers
+    // can read progressHeight() by gallery name while barHeight() stays
+    // verbatim.
+    public int progressHeight() {
         int h = this.height();
         if (h < 10) {
             return h;

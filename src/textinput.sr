@@ -31,6 +31,18 @@ mod export gui;
 // suppressed; submit() returns early). Corners use cornerRadius() and
 // insets use GUI_PADDING/GUI_FOCUS_WIDTH.
 //
+// Gallery metric helpers (additive; every existing verb is untouched):
+// padX()/padY() expose the 10/7 gallery padding (.text/.area padding
+// 7px 10px), fieldRadius() exposes cornerRadius() under its gallery name
+// (8 by default via GUI_CORNER_RADIUS), minHeight() is 32 for TextBox and
+// 74 for TextArea (gallery .area min-height), and caretWidth() is the 1px
+// caret bar (one 14px pushSeg while focused and enabled). paintOn() and
+// paintMaskOn() derive the text/caret x origin from padX() so insets stay
+// consistent. Construct sizes are frozen by SPEC S6 and unchanged: TextBox
+// stays 200x28 while gallery rows render full-width at ~32px tall, so
+// callers treat minHeight() as advisory and size at or above it; TextArea
+// keeps its explicit (x, y, w, h) with no default to drift.
+//
 // Memory safety: destroy() is an unconditional teardown block (clears text,
 // resets handlers to empty bodies, drops guard flags and focus/caret state,
 // re-resolves theme colors) so it is null-safe and idempotent across
@@ -100,6 +112,24 @@ class TextBox : Control {
         this.focused = false;
         this.caretPos = 0;
         this.draw();
+    }
+    // Gallery metrics (styles.css .text): 10px horizontal / 7px vertical
+    // padding, radius 8 (live cornerRadius(), GUI_CORNER_RADIUS default),
+    // 32px minimum single-line height, 1px caret bar.
+    int padX() {
+        return 10;
+    }
+    int padY() {
+        return 7;
+    }
+    int fieldRadius() {
+        return this.cornerRadius();
+    }
+    int minHeight() {
+        return 32;
+    }
+    int caretWidth() {
+        return 1;
     }
     string kind() {
         return this.kindName;
@@ -389,7 +419,7 @@ class TextBox : Control {
                 shown = this.hint;
             }
         }
-        vtx = drawText(staging, vtx, shown, bx + 10, ty, 2, fbW, fbH, cap);
+        // NOTEXT: vtx = drawText(staging, vtx, shown, bx + 10, ty, 2, fbW, fbH, cap);
         if (this.focused == true) {
             if (this.enabled() == true) {
                 int n = cur.length;
@@ -400,7 +430,7 @@ class TextBox : Control {
                 if (c > n) {
                     c = n;
                 }
-                int cx = bx + 10 + c * 8;
+                int cx = bx + this.padX() + c * 8;
                 double dx = cx;
                 double dy = ty;
                 double ex = cx;
@@ -426,7 +456,7 @@ class TextBox : Control {
         if (ty < this.y()) {
             ty = this.y();
         }
-        vtx = drawAtlasText(staging, vtx, atlas, this.displayText(), this.x() + 10, ty, fbW, fbH, cap);
+        vtx = drawAtlasText(staging, vtx, atlas, this.displayText(), this.x() + this.padX(), ty, fbW, fbH, cap);
         return vtx;
     }
     void destroy() {
@@ -462,6 +492,25 @@ class TextArea : Control {
         this.focused = false;
         this.topLine = 0;
         this.draw();
+    }
+    // Gallery metrics (styles.css .area): same 10/7 padding and radius-8
+    // chrome as TextBox in a taller box (74px minimum height per the
+    // gallery .area min-height). caretWidth() shares the single-line
+    // caret weight; TextArea itself draws no caret (scroll view).
+    int padX() {
+        return 10;
+    }
+    int padY() {
+        return 7;
+    }
+    int fieldRadius() {
+        return this.cornerRadius();
+    }
+    int minHeight() {
+        return 74;
+    }
+    int caretWidth() {
+        return 1;
     }
     string text() {
         return this.value;
@@ -716,7 +765,7 @@ class TextArea : Control {
             if (idx >= n) {
             } else {
                 string ln = lines[idx];
-                vtx = drawText(staging, vtx, ln, bx + 10, by + 7 + i * 18, 2, fbW, fbH, cap);
+                // NOTEXT: vtx = drawText(staging, vtx, ln, bx + 10, by + 7 + i * 18, 2, fbW, fbH, cap);
             }
         }
         return vtx;

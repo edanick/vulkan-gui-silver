@@ -214,6 +214,10 @@ class CheckBox : Control {
         return this.cornerRadius();
     }
 
+    public int gap() {
+        return 10;
+    }
+
     public int boxX() {
         return this.x() + 2;
     }
@@ -322,12 +326,12 @@ class CheckBox : Control {
                 vtx = this.cornerSeg(staging, vtx, cap, fbW, fbH, fx, fy, fw, fh, this.cornerRadius());
             }
         }
-        int tx = boxX + boxS + 6;
+        int tx = boxX + boxS + 10;
         int ty = by + bh / 2 - 7;
         if (ty < by) {
             ty = by;
         }
-        vtx = drawText(staging, vtx, this.boxText, tx, ty, 2, fbW, fbH, cap);
+        // NOTEXT: vtx = drawText(staging, vtx, this.boxText, tx, ty, 2, fbW, fbH, cap);
         return vtx;
     }
 
@@ -497,8 +501,20 @@ class RadioButton : Control {
         return 19;
     }
 
+    public int boxSize() {
+        return 19;
+    }
+
     public int dotRadius() {
         return 9;
+    }
+
+    public int boxRadius() {
+        return 9;
+    }
+
+    public int gap() {
+        return 10;
     }
 
     public int innerInset() {
@@ -640,12 +656,12 @@ class RadioButton : Control {
                 vtx = this.cornerSeg(staging, vtx, cap, fbW, fbH, fx, fy, fw, fh, fw / 2);
             }
         }
-        int tx = dotX + dotS + 6;
+        int tx = dotX + dotS + 10;
         int ty = by + bh / 2 - 7;
         if (ty < by) {
             ty = by;
         }
-        vtx = drawText(staging, vtx, this.radioText, tx, ty, 2, fbW, fbH, cap);
+        // NOTEXT: vtx = drawText(staging, vtx, this.radioText, tx, ty, 2, fbW, fbH, cap);
         return vtx;
     }
 
@@ -807,6 +823,14 @@ class ToggleSwitch : Control {
         if (this.pressed == true) {
             return 23;
         }
+        return 21;
+    }
+
+    public int gap() {
+        return 8;
+    }
+
+    public int knobTravel() {
         return 21;
     }
 

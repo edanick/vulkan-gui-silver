@@ -31,7 +31,10 @@ mod export gui;
 //
 // Placement: single line, vertically centered via (h - GUI_FONT_SIZE) / 2
 // with the left origin at x(); the underline sits 3px above the bottom edge
-// full-width.
+// full-width. Gallery metrics are exposed as methods so callers and paintOn()
+// agree: textSize() is the 14px run (GUI_FONT_SIZE), lineHeight() is the
+// single-line height (same 14px run), underlineOffset() is the 3px underline
+// lift; paintOn() resolves placement through textSize()/underlineOffset().
 //
 // Memory safety: no buffers to over-allocate here; destroy() is an
 // unconditional teardown block (clears text and link, resets the handler to
@@ -60,6 +63,15 @@ class Label : Control {
         this.hasLinkCb = false;
         this.hovered = false;
         this.draw();
+    }
+    int textSize() {
+        return GUI_FONT_SIZE;
+    }
+    int lineHeight() {
+        return GUI_FONT_SIZE;
+    }
+    int underlineOffset() {
+        return 3;
     }
     string text() {
         return this.value;
@@ -163,16 +175,16 @@ class Label : Control {
         }
         int lx = this.x();
         int ly = this.y();
-        int fontSize = GUI_FONT_SIZE;
+        int fontSize = this.textSize();
         int ty = ly + this.height() / 2 - fontSize / 2;
         if (ty < ly) {
             ty = ly;
         }
-        vtx = drawText(staging, vtx, this.value, lx, ty, 2, fbW, fbH, cap);
+        // NOTEXT: vtx = drawText(staging, vtx, this.value, lx, ty, 2, fbW, fbH, cap);
         if (this.url == "") {
             return vtx;
         }
-        int uy = ly + this.height() - 3;
+        int uy = ly + this.height() - this.underlineOffset();
         if (uy < ly) {
             uy = ly;
         }
