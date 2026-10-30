@@ -6,7 +6,7 @@ mod export gui;
 // is NEVER a native menu: every pixel is a vulkan.qs draw issued by the
 // frame pump. Pure Silver state plus a void () event: no natives, no
 // sibling imports, no region markers. Geometry comes from Control through
-// super(x, y, w, h). The pump reads fillColor() plus drawBg()/drawFg()/
+// super(x, y, width, height). The pump reads fillColor() plus drawBg()/drawFg()/
 // drawLine()/drawHi() every frame, resolved from currentTheme() -- never a
 // hardcoded channel value. Draw protocol matches button.sr: draw() caches
 // theme roles, fillOn() emits the bar plus open panel bodies, paintOn()
@@ -15,13 +15,17 @@ mod export gui;
 //
 // Opaque Mac gallery (example/styles.css lines 97-145 .menubar + .menu/.drop,
 // example/index.html lines 45-81 menubar): the bar is a surface fill plus an
-// sf-border rim at radius 12 (GUI_RADIUS_CARD, pinned in the constructor so
+// sf-border rim at radius 12 (RADIUS_CARD, pinned in the constructor so
 // the caller can still re-round it) with 7/14 padding; top items are
-// transparent pills that hover at surface-2 with radius 7 and 4/10 padding;
-// the open dropdown panel is a surface fill plus an sf-border rim at radius
-// 8 (GUI_CORNER_RADIUS) with min-width 210, 5px padding, floating 6px below
-// the bar; rows carry 13px text with 6/10 padding at radius 7 in 22px slots;
-// hovered and selected rows sit on an accent fill at radius 7 with
+// transparent pills that hover at surface-2 with radius 7 and 4/8 padding
+// in 72px slots; flat app-chrome bars (setFlat) instead park per-menu
+// measured slot widths (setMenuWidth, fed by the stage's atlas measure) so
+// the pills hug their labels VSCode-style -- label plus 8px padding a side,
+// contiguous hit areas; the open dropdown panel is a surface fill plus an
+// 8 (CORNER_RADIUS) with min-width 210, 5px padding, floating 6px below
+// the bar; rows carry 13px text with 6/10 padding at radius 7 in 31px slots
+// (19px line at 13px text plus 12 pad); separator slots stand 11px tall
+// (1px rule plus 5px above/below); hovered and selected rows sit on an accent fill at radius 7 with
 // accent-ink text; shortcut hints trail each row right in dim 12px;
 // separators are 1px sf-border rules with 5/8 margins drawn with pushSeg.
 // Disabled keeps all fills and rims with textDim labels and fires no events.
@@ -32,7 +36,10 @@ mod export gui;
 // is silent, and out-of-range presses are silent no-ops.
 //
 // Storage: menu names live in menuNames with one trailing spare slot (the
-// backing length is always menuTotal + 1, never an exact fit). Items live in
+// backing length is always menuTotal + 1, never an exact fit). The per-menu
+// slot width lives in menuW under the same spare-slot rule (0 = unparked,
+// menuWidth falls back to the fixed topItemWidth default; flat bars park
+// measured widths so their pills hug the labels). Items live in
 // four parallel arrays -- itemTexts plus the owning menu index per item plus
 // the shortcut hint per item plus the separator flag per item -- with the
 // same one-spare-slot rule. addMenu is idempotent: re-adding an existing
@@ -46,7 +53,11 @@ mod export gui;
 //
 // Open/close state machine: openMenu holds the open top-level index, -1
 // means closed. pressMenu(m) toggles: opening a closed menu, closing the
-// open one, switching straight to another menu. pressItem(m, k) picks the
+// open one, switching straight to another menu. The open TRIGGER is
+// triggerMode (MENU_TRIGGER_HOVER() by default, MENU_TRIGGER_CLICK() on
+// opt-in through setTrigger()): in hover mode the frame pump opens the
+// hovered top-level menu with no click, in click mode only pressMenu
+// opens. pressItem(m, k) picks the
 // k-th item within menu m, records the selected path, closes the menu,
 // clears hover, and fires onSelect exactly once. Out-of-range picks are
 // silent no-ops. Separator picks close and clear hover without storing or
@@ -58,6 +69,9 @@ mod export gui;
 class DropDownMenu : Control {
     private string[] menuNames;
     private int menuTotal;
+    private int[] menuW;
+    private bool chromeOn;
+    private bool flatOn;
     private string[] itemTexts;
     private int[] itemMenus;
     private string[] itemHints;
@@ -71,21 +85,28 @@ class DropDownMenu : Control {
     private bool hasSelect;
     private int hoverMenu;
     private int hoverItem;
-    GuiColor bg;
-    GuiColor fg;
-    GuiColor line;
-    GuiColor hi;
-    GuiColor hoverBg;
-    GuiColor ink;
-    GuiColor dim;
+    private int triggerMode;
+    private int armMenu;
+    private int armItem;
+    Color bg;
+    Color fg;
+    Color line;
+    Color hi;
+    Color press;
+    Color hoverBg;
+    Color ink;
+    Color dim;
 
-    construct(int x, int y, int w, int h) {
-        super(x, y, w, h);
+    construct(int x, int y, int width, int height) {
+        super(x, y, width, height);
+        this.chromeOn = true;
+        this.flatOn = false;
         this.setPosition(x, y);
-        this.setSize(w, h);
-        this.setCornerRadius(GUI_RADIUS_CARD);
+        this.setSize(width, height);
+        this.setCornerRadius(RADIUS_CARD);
         this.menuNames = [""];
         this.menuTotal = 0;
+        this.menuW = [0];
         this.itemTexts = [""];
         this.itemMenus = [-1];
         this.itemHints = [""];
@@ -99,6 +120,10 @@ class DropDownMenu : Control {
         this.hasSelect = false;
         this.hoverMenu = -1;
         this.hoverItem = -1;
+        this.triggerMode = MENU_TRIGGER_HOVER();
+        this.armMenu = -1;
+        this.armItem = -1;
+        this.setControlKind(kindDropDownMenu);
         this.draw();
     }
 
@@ -114,13 +139,30 @@ class DropDownMenu : Control {
         return -1;
     }
 
+    // Additive enumeration for the retained scene walk (the bar titles
+    // render through the atlas; the open panel renders through panelX/
+    // panelY/rowY below). Out-of-range reads return "" / 0, never throw.
+    public int menuCount() {
+        return this.menuTotal;
+    }
+
+    public string menuAt(int i) {
+        if (i < 0) { return ""; }
+        if (i >= this.menuTotal) { return ""; }
+        return this.menuNames[i];
+    }
+
     public void addMenu(string name) {
         if (this.menuIndexOf(name) != -1) {
             return;
         }
         this.menuNames[this.menuTotal] = name;
         this.menuNames.add("");
+        this.menuW[this.menuTotal] = 0;
+        this.menuW.add(0);
         this.menuTotal = this.menuTotal + 1;
+        this.draw();
+        this.markDirty();
     }
 
     public void addMenuItem(string menu, string item) {
@@ -142,6 +184,8 @@ class DropDownMenu : Control {
         this.itemHints.add("");
         this.itemSeps.add(false);
         this.itemTotal = this.itemTotal + 1;
+        this.draw();
+        this.markDirty();
     }
 
     // Gallery additive: an explicit 1px-rule separator row for menu. The
@@ -161,6 +205,8 @@ class DropDownMenu : Control {
         this.itemHints.add("");
         this.itemSeps.add(false);
         this.itemTotal = this.itemTotal + 1;
+        this.draw();
+        this.markDirty();
     }
 
     // Gallery additive: an item plus its trailing shortcut hint ("" means
@@ -186,6 +232,8 @@ class DropDownMenu : Control {
         this.itemHints.add("");
         this.itemSeps.add(false);
         this.itemTotal = this.itemTotal + 1;
+        this.draw();
+        this.markDirty();
     }
 
     // Gallery additive: parks the shortcut hint on the k-th row of menu m.
@@ -213,6 +261,8 @@ class DropDownMenu : Control {
             return;
         }
         this.itemHints[slot] = hint;
+        this.draw();
+        this.markDirty();
     }
 
     // Gallery additive: the shortcut hint on the k-th row of menu m, or ""
@@ -257,6 +307,59 @@ class DropDownMenu : Control {
         }
         string h = this.itemHints[i];
         return h;
+    }
+
+    // Gallery additive: the label on the k-th row of menu m, or "" when
+    // out of range or a separator rule. The retained walk renders labels
+    // through this (hints render through hintFor); out-of-range reads
+    // return "" and never throw.
+    public string itemFor(int m, int k) {
+        if (m < 0) {
+            return "";
+        }
+        if (m >= this.menuTotal) {
+            return "";
+        }
+        if (k < 0) {
+            return "";
+        }
+        int slot = this.slotFor(m, k);
+        if (slot < 0) {
+            return "";
+        }
+        if (slot >= this.itemTotal) {
+            return "";
+        }
+        bool sep = this.itemSeps[slot];
+        if (sep == true) {
+            return "";
+        }
+        string t = this.itemTexts[slot];
+        return t;
+    }
+
+    // Gallery additive: the label at a global item slot, or "" when out of
+    // range or a separator rule.
+    public string itemAt(int i) {
+        if (i < 0) {
+            return "";
+        }
+        if (i >= this.itemTotal) {
+            return "";
+        }
+        bool sep = this.itemSeps[i];
+        if (sep == true) {
+            return "";
+        }
+        string t = this.itemTexts[i];
+        return t;
+    }
+
+    // Gallery additive: the global item slot of the current selection, -1
+    // when none. The retained walk highlights the selected row by slot
+    // instead of by string comparison, so duplicate labels highlight exactly.
+    public int selectedSlot() {
+        return this.selItem;
     }
 
     // Gallery additive: true when the k-th row of menu m is a separator
@@ -331,16 +434,114 @@ class DropDownMenu : Control {
         }
         this.hoverMenu = -1;
         this.hoverItem = -1;
+        this.armMenu = -1;
+        this.armItem = -1;
+        this.draw();
+        this.markDirty();
     }
 
     public int openDropMenu() {
         return this.openMenu;
     }
 
+    // Open trigger: MENU_TRIGGER_HOVER() opens the hovered top-level menu
+    // with no click (the default), MENU_TRIGGER_CLICK() opens on press
+    // only. Out-of-range sets are ignored so the bar can never hold an
+    // undrawable trigger. The frame pump reads trigger() on every hover.
+    public int trigger() {
+        return this.triggerMode;
+    }
+
+    // The gallery chrome around the menus: the "Silver" brand dot and the
+    // demo status cluster (Wi-Fi / battery / clock). On by default (the
+    // gallery look); applications turn it off -- the menus then start at
+    // the bar's left edge.
+    public bool chrome() { return this.chromeOn; }
+
+    public void setChrome(bool show) {
+        this.chromeOn = show;
+        this.markDirty();
+    }
+
+    // Flat: no bar shadow, fill or frame -- only the menu items (and their
+    // hover pills) draw, so the bar can sit inside a TitleBar. Off by default.
+    public bool flat() { return this.flatOn; }
+
+    public void setFlat(bool on) {
+        this.flatOn = on;
+        this.markDirty();
+    }
+
+    public void setTrigger(int t) {
+        if (t == MENU_TRIGGER_HOVER()) {
+            this.triggerMode = t;
+            this.draw();
+            this.markDirty();
+            return;
+        }
+        if (t == MENU_TRIGGER_CLICK()) {
+            this.triggerMode = t;
+            this.draw();
+            this.markDirty();
+            return;
+        }
+    }
+
     public void closeMenu() {
         this.openMenu = -1;
         this.hoverMenu = -1;
         this.hoverItem = -1;
+        this.armMenu = -1;
+        this.armItem = -1;
+        this.draw();
+        this.markDirty();
+    }
+
+    // Press/release row selection: armItem parks the pressed row with the
+    // selected look but does NOT close or fire; the release driver commits
+    // through pressItem only when press and release land on the same row,
+    // else it disarms with no event (no slide-select in v1). Separators
+    // can never arm. Out-of-range arms are silent no-ops.
+    public int armedMenu() {
+        return this.armMenu;
+    }
+
+    public int armedItem() {
+        return this.armItem;
+    }
+
+    public void armItem(int m, int k) {
+        if (m != this.openMenu) {
+            return;
+        }
+        if (m < 0) {
+            return;
+        }
+        if (m >= this.menuTotal) {
+            return;
+        }
+        if (k < 0) {
+            return;
+        }
+        if (k >= this.itemCountIn(m)) {
+            return;
+        }
+        if (this.isSeparator(m, k) == true) {
+            return;
+        }
+        this.armMenu = m;
+        this.armItem = k;
+        this.hoverMenu = m;
+        this.hoverItem = k;
+        this.draw();
+        this.markDirty();
+    }
+
+    public void disarm() {
+        this.armMenu = -1;
+        this.armItem = -1;
+        this.draw();
+        this.markDirty();
     }
 
     // Gesture driver for the frame pump: picks the k-th item (zero-based
@@ -369,6 +570,10 @@ class DropDownMenu : Control {
                         this.openMenu = -1;
                         this.hoverMenu = -1;
                         this.hoverItem = -1;
+                        this.armMenu = -1;
+                        this.armItem = -1;
+                        this.draw();
+                        this.markDirty();
                         return;
                     }
                     string picked = this.itemTexts[i];
@@ -378,7 +583,14 @@ class DropDownMenu : Control {
                     this.openMenu = -1;
                     this.hoverMenu = -1;
                     this.hoverItem = -1;
+                    this.armMenu = -1;
+                    this.armItem = -1;
+                    this.draw();
+                    this.markDirty();
                     if (this.enabled() == false) {
+                        return;
+                    }
+                    if (this.visible() == false) {
                         return;
                     }
                     if (this.hasSelect == false) {
@@ -387,6 +599,7 @@ class DropDownMenu : Control {
                     if (this.selectHandler == null) {
                         return;
                     }
+                    menuFiredSet(this);
                     this.selectHandler();
                     return;
                 }
@@ -432,11 +645,31 @@ class DropDownMenu : Control {
         }
         this.hoverMenu = m;
         this.hoverItem = k;
+        this.draw();
+        this.markDirty();
     }
 
     public void clearHover() {
         this.hoverMenu = -1;
         this.hoverItem = -1;
+        this.draw();
+        this.markDirty();
+    }
+
+    // Hover driver for the frame pump: parks the highlight on top-level
+    // menu m with no row (hoverItem reads -1). Out-of-range menus are
+    // silent no-ops. Hover never fires events.
+    public void setHoverMenu(int m) {
+        if (m < 0) {
+            return;
+        }
+        if (m >= this.menuTotal) {
+            return;
+        }
+        this.hoverMenu = m;
+        this.hoverItem = -1;
+        this.draw();
+        this.markDirty();
     }
 
     public int hoveredMenu() {
@@ -478,15 +711,67 @@ class DropDownMenu : Control {
     }
 
     // Gallery metrics (example/styles.css lines 97-145, index.html 45-81):
-    // bar radius 12 (pinned GUI_RADIUS_CARD) with 7/14 padding; top-item
-    // pills hover surface-2 at radius 7 with 4/10 padding in 96px slots;
-    // drop panel min-width 210, radius 8, pad 5, floating 6px below the bar;
-    // rows carry 13px text with 6/10 padding at radius 7 in 22px slots;
-    // shortcut hints trail right in dim 12px; separators are 1px rules with
-    // 5/8 margins. Helpers below expose every number; panel/row geometry
-    // derives from them so callers and the pump agree.
+    // bar radius 12 (pinned RADIUS_CARD) with 7/14 padding; top-item
+    // pills hover surface-2 at radius 7 with 4/8 padding in 72px slots --
+    // or, when the stage parked a measured width (flat bars), in
+    // label-hugging slots (menuWidth below); drop panel min-width 210,
+    // radius 8, pad 5, floating 6px below the bar;
+    // rows carry 13px text with 6/10 padding at radius 7 in 31px slots
+    // (19px line plus 12 pad); separator slots stand 11px tall (1px rule
+    // plus 5px above/below); shortcut hints trail right in dim 12px;
+    // separators are 1px rules with 5/8 margins. Helpers below expose
+    // every number; panel/row geometry derives from them so callers and
+    // the pump agree.
     public int barRadius() {
         return this.cornerRadius();
+    }
+
+    // Slot width of menu m: the parked measured width when the stage set
+    // one (flat compact bars), else the fixed gallery default
+    // (topItemWidth). Out-of-range menus read as the default. topItemX
+    // accumulates these, so parking a width slides every later menu.
+    public int menuWidth(int m) {
+        if (m < 0) {
+            return this.topItemWidth();
+        }
+        if (m >= this.menuTotal) {
+            return this.topItemWidth();
+        }
+        int w = this.menuW[m];
+        if (w <= 0) {
+            return this.topItemWidth();
+        }
+        return w;
+    }
+
+    // Parks the slot width of menu m (menuWidth reads it back). w <= 0 and
+    // out-of-range menus are silent no-ops, so a headless stage with no
+    // atlas (measured width 0) never parks garbage; an unchanged width is
+    // a no-op too, so a per-frame park never dirties a steady bar.
+    public void setMenuWidth(int m, int w) {
+        if (m < 0) {
+            return;
+        }
+        if (m >= this.menuTotal) {
+            return;
+        }
+        if (w <= 0) {
+            return;
+        }
+        if (this.menuW[m] == w) {
+            return;
+        }
+        this.menuW[m] = w;
+        this.draw();
+        this.markDirty();
+    }
+
+    // The hover / open pill width over slot m: the slot minus the pill's
+    // 8px lead-in (topPadX), so pills sit edge to edge in compact bars.
+    // Emitters and the press / hover hit test share this so the drawn and
+    // the hittable pill are the same rect.
+    public int topPillW(int m) {
+        return this.menuWidth(m) - 8;
     }
 
     public int barPadV() {
@@ -498,7 +783,7 @@ class DropDownMenu : Control {
     }
 
     public int panelRadius() {
-        return GUI_CORNER_RADIUS;
+        return CORNER_RADIUS;
     }
 
     public int panelMinWidth() {
@@ -518,7 +803,7 @@ class DropDownMenu : Control {
     }
 
     public int topPadX() {
-        return 10;
+        return 8;
     }
 
     public int topPadY() {
@@ -534,7 +819,7 @@ class DropDownMenu : Control {
     }
 
     public int rowHeight() {
-        return 22;
+        return 31;
     }
 
     public int rowPadX() {
@@ -554,7 +839,7 @@ class DropDownMenu : Control {
     }
 
     public int hintTextSize() {
-        return GUI_FONT_SMALL;
+        return FONT_SMALL;
     }
 
     public int sepHeight() {
@@ -574,7 +859,7 @@ class DropDownMenu : Control {
     }
 
     public int topItemWidth() {
-        return 96;
+        return 80;
     }
 
     public int panelX(int m) {
@@ -584,7 +869,7 @@ class DropDownMenu : Control {
         if (m >= this.menuTotal) {
             return this.x();
         }
-        return this.x() + m * this.topItemWidth();
+        return this.topItemX(m) - this.topPadX();
     }
 
     public int panelY() {
@@ -602,7 +887,19 @@ class DropDownMenu : Control {
         if (n <= 0) {
             return 0;
         }
-        return n * this.rowHeight() + this.panelPad() * 2;
+        int mut acc = 0;
+        for (int i = 0; i < this.itemTotal; i++) {
+            int owner = this.itemMenus[i];
+            if (owner == m) {
+                bool sep = this.itemSeps[i];
+                if (sep == true) {
+                    acc = acc + this.sepHeight() + this.sepMarginV() * 2;
+                } else {
+                    acc = acc + this.rowHeight();
+                }
+            }
+        }
+        return acc + this.panelPad() * 2;
     }
 
     public int rowY(int m, int k) {
@@ -619,7 +916,24 @@ class DropDownMenu : Control {
         if (slot < 0) {
             return this.panelY();
         }
-        return this.panelY() + this.panelPad() + k * this.rowHeight();
+        int mut seen = -1;
+        int mut acc2 = 0;
+        for (int i = 0; i < this.itemTotal; i++) {
+            int owner2 = this.itemMenus[i];
+            if (owner2 == m) {
+                seen++;
+                if (seen == k) {
+                    break;
+                }
+                bool sep2 = this.itemSeps[i];
+                if (sep2 == true) {
+                    acc2 = acc2 + this.sepHeight() + this.sepMarginV() * 2;
+                } else {
+                    acc2 = acc2 + this.rowHeight();
+                }
+            }
+        }
+        return this.panelY() + this.panelPad() + acc2;
     }
 
     public int topItemX(int m) {
@@ -629,12 +943,17 @@ class DropDownMenu : Control {
         if (m >= this.menuTotal) {
             return this.x();
         }
-        return this.x() + this.barPadH() + m * this.topItemWidth();
+        int mut acc = 0;
+        for (int i = 0; i < m; i++) {
+            acc = acc + this.menuWidth(i);
+        }
+        return this.x() + this.barPadH() + acc;
     }
 
     public void destroy() {
         this.menuNames = [""];
         this.menuTotal = 0;
+        this.menuW = [0];
         this.itemTexts = [""];
         this.itemMenus = [-1];
         this.itemHints = [""];
@@ -648,16 +967,19 @@ class DropDownMenu : Control {
         this.hasSelect = false;
         this.hoverMenu = -1;
         this.hoverItem = -1;
+        this.triggerMode = MENU_TRIGGER_HOVER();
+        this.armMenu = -1;
+        this.armItem = -1;
         this.draw();
     }
 
-    public GuiColor fillColor() {
-        GuiTheme look = currentTheme();
+    public Color fillColor() {
+        Theme look = currentTheme();
         return look.surface();
     }
 
     void draw() {
-        GuiTheme th = currentTheme();
+        Theme th = currentTheme();
         this.bg = th.surface();
         if (this.enabled() == false) {
             this.fg = th.textDim();
@@ -666,48 +988,57 @@ class DropDownMenu : Control {
         }
         this.line = th.border();
         this.hi = th.accent();
+        Color accBase = th.accent();
+        int pressR = accBase.r() * 85 / 100;
+        int pressG = accBase.g() * 85 / 100;
+        int pressB = accBase.b() * 85 / 100;
+        this.press = new Color(pressR, pressG, pressB, accBase.a());
         this.hoverBg = th.surface2();
         this.ink = th.accentInk();
         this.dim = th.textDim();
     }
 
-    GuiColor drawBg() {
-        return this.bg;
+    Color drawBg() {
+        return this.styleBg(this.bg);
     }
 
-    GuiColor drawFg() {
-        return this.fg;
+    Color drawFg() {
+        return this.styleFg(this.fg);
     }
 
-    GuiColor drawLine() {
-        return this.line;
+    Color drawLine() {
+        return this.styleLine(this.line);
     }
 
-    GuiColor drawHi() {
+    Color drawHi() {
         return this.hi;
     }
 
-    GuiColor drawHover() {
+    Color drawPress() {
+        return this.press;
+    }
+
+    Color drawHover() {
         return this.hoverBg;
     }
 
-    GuiColor drawInk() {
+    Color drawInk() {
         return this.ink;
     }
 
-    GuiColor drawDim() {
+    Color drawDim() {
         return this.dim;
     }
 
-    GuiColor drawPanel() {
+    Color drawPanel() {
         return this.bg;
     }
 
     // Solid bodies for the fill pass: the bar plus, while a menu is open,
     // the dropdown panel below it, plus the gallery hover and selection
-    // pills (top open or hovered pill at surface-2 radius 7 with 4/10
+    // pills (top open or hovered pill at surface-2 radius 7 with 4/8
     // padding; open-panel rows hovered or selected at accent radius 7 with
-    // 6/10 padding). Separators add no fill.
+    // 6/10 padding, pressed rows at the darkened accent). Separators add no fill.
     int fillOn(int[] staging, int vtx, int fbW, int fbH) {
         if (this.visible() == false) {
             return vtx;
@@ -722,7 +1053,7 @@ class DropDownMenu : Control {
                     int hby = this.y() + 2;
                     int hbh = this.height() - 4;
                     if (hbh > 0) {
-                        vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, hx - 10, hby, 88, hbh, this.topHoverRadius());
+                        vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, hx - this.topPadX(), hby, this.topPillW(this.hoverMenu), hbh, this.topHoverRadius());
                     }
                 }
             }
@@ -733,7 +1064,7 @@ class DropDownMenu : Control {
                 int oby = this.y() + 2;
                 int obh = this.height() - 4;
                 if (obh > 0) {
-                    vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, ox - 10, oby, 88, obh, this.topHoverRadius());
+                    vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, ox - this.topPadX(), oby, this.topPillW(this.openMenu), obh, this.topHoverRadius());
                 }
             }
         }
@@ -760,12 +1091,7 @@ class DropDownMenu : Control {
                     int iy = this.rowY(this.openMenu, k);
                     if (k == this.hoverItem) {
                         if (this.hoverMenu == this.openMenu) {
-                            vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, px + 2, iy - 2, this.panelWidth() - 4, this.rowHeight() - 2, this.rowRadius());
-                        }
-                    }
-                    if (i == this.selItem) {
-                        if (this.selMenu == this.openMenu) {
-                            vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, px + 2, iy - 2, this.panelWidth() - 4, this.rowHeight() - 2, this.rowRadius());
+                            vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, px + 2, iy - 2, this.panelWidth() - 4, this.rowHeight(), this.rowRadius());
                         }
                     }
                 }
@@ -809,14 +1135,10 @@ class DropDownMenu : Control {
             }
             // NOTEXT: vtx = drawText(staging, vtx, cur, tx, ty, 2, fbW, fbH, cap);
             if (i == this.openMenu) {
-                vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, tx - 10, by + 2, 88, bh - 4, this.topHoverRadius());
+                vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, tx - this.topPadX(), by + 2, this.topPillW(i), bh - 4, this.topHoverRadius());
             } else {
                 if (i == this.hoverMenu) {
-                    vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, tx - 10, by + 2, 88, bh - 4, this.topHoverRadius());
-                } else {
-                    if (i == this.selMenu) {
-                        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, tx - 10, by + 2, 88, bh - 4, this.topHoverRadius());
-                    }
+                    vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, tx - this.topPadX(), by + 2, this.topPillW(i), bh - 4, this.topHoverRadius());
                 }
             }
         }
@@ -841,33 +1163,31 @@ class DropDownMenu : Control {
                 bool sep = this.itemSeps[i];
                 if (sep == true) {
                     int ryy = this.rowY(this.openMenu, k);
-                    int sy = ryy + this.rowHeight() / 2;
-                    double sx0 = px + this.sepMarginH();
+                    int sepSlot = this.sepHeight() + this.sepMarginV() * 2;
+                    int sy = ryy + sepSlot / 2;
+                    double sx0 = px + this.panelPad() + this.sepMarginH();
                     double sy0 = sy;
-                    double sx1 = px + pw - this.sepMarginH();
+                    double sx1 = px + pw - this.panelPad() - this.sepMarginH();
                     vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, sx0, sy0, sx1, sy0);
                 } else {
                     string txt = this.itemTexts[i];
                     int iy = this.rowY(this.openMenu, k);
-                    // NOTEXT: vtx = drawText(staging, vtx, txt, px + 10, iy, 2, fbW, fbH, cap);
+                    // NOTEXT: vtx = drawText(staging, vtx, txt, px + 15, iy, 2, fbW, fbH, cap);
                     string h = this.itemHints[i];
                     if (h == "") {
                     } else {
                         int hlen = h.length;
                         int hw = hlen * 7;
-                        int hx = px + pw - this.rowPadX() - hw;
-                        if (hx < px + this.rowPadX()) {
-                            hx = px + this.rowPadX();
+                        int hx = px + pw - this.panelPad() - this.rowPadX() - hw;
+                        if (hx < px + this.panelPad() + this.rowPadX()) {
+                            hx = px + this.panelPad() + this.rowPadX();
                         }
                         // NOTEXT: vtx = drawText(staging, vtx, h, hx, iy, 2, fbW, fbH, cap);
                     }
                     if (k == this.hoverItem) {
                         if (this.hoverMenu == this.openMenu) {
-                            vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, px + 2, iy - 2, pw - 4, this.rowHeight() - 2, this.rowRadius());
+                            vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, px + 2, iy - 2, pw - 4, this.rowHeight(), this.rowRadius());
                         }
-                    }
-                    if (i == this.selItem) {
-                        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, px + 2, iy - 2, pw - 4, this.rowHeight() - 2, this.rowRadius());
                     }
                 }
                 k++;
@@ -875,4 +1195,29 @@ class DropDownMenu : Control {
         }
         return vtx;
     }
+}
+
+public int MENU_TRIGGER_HOVER() { return 0; }
+
+public int MENU_TRIGGER_CLICK() { return 1; }
+
+// ---- Fired-menu slot ----
+// void () handlers carry no sender, so a dispatcher shared by several menus
+// (the eml Ui routes MenuItem OnClick through one) reads which menu fired
+// from this slot: pressItem stores itself here right before invoking its
+// handler. One element, overwritten in place (module globals are never
+// reassigned); empty until the first pick.
+DropDownMenu[] menuFiredSlot = [];
+
+public void menuFiredSet(DropDownMenu m) {
+    if (menuFiredSlot.length == 0) {
+        menuFiredSlot.push(m);
+        return;
+    }
+    menuFiredSlot[0] = m;
+}
+
+public DropDownMenu menuLastFired() {
+    if (menuFiredSlot.length == 0) { return null; }
+    return menuFiredSlot[0];
 }

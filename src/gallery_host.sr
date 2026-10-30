@@ -1,0 +1,4028 @@
+mod export gui;
+
+// gallery_host.sr -- GalleryHost: the single DOM frame owner (internal).
+//
+// Owner-directive mapping (C# sketch -> SPEC S6, names frozen by the
+// TEMPORARY block; no aliases added, mapping documented instead):
+//   gui.init()                    -> new App() (+ run())
+//   Button { Text, x, y }         -> new Button("...") + setPosition()/setSize()
+//   DropDownMenu { Children [...] } -> new DropDownMenu(...) + addMenu()/addMenuItem()
+//   OnClick refs                  -> onClick(void () handler), void()-only handlers
+//   gui.destroy()                 -> host.destroy() (idempotent cascade below)
+//   View DOM                      -> Control.add()/remove()/childAt()/childCount()
+//                                    + View.append()/remove() + dirty flags,
+//                                    all owned here in one place.
+//
+// The host holds the app, one window, and the view list. Render ownership:
+// markDirty()/renderFrame() step the App mark/fire/clean protocol over
+// the active tree. Mutation ownership: addView()/removeViewAt()/showViewAt()
+// are the only have/not-have paths (plus per-view append/remove). Look
+// ownership: toggleTheme()/setRadius()/alignTitle() mutate live look data
+// and dirty the tree. No drawing, no staging, no natives, no regions here;
+// the staging emitters (gallery_stage.sr) run under this host's dirty flag.
+//
+// Memory safety: destroy() is one unconditional teardown block (quit, tear
+// down the window, destroy + drop every view, clear names, park the index),
+// null-safe and idempotent across partial setup and repeat calls.
+
+class GalleryHost {
+    private App hostApp;
+    private Window hostWin;
+    private View[] hostViews;
+    private string[] hostNames;
+    private string hostBase;
+    private int hostActive;
+    private bool hostDead;
+    private TitleBar hostBar;
+    private bool hostHasBar;
+    private bool hostPlainTitle;
+
+    construct(string windowName, string windowTitle, int width, int height) {
+        if (width < 0) { width = 0; }
+        if (height < 0) { height = 0; }
+        this.hostApp = new App();
+        this.hostWin = new Window(windowName, windowTitle, width, height);
+        this.hostViews = [];
+        this.hostNames = [];
+        this.hostBase = windowTitle;
+        this.hostActive = -1;
+        this.hostDead = false;
+        this.hostHasBar = false;
+        this.hostPlainTitle = false;
+    }
+
+    public App app() { return this.hostApp; }
+
+    public Window window() { return this.hostWin; }
+
+    public int viewCount() { return this.hostViews.length; }
+
+    public View viewAt(int i) {
+        if (i < 0 || i >= this.hostViews.length) { return null; }
+        return this.hostViews[i];
+    }
+
+    public string viewNameAt(int i) {
+        if (i < 0 || i >= this.hostNames.length) { return ""; }
+        return this.hostNames[i];
+    }
+
+    public int activeViewIndex() { return this.hostActive; }
+
+    public string activeViewName() {
+        if (this.hostActive < 0 || this.hostActive >= this.hostNames.length) { return ""; }
+        return this.hostNames[this.hostActive];
+    }
+
+    // Have: attach a named view; the first view becomes active at once.
+    public void addView(View v, string viewName) {
+        if (this.hostDead) { return; }
+        if (v == null) { return; }
+        if (viewName == "") { viewName = "view"; }
+        this.hostViews.push(v);
+        this.hostNames.push(viewName);
+        if (this.hostActive == -1) {
+            this.showViewAt(0);
+        }
+        this.markDirty();
+        this.syncTitle();
+    }
+
+    // Not-have: drop view i, keeping the active index valid. Showing views
+    // belong to their trees (switching back restores state); dropping one
+    // only removes it here and clears the window slot when it was active.
+    public void removeViewAt(int i) {
+        if (i < 0 || i >= this.hostViews.length) { return; }
+        View[] keptViews = [];
+        string[] keptNames = [];
+        for (int k = 0; k < this.hostViews.length; k++) {
+            if (k == i) { continue; }
+            keptViews.push(this.hostViews[k]);
+            keptNames.push(this.hostNames[k]);
+        }
+        this.hostViews = keptViews;
+        this.hostNames = keptNames;
+        if (this.hostActive == i) {
+            this.hostActive = -1;
+            if (this.hostWin != null) {
+                this.hostWin.showView(null);
+            }
+            if (this.hostViews.length > 0) {
+                this.showViewAt(0);
+            }
+        } else {
+            if (this.hostActive > i) {
+                this.hostActive = this.hostActive - 1;
+            }
+        }
+        this.markDirty();
+        this.syncTitle();
+    }
+
+    // Swap the active tree by index (out-of-range swaps are silent no-ops).
+    // Also registers this host as the toolbar-press owner, so the chrome
+    // SegmentedStrip handlers (wired at build through the host slot) route
+    // here with no consumer code.
+    public void showViewAt(int i) {
+        if (this.hostDead) { return; }
+        if (i < 0 || i >= this.hostViews.length) { return; }
+        View v = this.hostViews[i];
+        if (v == null) { return; }
+        if (this.hostWin != null) {
+            if (windowCount() == 0) {
+                windowRegister(this.hostWin);
+            }
+        }
+        this.hostActive = i;
+        if (this.hostWin != null) {
+            this.hostWin.showView(v);
+        }
+        v.markDirty();
+        this.syncTitle();
+        gallerySetToolbarHost(this);
+    }
+
+    // Title follows the active view (OLD unified setMainTitle/setSecTitle):
+    // "<base> - <shown>/<total> <name>" (1/3 Home ...); base alone while no
+    // view is active. The consumer pump mirrors Window.title() to the OS
+    // title each frame, so strip/press switches retitle the window while
+    // every view tree keeps its own state.
+    // Plain titles keep the window caption exactly as given (eml apps);
+    // the default appends the active view as " - 1/3 Home".
+    public void setPlainTitle(bool v) {
+        this.hostPlainTitle = v;
+        this.syncTitle();
+    }
+
+    public void setBaseTitle(string title) {
+        this.hostBase = title;
+        this.syncTitle();
+    }
+
+    public void syncTitle() {
+        if (this.hostWin == null) { return; }
+        if (this.hostPlainTitle) {
+            this.hostWin.setTitle(this.hostBase);
+            return;
+        }
+        if (this.hostActive < 0 || this.hostActive >= this.hostViews.length) {
+            this.hostWin.setTitle(this.hostBase);
+            return;
+        }
+        string viewName = "";
+        if (this.hostActive >= 0) {
+            if (this.hostActive < this.hostNames.length) {
+                viewName = this.hostNames[this.hostActive];
+            }
+        }
+        if (viewName == "") { viewName = "view"; }
+        int shown = this.hostActive + 1;
+        int total = this.hostViews.length;
+        this.hostWin.setTitle(this.hostBase + " - " + shown + "/" + total + " " + viewName);
+    }
+
+    public void setTitleBar(TitleBar t) {
+        if (t == null) {
+            this.hostHasBar = false;
+            return;
+        }
+        this.hostBar = t;
+        this.hostHasBar = true;
+    }
+
+    // Re-anchor the chrome title (0 left, 1 center, 2 right); other values
+    // are ignored. Whole-value checks only.
+    public void alignTitle(int a) {
+        if (this.hostHasBar == false) { return; }
+        if (this.hostBar == null) { return; }
+        if (a == 0) {
+            this.hostBar.setTitleAlign(TITLE_ALIGN_LEFT());
+        }
+        if (a == 1) {
+            this.hostBar.setTitleAlign(TITLE_ALIGN_CENTER());
+        }
+        if (a == 2) {
+            this.hostBar.setTitleAlign(TITLE_ALIGN_RIGHT());
+        }
+        this.markDirty();
+    }
+
+    // Flip Dark <-> Light through live theme data, then dirty the tree.
+    public void toggleTheme() {
+        if (galleryThemeDark()) {
+            setTheme(themeLight());
+        } else {
+            setTheme(themeDark());
+        }
+        this.markDirty();
+    }
+
+    // Re-skin every control without a per-control override, then dirty.
+    public void setRadius(int r) {
+        setDefaultCornerRadius(r);
+        this.markDirty();
+    }
+
+    // True while the active tree needs a rebuild.
+    public bool isDirty() {
+        if (this.hostActive < 0 || this.hostActive >= this.hostViews.length) { return false; }
+        View v = this.hostViews[this.hostActive];
+        if (v == null) { return false; }
+        return v.treeDirty();
+    }
+
+    public void markDirty() {
+        if (this.hostActive < 0 || this.hostActive >= this.hostViews.length) { return; }
+        View v = this.hostViews[this.hostActive];
+        if (v == null) { return; }
+        v.markDirty();
+    }
+
+    // One owned frame: tick the app once and clean what it rebuilt.
+    public void renderFrame() {
+        if (this.hostDead) { return; }
+        if (this.hostApp == null) { return; }
+        this.hostApp.renderDirty();
+    }
+
+    public void onFrame(void () handler) {
+        if (this.hostApp == null) { return; }
+        this.hostApp.onFrame(handler);
+    }
+
+    public void run() {
+        if (this.hostDead) { return; }
+        if (this.hostApp == null) { return; }
+        this.hostApp.run();
+    }
+
+    public void quit() {
+        if (this.hostApp == null) { return; }
+        this.hostApp.quit();
+    }
+
+    // ---- Step 8: Slider pump helpers (lib-owned hit test, never demo math) ----
+    // The present pump drives card 8 through these helpers only: press finds
+    // the strip under the point, drag continues the held thumb, focus parks
+    // the arrow target, steps move by caller deltas. All geometry reads run
+    // through Slider containsAt, valueAtX, pressAt, setFromX and the step
+    // forms, so demos keep high-level calls with x, y and index params and
+    // never repeat track math. Every mutation dirties through those setters;
+    // walks allocate nothing and null-check every handle, so headless ticks
+    // and repeat releases stay safe.
+
+    // Sliders under the active tree: direct children plus one card level
+    // (view holds cards, cards hold sliders; basic_demo holds sliders
+    // direct). Counts both levels with no allocation.
+    public int sliderCount() {
+        if (this.hostActive < 0 || this.hostActive >= this.hostViews.length) { return 0; }
+        View v = this.hostViews[this.hostActive];
+        if (v == null) { return 0; }
+        int n = 0;
+        for (int i = 0; i < v.childCount(); i++) {
+            Control c = v.childAt(i);
+            if (c == null) { continue; }
+            if (c.controlKind() == kindSlider) {
+                n++;
+            }
+            for (int j = 0; j < c.childCount(); j++) {
+                Control d = c.childAt(j);
+                if (d == null) { continue; }
+                if (d.controlKind() == kindSlider) {
+                    n++;
+                }
+            }
+        }
+        return n;
+    }
+
+    // The slider at an index in the same walk order; null past the ends so
+    // callers null-check like childAt.
+    public Slider sliderAt(int index) {
+        if (index < 0) { return null; }
+        if (this.hostActive < 0 || this.hostActive >= this.hostViews.length) { return null; }
+        View v = this.hostViews[this.hostActive];
+        if (v == null) { return null; }
+        int n = 0;
+        for (int i = 0; i < v.childCount(); i++) {
+            Control c = v.childAt(i);
+            if (c == null) { continue; }
+            if (c.controlKind() == kindSlider) {
+                if (n == index) {
+                    Slider s = c as Slider;
+                    return s;
+                }
+                n++;
+            }
+            for (int j = 0; j < c.childCount(); j++) {
+                Control d = c.childAt(j);
+                if (d == null) { continue; }
+                if (d.controlKind() == kindSlider) {
+                    if (n == index) {
+                        Slider t = d as Slider;
+                        return t;
+                    }
+                    n++;
+                }
+            }
+        }
+        return null;
+    }
+
+    // Drop focus from every slider under the active tree.
+    public void clearSliderFocus() {
+        int n = this.sliderCount();
+        for (int i = 0; i < n; i++) {
+            Slider s = this.sliderAt(i);
+            if (s == null) { continue; }
+            s.setFocused(false);
+        }
+    }
+
+    // Park exclusive focus on one slider by index (out-of-range parks none).
+    public void focusSliderAt(int index) {
+        if (this.hostDead) { return; }
+        this.clearSliderFocus();
+        Slider s = this.sliderAt(index);
+        if (s == null) { return; }
+        s.setFocused(true);
+    }
+
+    // Click hit test: the first strip containing the point takes exclusive
+    // focus, opens a drag session and jumps through pressAt (dual moves the
+    // nearer thumb). True while a strip was hit.
+    public bool pressSliderAt(int x, int y) {
+        if (this.hostDead) { return false; }
+        int n = this.sliderCount();
+        for (int i = 0; i < n; i++) {
+            Slider s = this.sliderAt(i);
+            if (s == null) { continue; }
+            if (s.containsAt(x, y) == false) { continue; }
+            this.clearSliderFocus();
+            s.setFocused(true);
+            s.setDragging(true);
+            s.pressAt(x);
+            return true;
+        }
+        return false;
+    }
+
+    // Drag continuation for the held thumb: single mode maps x through
+    // setFromX, dual mode moves the nearer thumb through pressAt. True
+    // while a drag session was found.
+    public bool dragSliderTo(int x) {
+        if (this.hostDead) { return false; }
+        int n = this.sliderCount();
+        for (int i = 0; i < n; i++) {
+            Slider s = this.sliderAt(i);
+            if (s == null) { continue; }
+            if (s.dragging() == false) { continue; }
+            if (s.dual() == true) {
+                s.pressAt(x);
+            }
+            if (s.dual() == false) {
+                s.setFromX(x);
+            }
+            return true;
+        }
+        return false;
+    }
+
+    // Close every drag session under the active tree.
+    public void releaseSliders() {
+        int n = this.sliderCount();
+        for (int i = 0; i < n; i++) {
+            Slider s = this.sliderAt(i);
+            if (s == null) { continue; }
+            s.setDragging(false);
+        }
+    }
+
+    // Click-step and arrow step for one slider by index: moves the primary
+    // handle by a caller delta through stepBy.
+    public void stepSliderAt(int index, int delta) {
+        if (this.hostDead) { return; }
+        Slider s = this.sliderAt(index);
+        if (s == null) { return; }
+        s.stepBy(delta);
+    }
+
+    // Same step for the dual second handle through stepSecondBy.
+    public void stepSecondSliderAt(int index, int delta) {
+        if (this.hostDead) { return; }
+        Slider s = this.sliderAt(index);
+        if (s == null) { return; }
+        s.stepSecondBy(delta);
+    }
+
+    // Arrow step for the focused handle: the first focused slider moves by
+    // a caller delta through stepBy.
+    public void stepFocusedSliderBy(int delta) {
+        if (this.hostDead) { return; }
+        int n = this.sliderCount();
+        for (int i = 0; i < n; i++) {
+            Slider s = this.sliderAt(i);
+            if (s == null) { continue; }
+            if (s.isFocused() == false) { continue; }
+            s.stepBy(delta);
+            return;
+        }
+    }
+
+    // Arrow step for the focused dual second handle through stepSecondBy.
+    public void stepFocusedSecondBy(int delta) {
+        if (this.hostDead) { return; }
+        int n = this.sliderCount();
+        for (int i = 0; i < n; i++) {
+            Slider s = this.sliderAt(i);
+            if (s == null) { continue; }
+            if (s.isFocused() == false) { continue; }
+            s.stepSecondBy(delta);
+            return;
+        }
+    }
+
+    // Home form for the focused handle through toMin.
+    public void homeFocusedSlider() {
+        if (this.hostDead) { return; }
+        int n = this.sliderCount();
+        for (int i = 0; i < n; i++) {
+            Slider s = this.sliderAt(i);
+            if (s == null) { continue; }
+            if (s.isFocused() == false) { continue; }
+            s.toMin();
+            return;
+        }
+    }
+
+    // End form for the focused handle through toMax.
+    public void endFocusedSlider() {
+        if (this.hostDead) { return; }
+        int n = this.sliderCount();
+        for (int i = 0; i < n; i++) {
+            Slider s = this.sliderAt(i);
+            if (s == null) { continue; }
+            if (s.isFocused() == false) { continue; }
+            s.toMax();
+            return;
+        }
+    }
+
+    public void destroy() {
+        if (this.hostApp != null) {
+            this.hostApp.quit();
+        }
+        for (int i = 0; i < this.hostViews.length; i++) {
+            View v = this.hostViews[i];
+            if (v == null) { continue; }
+            v.destroy();
+        }
+        this.hostViews = [];
+        this.hostNames = [];
+        this.hostActive = -1;
+        this.hostHasBar = false;
+        if (this.hostWin != null) {
+            this.hostWin.destroy();
+        }
+        this.hostDead = true;
+    }
+}
+
+// ---- Step 9: pointer input pump helpers (lib-owned hit test, never demo math) ----
+// The present pump drives pointer input through these helpers only: motion
+// hit-tests the active view trees, press parks focus and fires control
+// press semantics, release finishes clicks and drags, drag continues held
+// thumbs, wheel scrolls the view under the point. Demos pass raw window x,
+// y (wheel passes Button4 as -1 and Button5 as +1 ticks); every coordinate
+// mapping, row/cell/tab/option lookup and handler invocation lives here.
+// View children hit in content coords (pointer y plus the view scroll
+// offset) while the owned bar hits in window coords; hits outside the view
+// rect miss the view so scrolled content never steals window hits. Bar
+// press/drag copies the bar value back into the owning view through
+// setScrollTop, wheel stores directly through setScrollTop; the window
+// itself never scrolls. The pump owns the X cursor handles and switches
+// them from pumpCursorKind(); this file never touches natives and
+// carries no #on regions. Pointer state is two module slots (hover control,
+// button-down flag); pressed visuals and drag sessions live on the controls
+// themselves (isPressed/dragging), so release matches by scanning flags
+// instead of remembering handles. Clear paths guard on current state before
+// storing, so steady motion dirties nothing; every real mutation flows
+// through the control setters, which dirty. Walks allocate nothing and
+// null-check every handle, so headless ticks and repeat presses stay safe.
+
+// Last hover target (one slot; empty means none) plus the button-down flag.
+Control[] pumpHoverSlot = [];
+int[] pumpDownFlag = [0];
+int[] pumpBiasSlot = [0];
+Control[] pumpPressSlot = [];
+Control[] pumpCapBest = [];
+int[] pumpCapRank = [-1];
+// Sub-pixel wheel remainder (delta units x step pixels, below one pixel).
+int[] pumpWheelRest = [0];
+
+// One-time slot setup; safe to call every run (pushes at most once).
+public void pumpInit() {
+    if (pumpHoverSlot.length == 0) {
+        pumpHoverSlot.push(null);
+    }
+    if (pumpPressSlot.length == 0) {
+        pumpPressSlot.push(null);
+    }
+    if (pumpCapBest.length == 0) {
+        pumpCapBest.push(null);
+    }
+}
+
+Control pumpHoverGet() {
+    if (pumpHoverSlot.length == 0) { return null; }
+    return pumpHoverSlot[0];
+}
+
+void pumpHoverSet(Control c) {
+    if (pumpHoverSlot.length == 0) {
+        pumpHoverSlot.push(c);
+        return;
+    }
+    pumpHoverSlot[0] = c;
+}
+
+Control pumpPressGet() {
+    if (pumpPressSlot.length == 0) { return null; }
+    return pumpPressSlot[0];
+}
+
+void pumpPressSet(Control c) {
+    if (pumpPressSlot.length == 0) {
+        pumpPressSlot.push(c);
+        return;
+    }
+    pumpPressSlot[0] = c;
+}
+
+int pumpBiasGet() {
+    return pumpBiasSlot[0];
+}
+
+void pumpBiasSet(int v) {
+    pumpBiasSlot[0] = v;
+}
+
+// Hovered control tag for pump logging (-1 while hovering nothing).
+public int pumpHoverKind(App app) {
+    Control c = pumpHoverGet();
+    if (c == null) { return -1; }
+    return c.controlKind();
+}
+
+// Cursor policy for the pump: I-beam over text fields, hand over
+// clickables, arrow everywhere else. Pure read of the hover slot.
+public int pumpCursorKind(App app) {
+    Control c = pumpHoverGet();
+    if (c == null) { return 0; }
+    int k = c.controlKind();
+    if (k >= EXTENSION_FIRST) { return extensionCursor(c); }
+    if (k == kindTextBox) { return 2; }
+    if (k == kindTextArea) { return 2; }
+    if (k == kindLabel) {
+        Label lab = c as Label;
+        if (lab.isLink() == true) { return 1; }
+        return 0;
+    }
+    if (k == kindTitleBar) { return 0; }
+    if (k == kindButton) { return 1; }
+    if (k == kindCheckBox) { return 1; }
+    if (k == kindRadioButton) { return 1; }
+    if (k == kindToggleSwitch) { return 1; }
+    if (k == kindSlider) { return 1; }
+    if (k == kindListView) { return 1; }
+    if (k == kindCheckListView) { return 1; }
+    if (k == kindTreeView) { return 1; }
+    if (k == kindTable) { return 1; }
+    if (k == kindTabControl) { return 1; }
+    if (k == kindSegmentedStrip) { return 1; }
+    if (k == kindDropDownMenu) { return 1; }
+    if (k == kindDropDownSelector) { return 1; }
+    if (k == kindColorPicker) { return 1; }
+    if (k == kindDateTimePicker) { return 1; }
+    if (k == kindScrollBar) { return 1; }
+    if (k == kindClipboardCopy) { return 1; }
+    return 0;
+}
+
+// Topmost hit across every window's active view (first window wins).
+public Control pumpHitAt(App app, int px, int py) {
+    for (int i = 0; i < windowCount(); i++) {
+        Window w = windowAt(i);
+        if (w == null) { continue; }
+        View v = w.activeView();
+        if (v == null) { continue; }
+        pumpBiasSet(v.scrollTop());
+        Control hit = pumpHitView(v, px, py);
+        if (hit != null) { return hit; }
+    }
+    return null;
+}
+
+// One view: overlay chrome first (window coords), then children topmost-
+// last in content coords (pointer y plus the view scroll offset). Children
+// hit only while the pointer sits inside the view rect, so scrolled content
+// outside the view never takes hits meant for chrome or the window.
+Control pumpHitView(View v, int px, int py) {
+    if (v == null) { return null; }
+    if (v.visible() == false) { return null; }
+    ScrollBar vb = v.vScrollBar();
+    if (vb != null) {
+        if (vb.visible() == true) {
+            if (vb.enabled() == true) {
+                if (vb.thumbVisible() == true) {
+                    if (pumpInRect(vb, px, py) == true) { return vb; }
+                }
+            }
+        }
+    }
+    if (px < v.x()) { return null; }
+    if (py < v.y()) { return null; }
+    if (px >= v.x() + v.width()) { return null; }
+    if (py >= v.y() + v.height()) { return null; }
+    // Pinned children (the fixed chrome band) never scroll: they hit first in
+    // window coords with a zero bias, and the band region never falls through
+    // to body content scrolled underneath it.
+    for (int i = v.childCount() - 1; i >= 0; i--) {
+        Control pc = v.childAt(i);
+        if (pc == null) { continue; }
+        if (pc.isPinned() == false) { continue; }
+        Control pov = pumpHitOpenPanel(pc, px, py);
+        if (pov != null) {
+            pumpBiasSet(0);
+            return pov;
+        }
+    }
+    int cy = py + v.scrollTop();
+    for (int i = v.childCount() - 1; i >= 0; i--) {
+        Control sc = v.childAt(i);
+        if (sc == null) { continue; }
+        if (sc.isPinned()) { continue; }
+        Control ov = pumpHitOpenPanel(sc, px, cy);
+        if (ov != null) { return ov; }
+    }
+    for (int i = v.childCount() - 1; i >= 0; i--) {
+        Control pc2 = v.childAt(i);
+        if (pc2 == null) { continue; }
+        if (pc2.isPinned() == false) { continue; }
+        Control phit = pumpHitSub(pc2, px, py);
+        if (phit != null) {
+            pumpBiasSet(0);
+            return phit;
+        }
+    }
+    if (py < v.y() + v.scrollInsetTop()) { return null; }
+    for (int i = v.childCount() - 1; i >= 0; i--) {
+        Control sc2 = v.childAt(i);
+        if (sc2 == null) { continue; }
+        if (sc2.isPinned()) { continue; }
+        Control hit = pumpHitSub(sc2, px, cy);
+        if (hit != null) { return hit; }
+    }
+    return null;
+}
+
+bool pumpInRect(Control c, int px, int cy) {
+    if (c == null) { return false; }
+    if (px < c.x()) { return false; }
+    if (cy < c.y()) { return false; }
+    if (px >= c.x() + c.width()) { return false; }
+    if (cy >= c.y() + c.height()) { return false; }
+    return true;
+}
+
+// Overlay-priority hit for open menu panels: panels paint in the overlay
+// pass (above later siblings like the title bar), so they must also hit
+// first -- otherwise the title bar (y87..133 over panel y78..192) swallows
+// every press/hover aimed at the top rows and the menu dies mid-travel.
+// Recurses so nested menus keep the same priority. Press capture for
+// modals runs before hit-testing, so modal behavior is untouched.
+Control pumpHitOpenPanel(Control c, int px, int cy) {
+    if (c == null) { return null; }
+    if (c.visible() == false) { return null; }
+    if (c.enabled() == false) { return null; }
+    int k = c.controlKind();
+    if (k == kindDropDownMenu) {
+        DropDownMenu dm = c as DropDownMenu;
+        int om = dm.openDropMenu();
+        if (om >= 0) {
+            int mpx = dm.panelX(om);
+            int mpy = dm.panelY();
+            if (px >= mpx) {
+                if (cy >= mpy) {
+                    if (px < mpx + dm.panelWidth()) {
+                        if (cy < mpy + dm.panelHeight(om)) { return c; }
+                    }
+                }
+            }
+        }
+    }
+    for (int i = c.childCount() - 1; i >= 0; i--) {
+        Control hit = pumpHitOpenPanel(c.childAt(i), px, cy);
+        if (hit != null) { return hit; }
+    }
+    return null;
+}
+
+// One subtree in content coords: open popups, member bars, children
+// topmost-last, then the control itself while interactive.
+Control pumpHitSub(Control c, int px, int cy) {
+    if (c == null) { return null; }
+    if (c.visible() == false) { return null; }
+    if (c.enabled() == false) { return null; }
+    int k = c.controlKind();
+    if (k == kindDropDownSelector) {
+        DropDownSelector dd = c as DropDownSelector;
+        if (dd.isOpen() == true) {
+            if (px >= dd.listX()) {
+                if (cy >= dd.listY()) {
+                    if (px < dd.listX() + dd.listWidth()) {
+                        if (cy < dd.listY() + dd.listHeight()) { return c; }
+                    }
+                }
+            }
+        }
+    }
+    if (k == kindDropDownMenu) {
+        DropDownMenu dm = c as DropDownMenu;
+        int om = dm.openDropMenu();
+        if (om >= 0) {
+            int mpx = dm.panelX(om);
+            int mpy = dm.panelY();
+            if (px >= mpx) {
+                // Gap bridge: claim from the bar bottom (not the panel
+                // top) so hover glides bar->gap->panel with no dead strip
+                // blinking the highlight mid-travel.
+                if (cy >= dm.y() + dm.height()) {
+                    if (px < mpx + dm.panelWidth()) {
+                        if (cy < mpy + dm.panelHeight(om)) { return c; }
+                    }
+                }
+            }
+        } else {
+            // Same bridge while closed: the strip below the bar tracks top
+            // hover instead of dropping it.
+            if (px >= dm.x()) {
+                if (cy >= dm.y() + dm.height()) {
+                    if (px < dm.x() + dm.width()) {
+                        if (cy < dm.y() + dm.height() + dm.panelGap()) { return c; }
+                    }
+                }
+            }
+        }
+    }
+    if (k == kindDateTimePicker) {
+        DateTimePicker dp = c as DateTimePicker;
+        if (dp.isOpen() == true) {
+            if (px >= dp.calX()) {
+                if (cy >= dp.calY()) {
+                    if (px < dp.calX() + dp.calWidth()) {
+                        if (cy < dp.calY() + dp.calHeight()) { return c; }
+                    }
+                }
+            }
+        }
+    }
+    if (k == kindColorPicker) {
+        ColorPicker cpp = c as ColorPicker;
+        if (cpp.isOpen() == true) {
+            if (cpp.inPopup(px, cy) == true) { return c; }
+        }
+        if (cpp.presetAt(px, cy) >= 0) { return c; }
+    }
+    if (k == kindListView) {
+        ListView lvb = c as ListView;
+        ScrollBar lb = lvb.vScrollBar();
+        if (lb != null) {
+            if (lb.visible() == true) {
+                if (lb.enabled() == true) {
+                    if (lb.thumbVisible() == true) {
+                        if (pumpInRect(lb, px, cy) == true) { return lb; }
+                    }
+                }
+            }
+        }
+    }
+    if (k == kindCheckListView) {
+        CheckListView clb = c as CheckListView;
+        ScrollBar cb = clb.vScrollBar();
+        if (cb != null) {
+            if (cb.visible() == true) {
+                if (cb.enabled() == true) {
+                    if (cb.thumbVisible() == true) {
+                        if (pumpInRect(cb, px, cy) == true) { return cb; }
+                    }
+                }
+            }
+        }
+    }
+    if (k == kindTreeView) {
+        TreeView tvb = c as TreeView;
+        ScrollBar tb = tvb.vScrollBar();
+        if (tb != null) {
+            if (tb.visible() == true) {
+                if (tb.enabled() == true) {
+                    if (tb.thumbVisible() == true) {
+                        if (pumpInRect(tb, px, cy) == true) { return tb; }
+                    }
+                }
+            }
+        }
+    }
+    if (k == kindTable) {
+        Table tgb = c as Table;
+        ScrollBar tv = tgb.vScrollBar();
+        if (tv != null) {
+            if (tv.visible() == true) {
+                if (tv.enabled() == true) {
+                    if (tv.thumbVisible() == true) {
+                        if (pumpInRect(tv, px, cy) == true) { return tv; }
+                    }
+                }
+            }
+        }
+        ScrollBar th = tgb.hScrollBar();
+        if (th != null) {
+            if (th.visible() == true) {
+                if (th.enabled() == true) {
+                    if (th.thumbVisible() == true) {
+                        if (pumpInRect(th, px, cy) == true) { return th; }
+                    }
+                }
+            }
+        }
+    }
+    if (k == kindTextArea) {
+        TextArea tab = c as TextArea;
+        ScrollBar av = tab.vScrollBar();
+        if (av != null) {
+            if (av.visible() == true) {
+                if (av.enabled() == true) {
+                    if (av.thumbVisible() == true) {
+                        if (pumpInRect(av, px, cy) == true) { return av; }
+                    }
+                }
+            }
+        }
+        ScrollBar ah = tab.hScrollBar();
+        if (ah != null) {
+            if (ah.visible() == true) {
+                if (ah.enabled() == true) {
+                    if (ah.thumbVisible() == true) {
+                        if (pumpInRect(ah, px, cy) == true) { return ah; }
+                    }
+                }
+            }
+        }
+    }
+    bool kidsHit = true;
+    if (k >= EXTENSION_FIRST) {
+        if (extensionClip(c)) {
+            ExtensionContext xc = extensionContext();
+            if (px < xc.pointerX || cy < xc.pointerY) { kidsHit = false; }
+            if (px >= xc.pointerX + xc.wheel || cy >= xc.pointerY + xc.cursor) { kidsHit = false; }
+        }
+    }
+    if (kidsHit) {
+        for (int i = c.childCount() - 1; i >= 0; i--) {
+            Control hit = pumpHitSub(c.childAt(i), px, cy);
+            if (hit != null) { return hit; }
+        }
+    }
+    if (k == kindScrollBar) {
+        ScrollBar sb = c as ScrollBar;
+        if (sb.thumbVisible() == false) { return null; }
+        if (pumpInRect(c, px, cy) == true) { return c; }
+        return null;
+    }
+    if (k == kindButton) {
+        if (pumpInRect(c, px, cy) == true) { return c; }
+        return null;
+    }
+    if (k == kindTextBox) {
+        if (pumpInRect(c, px, cy) == true) { return c; }
+        return null;
+    }
+    if (k == kindTextArea) {
+        if (pumpInRect(c, px, cy) == true) { return c; }
+        return null;
+    }
+    if (k == kindCheckBox) {
+        if (pumpInRect(c, px, cy) == true) { return c; }
+        return null;
+    }
+    if (k == kindRadioButton) {
+        if (pumpInRect(c, px, cy) == true) { return c; }
+        return null;
+    }
+    if (k == kindToggleSwitch) {
+        if (pumpInRect(c, px, cy) == true) { return c; }
+        return null;
+    }
+    if (k == kindSlider) {
+        if (pumpInRect(c, px, cy) == true) { return c; }
+        return null;
+    }
+    if (k == kindListView) {
+        if (pumpInRect(c, px, cy) == true) { return c; }
+        return null;
+    }
+    if (k == kindCheckListView) {
+        if (pumpInRect(c, px, cy) == true) { return c; }
+        return null;
+    }
+    if (k == kindTreeView) {
+        if (pumpInRect(c, px, cy) == true) { return c; }
+        return null;
+    }
+    if (k == kindTable) {
+        if (pumpInRect(c, px, cy) == true) { return c; }
+        return null;
+    }
+    if (k == kindTabControl) {
+        if (pumpInRect(c, px, cy) == true) { return c; }
+        return null;
+    }
+    if (k == kindSegmentedStrip) {
+        if (pumpInRect(c, px, cy) == true) { return c; }
+        return null;
+    }
+    if (k == kindDropDownMenu) {
+        if (pumpInRect(c, px, cy) == true) { return c; }
+        return null;
+    }
+    if (k == kindDropDownSelector) {
+        if (pumpInRect(c, px, cy) == true) { return c; }
+        return null;
+    }
+    if (k == kindColorPicker) {
+        if (pumpInRect(c, px, cy) == true) { return c; }
+        return null;
+    }
+    if (k == kindDateTimePicker) {
+        if (pumpInRect(c, px, cy) == true) { return c; }
+        return null;
+    }
+    if (k == kindClipboardCopy) {
+        if (pumpInRect(c, px, cy) == true) { return c; }
+        return null;
+    }
+    if (k == kindLabel) {
+        Label labHit = c as Label;
+        if (labHit.isLink() == false) { return null; }
+        if (pumpInRect(c, px, cy) == true) { return c; }
+        return null;
+    }
+    if (k == kindTitleBar) {
+        if (pumpInRect(c, px, cy) == true) { return c; }
+        return null;
+    }
+    if (k >= EXTENSION_FIRST) {
+        if (extensionTakesPointer(c) == false) { return null; }
+        if (pumpInRect(c, px, cy) == true) { return c; }
+        return null;
+    }
+    return null;
+}
+
+// Drag capture probe (lib-owned, never demo math): true while any Slider,
+// ScrollBar (view chrome plus member bars), ColorPicker SV/hue session or
+// text selection drag is held. Motion while held must keep routing to the
+// through pumpDragTree regardless of position, so the hover entry below
+// pins while this is true instead of retargeting. Walks allocate nothing
+// and null-check every handle, so headless ticks stay safe.
+bool pumpBarHeld(ScrollBar sb) {
+    if (sb == null) { return false; }
+    if (sb.dragging() == true) { return true; }
+    return false;
+}
+
+bool pumpTreeHeld(Control c) {
+    if (c == null) { return false; }
+    int k = c.controlKind();
+    if (k == kindSlider) {
+        Slider sl = c as Slider;
+        if (sl.dragging() == true) { return true; }
+    }
+    if (k == kindScrollBar) {
+        ScrollBar sb = c as ScrollBar;
+        if (sb.dragging() == true) { return true; }
+    }
+    if (k == kindColorPicker) {
+        ColorPicker pk = c as ColorPicker;
+        if (pk.svDragging() == true) { return true; }
+        if (pk.hueDragging() == true) { return true; }
+    }
+    if (k == kindListView) {
+        ListView lv = c as ListView;
+        if (pumpBarHeld(lv.vScrollBar()) == true) { return true; }
+    }
+    if (k == kindCheckListView) {
+        CheckListView cl = c as CheckListView;
+        if (pumpBarHeld(cl.vScrollBar()) == true) { return true; }
+    }
+    if (k == kindTreeView) {
+        TreeView tv = c as TreeView;
+        if (pumpBarHeld(tv.vScrollBar()) == true) { return true; }
+    }
+    if (k == kindTable) {
+        Table tg = c as Table;
+        if (pumpBarHeld(tg.vScrollBar()) == true) { return true; }
+        if (pumpBarHeld(tg.hScrollBar()) == true) { return true; }
+    }
+    if (k == kindTextBox) {
+        TextBox heldBox = c as TextBox;
+        if (heldBox.selecting() == true) { return true; }
+    }
+    if (k == kindTextArea) {
+        TextArea ta = c as TextArea;
+        if (ta.selecting() == true) { return true; }
+        if (pumpBarHeld(ta.vScrollBar()) == true) { return true; }
+        if (pumpBarHeld(ta.hScrollBar()) == true) { return true; }
+    }
+    for (int i = 0; i < c.childCount(); i++) {
+        if (pumpTreeHeld(c.childAt(i)) == true) { return true; }
+    }
+    return false;
+}
+
+bool pumpAnyDrag() {
+    if (pumpExtensionHeld() != null) { return true; }
+    for (int i = 0; i < windowCount(); i++) {
+        Window w = windowAt(i);
+        if (w == null) { continue; }
+        View v = w.activeView();
+        if (v == null) { continue; }
+        if (pumpBarHeld(v.vScrollBar()) == true) { return true; }
+        for (int j = 0; j < v.childCount(); j++) {
+            if (pumpTreeHeld(v.childAt(j)) == true) { return true; }
+        }
+    }
+    return false;
+}
+
+// The extension control holding the pointer: pressed and still down.
+// Extension drags route to it until release, like Slider/ScrollBar.
+Control pumpExtensionHeld() {
+    if (pumpDownFlag[0] == 0) { return null; }
+    Control prs = pumpPressGet();
+    if (prs == null) { return null; }
+    if (prs.controlKind() < EXTENSION_FIRST) { return null; }
+    return prs;
+}
+
+// Motion entry: hit-test, refresh the hover cue, report change. Same
+// control re-hovers refresh the row/cell/tab sub-index under the point.
+// While any drag session is held the hover stays pinned to the captured
+// control (no retarget, no clear): ALL motion while held routes to that
+// control through pumpDrag regardless of position, release anywhere
+// ends it, and the dirty/clean rebuild path never clears held flags, so
+// no grab is needed since the pump sees all window motion.
+public bool pumpHover(App app, int px, int py) {
+    if (pumpAnyDrag() == true) { return false; }
+    Control hit = pumpHitAt(app, px, py);
+    int cy = py + pumpBiasGet();
+    if (hit != null) {
+        if (hit.controlKind() == kindDropDownMenu) {
+            DropDownMenu hm = hit as DropDownMenu;
+            if (hm.trigger() == MENU_TRIGGER_HOVER()) {
+                int top = pumpMenuTopAt(hm, px);
+                if (top >= 0) {
+                    if (hm.openDropMenu() != top) { hm.pressMenu(top); }
+                }
+            }
+        }
+    }
+    Control cur = pumpHoverGet();
+    bool same = false;
+    if (cur == hit) { same = true; }
+    if (same == true) {
+        if (hit != null) {
+            pumpSetHoverCue(hit, px, cy);
+        }
+        return false;
+    }
+    pumpClearHoverAll();
+    if (cur != null) {
+        if (hit != cur) {
+            if (cur.controlKind() == kindDropDownMenu) {
+                DropDownMenu pdm = cur as DropDownMenu;
+                if (pdm.trigger() == MENU_TRIGGER_HOVER()) {
+                    if (pdm.openDropMenu() >= 0) { pdm.closeMenu(); }
+                }
+            }
+        }
+    }
+    if (hit != null) {
+        pumpSetHoverCue(hit, px, cy);
+    }
+    pumpHoverSet(hit);
+    return true;
+}
+
+void pumpClearHoverAll() {
+    for (int i = 0; i < windowCount(); i++) {
+        Window w = windowAt(i);
+        if (w == null) { continue; }
+        View v = w.activeView();
+        if (v == null) { continue; }
+        pumpClearHoverOne(v.vScrollBar());
+        for (int j = 0; j < v.childCount(); j++) {
+            pumpClearHoverTree(v.childAt(j));
+        }
+    }
+}
+
+void pumpClearHoverTree(Control c) {
+    if (c == null) { return; }
+    pumpClearHoverOne(c);
+    int k = c.controlKind();
+    if (k == kindListView) {
+        ListView lv = c as ListView;
+        pumpClearHoverOne(lv.vScrollBar());
+    }
+    if (k == kindCheckListView) {
+        CheckListView cl = c as CheckListView;
+        pumpClearHoverOne(cl.vScrollBar());
+    }
+    if (k == kindTreeView) {
+        TreeView tv = c as TreeView;
+        pumpClearHoverOne(tv.vScrollBar());
+    }
+    if (k == kindTable) {
+        Table tg = c as Table;
+        pumpClearHoverOne(tg.vScrollBar());
+        pumpClearHoverOne(tg.hScrollBar());
+    }
+    if (k == kindTextArea) {
+        TextArea ta = c as TextArea;
+        pumpClearHoverOne(ta.vScrollBar());
+        pumpClearHoverOne(ta.hScrollBar());
+    }
+    for (int i = 0; i < c.childCount(); i++) {
+        pumpClearHoverTree(c.childAt(i));
+    }
+}
+
+// Drop one control's hover cue, guarding on current state so steady
+// motion stores nothing and dirties nothing.
+void pumpClearHoverOne(Control c) {
+    if (c == null) { return; }
+    int k = c.controlKind();
+    if (k >= EXTENSION_FIRST) {
+        if (c != pumpHoverGet()) { return; }
+        extensionPointer(c, POINTER_LEAVE(), 0, 0, 0, false);
+        return;
+    }
+    if (k == kindButton) {
+        Button b = c as Button;
+        if (b.isHovered() == true) { b.setHovered(false); }
+        return;
+    }
+    if (k == kindCheckBox) {
+        CheckBox cb = c as CheckBox;
+        if (cb.isHovered() == true) { cb.setHovered(false); }
+        return;
+    }
+    if (k == kindRadioButton) {
+        RadioButton rb = c as RadioButton;
+        if (rb.isHovered() == true) { rb.setHovered(false); }
+        return;
+    }
+    if (k == kindToggleSwitch) {
+        ToggleSwitch ts = c as ToggleSwitch;
+        if (ts.isHovered() == true) { ts.setHovered(false); }
+        return;
+    }
+    if (k == kindSlider) {
+        Slider sl = c as Slider;
+        if (sl.isHovered() == true) { sl.setHovered(false); }
+        return;
+    }
+    if (k == kindScrollBar) {
+        ScrollBar sb = c as ScrollBar;
+        if (sb.isHovered() == true) { sb.setHovered(false); }
+        return;
+    }
+    if (k == kindClipboardCopy) {
+        ClipboardCopyControl cp = c as ClipboardCopyControl;
+        if (cp.isHovered() == true) { cp.setHovered(false); }
+        return;
+    }
+    if (k == kindColorPicker) {
+        ColorPicker pk = c as ColorPicker;
+        if (pk.isHovered() == true) { pk.setHovered(false); }
+        if (pk.hoverIndex() != -1) { pk.setHoverCell(-1); }
+        return;
+    }
+    if (k == kindDateTimePicker) {
+        DateTimePicker dp = c as DateTimePicker;
+        if (dp.isHovered() == true) { dp.setHovered(false); }
+        return;
+    }
+    if (k == kindListView) {
+        ListView lv = c as ListView;
+        if (lv.hoverIndex() != -1) { lv.setHoverIndex(-1); }
+        return;
+    }
+    if (k == kindCheckListView) {
+        CheckListView cl = c as CheckListView;
+        if (cl.hoverIndex() != -1) { cl.setHoverIndex(-1); }
+        return;
+    }
+    if (k == kindTreeView) {
+        TreeView tv = c as TreeView;
+        if (tv.hoverIndex() != -1) { tv.setHoverIndex(-1); }
+        return;
+    }
+    if (k == kindTable) {
+        Table tg = c as Table;
+        bool has = false;
+        if (tg.hoverRow() != -1) { has = true; }
+        if (tg.hoverColumn() != -1) { has = true; }
+        if (has == true) { tg.clearHover(); }
+        return;
+    }
+    if (k == kindTabControl) {
+        TabControl tc = c as TabControl;
+        if (tc.hoverTab() != -1) { tc.setHoverTab(-1); }
+        return;
+    }
+    if (k == kindSegmentedStrip) {
+        SegmentedStrip sg = c as SegmentedStrip;
+        if (sg.hoverSegment() != -1) { sg.setHoverSegment(-1); }
+        return;
+    }
+    if (k == kindDropDownSelector) {
+        DropDownSelector dd = c as DropDownSelector;
+        if (dd.isHovered() == true) { dd.setHovered(false); }
+        if (dd.hoverIndex() != -1) { dd.setHoverIndex(-1); }
+        return;
+    }
+    if (k == kindDropDownMenu) {
+        DropDownMenu dm = c as DropDownMenu;
+        bool mh = false;
+        if (dm.hoveredMenu() != -1) { mh = true; }
+        if (dm.hoveredItem() != -1) { mh = true; }
+        if (mh == true) { dm.clearHover(); }
+        return;
+    }
+    if (k == kindLabel) {
+        Label labClear = c as Label;
+        if (labClear.isHovered() == true) { labClear.setHovered(false); }
+        return;
+    }
+    if (k == kindTitleBar) {
+        TitleBar barClear = c as TitleBar;
+        if (barClear.isHovered() == true) { barClear.setHovered(false); }
+        return;
+    }
+}
+
+// Park the hover cue on the hit control, including the row/cell/tab/
+// option sub-index under the point. Guards keep steady motion clean.
+void pumpSetHoverCue(Control c, int px, int cy) {
+    if (c == null) { return; }
+    int k = c.controlKind();
+    if (k >= EXTENSION_FIRST) {
+        extensionPointer(c, POINTER_MOVE(), px, cy, 0, false);
+        return;
+    }
+    if (k == kindButton) {
+        Button b = c as Button;
+        if (b.isHovered() == false) { b.setHovered(true); }
+        return;
+    }
+    if (k == kindCheckBox) {
+        CheckBox cb = c as CheckBox;
+        if (cb.isHovered() == false) { cb.setHovered(true); }
+        return;
+    }
+    if (k == kindRadioButton) {
+        RadioButton rb = c as RadioButton;
+        if (rb.isHovered() == false) { rb.setHovered(true); }
+        return;
+    }
+    if (k == kindToggleSwitch) {
+        ToggleSwitch ts = c as ToggleSwitch;
+        if (ts.isHovered() == false) { ts.setHovered(true); }
+        return;
+    }
+    if (k == kindSlider) {
+        Slider sl = c as Slider;
+        if (sl.isHovered() == false) { sl.setHovered(true); }
+        return;
+    }
+    if (k == kindScrollBar) {
+        ScrollBar sb = c as ScrollBar;
+        if (sb.isHovered() == false) { sb.setHovered(true); }
+        return;
+    }
+    if (k == kindClipboardCopy) {
+        ClipboardCopyControl cc = c as ClipboardCopyControl;
+        if (cc.isHovered() == false) { cc.setHovered(true); }
+        return;
+    }
+    if (k == kindColorPicker) {
+        ColorPicker pk = c as ColorPicker;
+        if (pk.isHovered() == false) { pk.setHovered(true); }
+        int pre = pk.presetAt(px, cy);
+        if (pk.hoverIndex() != pre) { pk.setHoverCell(pre); }
+        return;
+    }
+    if (k == kindDateTimePicker) {
+        DateTimePicker dp = c as DateTimePicker;
+        if (dp.isHovered() == false) { dp.setHovered(true); }
+        return;
+    }
+    if (k == kindListView) {
+        ListView lv = c as ListView;
+        int r = pumpListRowAt(lv, cy);
+        if (lv.hoverIndex() != r) { lv.setHoverIndex(r); }
+        return;
+    }
+    if (k == kindCheckListView) {
+        CheckListView cl = c as CheckListView;
+        int r2 = pumpCheckRowAt(cl, cy);
+        if (cl.hoverIndex() != r2) { cl.setHoverIndex(r2); }
+        return;
+    }
+    if (k == kindTreeView) {
+        TreeView tv = c as TreeView;
+        int r3 = pumpTreeRowAt(tv, cy);
+        if (tv.hoverIndex() != r3) { tv.setHoverIndex(r3); }
+        return;
+    }
+    if (k == kindTable) {
+        Table tg = c as Table;
+        int rr = pumpTableRowAt(tg, cy);
+        int cc2 = pumpTableColAt(tg, px);
+        if (rr < 0) { return; }
+        if (cc2 < 0) { return; }
+        bool same2 = false;
+        if (tg.hoverRow() == rr) {
+            if (tg.hoverColumn() == cc2) { same2 = true; }
+        }
+        if (same2 == false) { tg.setHoverCell(rr, cc2); }
+        return;
+    }
+    if (k == kindTabControl) {
+        TabControl tc = c as TabControl;
+        int ti = pumpTabAt(tc, px);
+        if (tc.hoverTab() != ti) { tc.setHoverTab(ti); }
+        return;
+    }
+    if (k == kindSegmentedStrip) {
+        SegmentedStrip sg = c as SegmentedStrip;
+        int si = pumpSegAt(sg, px);
+        if (sg.hoverSegment() != si) { sg.setHoverSegment(si); }
+        return;
+    }
+    if (k == kindDropDownSelector) {
+        DropDownSelector dd = c as DropDownSelector;
+        if (dd.isHovered() == false) { dd.setHovered(true); }
+        if (dd.isOpen() == true) {
+            int o = pumpDdOptAt(dd, cy);
+            if (dd.hoverIndex() != o) { dd.setHoverIndex(o); }
+        }
+        return;
+    }
+    if (k == kindDropDownMenu) {
+        DropDownMenu dm = c as DropDownMenu;
+        int om = dm.openDropMenu();
+        if (om < 0) {
+            int t = pumpMenuTopAt(dm, px);
+            if (t != dm.hoveredMenu()) {
+                if (t >= 0) {
+                    dm.setHoverMenu(t);
+                } else {
+                    dm.clearHover();
+                }
+            }
+            return;
+        }
+        int rk = pumpMenuRowAt(dm, om, cy);
+        if (rk >= 0) {
+            bool mSame = false;
+            if (dm.hoveredMenu() == om) {
+                if (dm.hoveredItem() == rk) { mSame = true; }
+            }
+            if (mSame == false) { dm.setHover(om, rk); }
+            return;
+        }
+        int t2 = pumpMenuTopAt(dm, px);
+        if (t2 != dm.hoveredMenu()) {
+            if (t2 >= 0) {
+                dm.setHoverMenu(t2);
+            } else {
+                dm.clearHover();
+            }
+        } else {
+            if (dm.hoveredItem() != -1) { dm.setHoverMenu(t2); }
+        }
+        return;
+    }
+    if (k == kindLabel) {
+        Label labCue = c as Label;
+        if (labCue.isHovered() == false) { labCue.setHovered(true); }
+        return;
+    }
+    if (k == kindTitleBar) {
+        TitleBar barCue = c as TitleBar;
+        if (barCue.isHovered() == false) { barCue.setHovered(true); }
+        barCue.setHoveredAction(barCue.actionAt(px, cy));
+        return;
+    }
+}
+
+// ---- pointer capture for open popups (light-dismiss plus modal block) ----
+//
+// An open MODAL-ish popup captures ButtonPress: a press landing OUTSIDE the
+// open popup (and outside its trigger field) must NOT dispatch to underlying
+// controls -- it closes or dismisses the popup instead (standard
+// light-dismiss; modal Popup already blocks -- the same capture extends to
+// menu panel, selector list, color popup and calendar popup). Topmost wins
+// by overlay z-order (menu pass 0, selector pass 1, color pass 2, calendar
+// pass 3, modal pass 6; tip pass 4 and toast pass 5 never capture): clicks
+// inside the topmost behave normally through its own press helper, clicks
+// outside dismiss only the topmost and swallow. Outside behavior per kind:
+// menu closes via closeMenu, selector via closeList, color via closePopup,
+// calendar via closeCalendar (all swallow, no dispatch); modal outside
+// swallows with no dismiss and modal inside routes to its primary or default
+// button (pressPrimary or pressDefault) else swallows. Escape already closes
+// (kept). Every mutation dirties through the control setters. Scratch slots
+// hold the scan best with no per-frame allocs; walks null-check every
+// handle. Generic x plus y plus index params; nested ifs only.
+int pumpCaptureRank(Control c) {
+    if (c == null) { return -1; }
+    if (c.visible() == false) { return -1; }
+    int k = c.controlKind();
+    if (k == kindDropDownMenu) {
+        DropDownMenu dm = c as DropDownMenu;
+        if (dm.openDropMenu() >= 0) { return 0; }
+        return -1;
+    }
+    if (k == kindDropDownSelector) {
+        DropDownSelector dd = c as DropDownSelector;
+        if (dd.isOpen() == true) { return 1; }
+        return -1;
+    }
+    if (k == kindColorPicker) {
+        ColorPicker pk = c as ColorPicker;
+        if (pk.isOpen() == true) { return 2; }
+        return -1;
+    }
+    if (k == kindDateTimePicker) {
+        DateTimePicker dp = c as DateTimePicker;
+        if (dp.isOpen() == true) { return 3; }
+        return -1;
+    }
+    if (k == kindPopup) {
+        Popup pp = c as Popup;
+        if (pp.shown() == false) { return -1; }
+        if (pp.modal() == true) { return 6; }
+        return -1;
+    }
+    return -1;
+}
+
+bool pumpCaptureInside(Control c, int x, int y) {
+    if (c == null) { return false; }
+    int k = c.controlKind();
+    if (k == kindDropDownMenu) {
+        DropDownMenu dm = c as DropDownMenu;
+        if (x >= dm.x()) {
+            if (y >= dm.y()) {
+                if (x < dm.x() + dm.width()) {
+                    if (y < dm.y() + dm.height()) { return true; }
+                }
+            }
+        }
+        int om = dm.openDropMenu();
+        if (om < 0) { return false; }
+        int nm = dm.menuCount();
+        if (om >= nm) { return false; }
+        int bx = dm.x();
+        int shift = galleryMenuShift(dm);
+        int px = dm.panelX(om) + shift;
+        int py = dm.panelY();
+        int pw = dm.panelWidth();
+        int ph = dm.panelHeight(om);
+        if (pw <= 0) { return false; }
+        if (ph <= 0) { return false; }
+        if (x >= px) {
+            if (y >= py) {
+                if (x < px + pw) {
+                    if (y < py + ph) { return true; }
+                }
+            }
+        }
+        return false;
+    }
+    if (k == kindDropDownSelector) {
+        DropDownSelector dd = c as DropDownSelector;
+        if (x >= dd.x()) {
+            if (y >= dd.y()) {
+                if (x < dd.x() + dd.width()) {
+                    if (y < dd.y() + dd.height()) { return true; }
+                }
+            }
+        }
+        if (dd.isOpen() == false) { return false; }
+        int lx = dd.listX();
+        int ly = dd.listY();
+        int lw = dd.listWidth();
+        int lh = dd.listHeight();
+        if (lw <= 0) { return false; }
+        if (lh <= 0) { return false; }
+        if (x >= lx) {
+            if (y >= ly) {
+                if (x < lx + lw) {
+                    if (y < ly + lh) { return true; }
+                }
+            }
+        }
+        return false;
+    }
+    if (k == kindColorPicker) {
+        ColorPicker pk = c as ColorPicker;
+        int tx = pk.triggerX();
+        int ty = pk.triggerY();
+        int ts = pk.triggerSize();
+        if (x >= tx) {
+            if (y >= ty) {
+                if (x < tx + ts) {
+                    if (y < ty + ts) { return true; }
+                }
+            }
+        }
+        if (pk.presetAt(x, y) >= 0) { return true; }
+        if (pk.isOpen() == false) { return false; }
+        if (pk.inPopup(x, y) == true) { return true; }
+        return false;
+    }
+    if (k == kindDateTimePicker) {
+        DateTimePicker dp = c as DateTimePicker;
+        if (x >= dp.x()) {
+            if (y >= dp.y()) {
+                if (x < dp.x() + dp.width()) {
+                    if (y < dp.y() + dp.height()) { return true; }
+                }
+            }
+        }
+        if (dp.isOpen() == false) { return false; }
+        int cx = dp.calX();
+        int cy = dp.calY();
+        int cw = dp.calWidth();
+        int ch = dp.calHeight();
+        if (cw <= 0) { return false; }
+        if (ch <= 0) { return false; }
+        if (x >= cx) {
+            if (y >= cy) {
+                if (x < cx + cw) {
+                    if (y < cy + ch) { return true; }
+                }
+            }
+        }
+        return false;
+    }
+    if (k == kindPopup) {
+        Popup pp = c as Popup;
+        if (x >= pp.x()) {
+            if (y >= pp.y()) {
+                if (x < pp.x() + pp.width()) {
+                    if (y < pp.y() + pp.height()) { return true; }
+                }
+            }
+        }
+        return false;
+    }
+    return false;
+}
+
+void pumpModalPress(Popup p, int x, int y) {
+    if (p == null) { return; }
+    if (p.shown() == false) { return; }
+    if (p.modal() == false) { return; }
+    int by = p.buttonRowY();
+    int bw = p.buttonWidth();
+    int bh = p.buttonHeight();
+    int ax = p.primaryX();
+    if (x >= ax) {
+        if (y >= by) {
+            if (x < ax + bw) {
+                if (y < by + bh) {
+                    p.pressPrimary();
+                    return;
+                }
+            }
+        }
+    }
+    int dx = p.defaultX();
+    if (x >= dx) {
+        if (y >= by) {
+            if (x < dx + bw) {
+                if (y < by + bh) {
+                    p.pressDefault();
+                    return;
+                }
+            }
+        }
+    }
+}
+
+void pumpCapReset() {
+    if (pumpCapBest.length == 0) {
+        pumpCapBest.push(null);
+    } else {
+        pumpCapBest[0] = null;
+    }
+    if (pumpCapRank.length == 0) {
+        pumpCapRank.push(-1);
+    } else {
+        pumpCapRank[0] = -1;
+    }
+}
+
+void pumpCapConsider(Control c) {
+    if (c == null) { return; }
+    int r = pumpCaptureRank(c);
+    if (r < 0) { return; }
+    int mut cur = -1;
+    if (pumpCapRank.length > 0) {
+        cur = pumpCapRank[0];
+    }
+    if (r < cur) { return; }
+    if (pumpCapBest.length == 0) {
+        pumpCapBest.push(c);
+    } else {
+        pumpCapBest[0] = c;
+    }
+    if (pumpCapRank.length == 0) {
+        pumpCapRank.push(r);
+    } else {
+        pumpCapRank[0] = r;
+    }
+}
+
+void pumpCapWalk(Control c) {
+    if (c == null) { return; }
+    if (c.visible() == false) { return; }
+    pumpCapConsider(c);
+    for (int i = 0; i < c.childCount(); i++) {
+        Control ch = c.childAt(i);
+        if (ch == null) { continue; }
+        pumpCapWalk(ch);
+    }
+}
+
+Control pumpCapFind() {
+    pumpCapReset();
+    for (int i = 0; i < windowCount(); i++) {
+        Window w = windowAt(i);
+        if (w == null) { continue; }
+        View v = w.activeView();
+        if (v == null) { continue; }
+        if (v.visible() == false) { continue; }
+        for (int j = 0; j < v.childCount(); j++) {
+            Control ch = v.childAt(j);
+            if (ch == null) { continue; }
+            pumpCapWalk(ch);
+        }
+    }
+    if (pumpCapBest.length == 0) { return null; }
+    return pumpCapBest[0];
+}
+
+// Press entry: defocus all, park focus plus caret on the hit control and
+// run its press semantics. Press visuals (Button/Toggle pressed, Slider/
+// ScrollBar drag) persist for the release match. View chrome (the owned
+// vertical bar) lives in window coords like its hit test, so it presses
+// through py; content controls press through cy. Remembers the press target
+// for press-matched drag repaints. Returns true on hit. Capture first: an
+// open MODAL-ish popup owns the press (topmost by overlay z-order); inside
+// dispatches to its owner, outside light-dismisses only the topmost and
+// swallows (modal outside swallows with no dismiss).
+public bool pumpPress(App app, int px, int py) {
+    Control cap = pumpCapFind();
+    if (cap != null) {
+        View ov = pumpViewForControl(cap);
+        int mut qy = py;
+        if (ov != null) {
+            qy = py + ov.scrollTop();
+        } else {
+            qy = py + pumpBiasGet();
+        }
+        bool inside = pumpCaptureInside(cap, px, qy);
+        if (inside == true) {
+            int k = cap.controlKind();
+            if (k == kindPopup) {
+                pumpClearFocusAll();
+                pumpDownFlag[0] = 1;
+                pumpPressSet(null);
+                Popup p = cap as Popup;
+                pumpModalPress(p, px, qy);
+                pumpClearHoverAll();
+                pumpHoverSet(cap);
+                return true;
+            }
+            pumpClearFocusAll();
+            pumpDownFlag[0] = 1;
+            pumpPressSet(cap);
+            pumpFocusOne(cap);
+            pumpPressOne(cap, px, qy);
+            pumpClearHoverAll();
+            pumpSetHoverCue(cap, px, qy);
+            pumpHoverSet(cap);
+            return true;
+        }
+        int k2 = cap.controlKind();
+        if (k2 == kindPopup) {
+            pumpClearFocusAll();
+            pumpDownFlag[0] = 1;
+            pumpPressSet(null);
+            return true;
+        }
+        pumpClearFocusAll();
+        pumpDownFlag[0] = 1;
+        pumpPressSet(null);
+        if (k2 == kindDropDownMenu) {
+            DropDownMenu dm = cap as DropDownMenu;
+            dm.closeMenu();
+        }
+        if (k2 == kindDropDownSelector) {
+            DropDownSelector dd = cap as DropDownSelector;
+            dd.closeList();
+        }
+        if (k2 == kindColorPicker) {
+            ColorPicker pk = cap as ColorPicker;
+            pk.closePopup();
+        }
+        if (k2 == kindDateTimePicker) {
+            DateTimePicker dp = cap as DateTimePicker;
+            dp.closeCalendar();
+        }
+        return true;
+    }
+    Control hit = pumpHitAt(app, px, py);
+    int cy = py + pumpBiasGet();
+    pumpClearFocusAll();
+    pumpDownFlag[0] = 1;
+    pumpPressSet(hit);
+    if (hit == null) { return false; }
+    pumpFocusOne(hit);
+    bool isViewBar = false;
+    for (int i = 0; i < windowCount(); i++) {
+        Window w = windowAt(i);
+        if (w == null) { continue; }
+        View v = w.activeView();
+        if (v == null) { continue; }
+        if (hit == v.vScrollBar()) { isViewBar = true; }
+    }
+    if (isViewBar == true) {
+        pumpPressOne(hit, px, py);
+    } else {
+        pumpPressOne(hit, px, cy);
+    }
+    pumpClearHoverAll();
+    pumpSetHoverCue(hit, px, cy);
+    pumpHoverSet(hit);
+    return true;
+}
+
+void pumpClearFocusAll() {
+    for (int i = 0; i < windowCount(); i++) {
+        Window w = windowAt(i);
+        if (w == null) { continue; }
+        View v = w.activeView();
+        if (v == null) { continue; }
+        ScrollBar vb = v.vScrollBar();
+        pumpClearFocusOne(vb);
+        for (int j = 0; j < v.childCount(); j++) {
+            pumpClearFocusTree(v.childAt(j));
+        }
+    }
+}
+
+void pumpClearFocusTree(Control c) {
+    if (c == null) { return; }
+    pumpClearFocusOne(c);
+    int k = c.controlKind();
+    if (k == kindListView) {
+        ListView lv = c as ListView;
+        pumpClearFocusOne(lv.vScrollBar());
+    }
+    if (k == kindCheckListView) {
+        CheckListView cl = c as CheckListView;
+        pumpClearFocusOne(cl.vScrollBar());
+    }
+    if (k == kindTreeView) {
+        TreeView tv = c as TreeView;
+        pumpClearFocusOne(tv.vScrollBar());
+    }
+    if (k == kindTable) {
+        Table tg = c as Table;
+        pumpClearFocusOne(tg.vScrollBar());
+        pumpClearFocusOne(tg.hScrollBar());
+    }
+    if (k == kindTextArea) {
+        TextArea ta = c as TextArea;
+        pumpClearFocusOne(ta.vScrollBar());
+        pumpClearFocusOne(ta.hScrollBar());
+    }
+    for (int i = 0; i < c.childCount(); i++) {
+        pumpClearFocusTree(c.childAt(i));
+    }
+}
+
+// Drop one control's focus cue. Defocus stores nothing (a parked range
+// survives on the old field, its highlight hidden: emitters paint only
+// the focused field, so ranges never paint twice). Focus parks the caret
+// at the text end collapsed, while the press path below re-parks from x
+// right after; Tab re-focus therefore collapses onto the end.
+void pumpClearFocusOne(Control c) {
+    if (c == null) { return; }
+    int k = c.controlKind();
+    if (k == kindButton) {
+        Button b = c as Button;
+        if (b.isFocused() == true) { b.setFocused(false); }
+        return;
+    }
+    if (k == kindTextBox) {
+        TextBox tb = c as TextBox;
+        if (tb.isFocused() == true) { tb.setFocused(false); }
+        return;
+    }
+    if (k == kindTextArea) {
+        TextArea ta = c as TextArea;
+        if (ta.isFocused() == true) { ta.setFocused(false); }
+        return;
+    }
+    if (k == kindCheckBox) {
+        CheckBox cb = c as CheckBox;
+        if (cb.isFocused() == true) { cb.setFocused(false); }
+        return;
+    }
+    if (k == kindRadioButton) {
+        RadioButton rb = c as RadioButton;
+        if (rb.isFocused() == true) { rb.setFocused(false); }
+        return;
+    }
+    if (k == kindToggleSwitch) {
+        ToggleSwitch ts = c as ToggleSwitch;
+        if (ts.isFocused() == true) { ts.setFocused(false); }
+        return;
+    }
+    if (k == kindSlider) {
+        Slider sl = c as Slider;
+        if (sl.isFocused() == true) { sl.setFocused(false); }
+        return;
+    }
+    if (k == kindScrollBar) {
+        ScrollBar sb = c as ScrollBar;
+        if (sb.isFocused() == true) { sb.setFocused(false); }
+        return;
+    }
+    if (k == kindListView) {
+        ListView lv = c as ListView;
+        if (lv.isFocused() == true) { lv.setFocused(false); }
+        return;
+    }
+    if (k == kindCheckListView) {
+        CheckListView cl = c as CheckListView;
+        if (cl.isFocused() == true) { cl.setFocused(false); }
+        return;
+    }
+    if (k == kindTreeView) {
+        TreeView tv = c as TreeView;
+        if (tv.isFocused() == true) { tv.setFocused(false); }
+        return;
+    }
+    if (k == kindTable) {
+        Table tg = c as Table;
+        if (tg.isFocused() == true) { tg.setFocused(false); }
+        return;
+    }
+    if (k == kindTabControl) {
+        TabControl tc = c as TabControl;
+        if (tc.isFocused() == true) { tc.setFocused(false); }
+        return;
+    }
+    if (k == kindSegmentedStrip) {
+        SegmentedStrip sg = c as SegmentedStrip;
+        if (sg.isFocused() == true) { sg.setFocused(false); }
+        return;
+    }
+    if (k == kindColorPicker) {
+        ColorPicker pk = c as ColorPicker;
+        if (pk.isFocused() == true) { pk.setFocused(false); }
+        return;
+    }
+    if (k == kindDateTimePicker) {
+        DateTimePicker dp = c as DateTimePicker;
+        if (dp.isFocused() == true) { dp.setFocused(false); }
+        return;
+    }
+    if (k == kindClipboardCopy) {
+        ClipboardCopyControl cc = c as ClipboardCopyControl;
+        if (cc.isFocused() == true) { cc.setFocused(false); }
+        return;
+    }
+}
+
+void pumpFocusOne(Control c) {
+    if (c == null) { return; }
+    int k = c.controlKind();
+    if (k == kindTextBox) {
+        TextBox tb = c as TextBox;
+        tb.setFocused(true);
+        tb.setCaretIndex(1000000);
+        return;
+    }
+    if (k == kindTextArea) {
+        TextArea ta = c as TextArea;
+        ta.setFocused(true);
+        ta.setCaretIndex(1000000);
+        return;
+    }
+    if (k == kindButton) {
+        Button b = c as Button;
+        b.setFocused(true);
+        return;
+    }
+    if (k == kindCheckBox) {
+        CheckBox cb = c as CheckBox;
+        cb.setFocused(true);
+        return;
+    }
+    if (k == kindRadioButton) {
+        RadioButton rb = c as RadioButton;
+        rb.setFocused(true);
+        return;
+    }
+    if (k == kindToggleSwitch) {
+        ToggleSwitch ts = c as ToggleSwitch;
+        ts.setFocused(true);
+        return;
+    }
+    if (k == kindSlider) {
+        Slider sl = c as Slider;
+        sl.setFocused(true);
+        return;
+    }
+    if (k == kindScrollBar) {
+        ScrollBar sb = c as ScrollBar;
+        sb.setFocused(true);
+        return;
+    }
+    if (k == kindListView) {
+        ListView lv = c as ListView;
+        lv.setFocused(true);
+        return;
+    }
+    if (k == kindCheckListView) {
+        CheckListView cl = c as CheckListView;
+        cl.setFocused(true);
+        return;
+    }
+    if (k == kindTreeView) {
+        TreeView tv = c as TreeView;
+        tv.setFocused(true);
+        return;
+    }
+    if (k == kindTable) {
+        Table tg = c as Table;
+        tg.setFocused(true);
+        return;
+    }
+    if (k == kindTabControl) {
+        TabControl tc = c as TabControl;
+        tc.setFocused(true);
+        return;
+    }
+    if (k == kindSegmentedStrip) {
+        SegmentedStrip sg = c as SegmentedStrip;
+        sg.setFocused(true);
+        return;
+    }
+    if (k == kindColorPicker) {
+        ColorPicker pk = c as ColorPicker;
+        pk.setFocused(true);
+        return;
+    }
+    if (k == kindDateTimePicker) {
+        DateTimePicker dp = c as DateTimePicker;
+        dp.setFocused(true);
+        return;
+    }
+    if (k == kindClipboardCopy) {
+        ClipboardCopyControl cc = c as ClipboardCopyControl;
+        cc.setFocused(true);
+        return;
+    }
+}
+
+// Run the hit control's press semantics through its existing gesture
+// methods, which fire the stored void () handlers on real change only.
+void pumpPressOne(Control c, int px, int cy) {
+    if (c == null) { return; }
+    int k = c.controlKind();
+    if (k >= EXTENSION_FIRST) {
+        extensionPointer(c, POINTER_PRESS(), px, cy, 0, true);
+        return;
+    }
+    if (k == kindButton) {
+        Button b = c as Button;
+        b.setPressed(true);
+        return;
+    }
+    if (k == kindClipboardCopy) {
+        ClipboardCopyControl cc = c as ClipboardCopyControl;
+        cc.setPressed(true);
+        return;
+    }
+    if (k == kindToggleSwitch) {
+        ToggleSwitch ts = c as ToggleSwitch;
+        ts.setPressed(true);
+        return;
+    }
+    if (k == kindCheckBox) {
+        CheckBox cb = c as CheckBox;
+        bool cur = cb.checked();
+        if (cur == true) { cb.setChecked(false); }
+        if (cur == false) { cb.setChecked(true); }
+        return;
+    }
+    if (k == kindRadioButton) {
+        RadioButton rb = c as RadioButton;
+        rb.setSelected(true);
+        return;
+    }
+    if (k == kindSlider) {
+        Slider sl = c as Slider;
+        sl.setDragging(true);
+        sl.pressAt(px);
+        return;
+    }
+    if (k == kindScrollBar) {
+        ScrollBar sb = c as ScrollBar;
+        sb.setDragging(true);
+        if (sb.isVertical() == true) { sb.setFromPos(cy); }
+        if (sb.isVertical() == false) { sb.setFromPos(px); }
+        pumpSyncViewForBar(sb);
+        pumpSyncListForBar(sb);
+        return;
+    }
+    if (k == kindListView) {
+        ListView lv = c as ListView;
+        int r = pumpListRowAt(lv, cy);
+        if (r >= 0) {
+            lv.pressItem(r);
+            lv.setHoverIndex(r);
+        }
+        return;
+    }
+    if (k == kindCheckListView) {
+        CheckListView cl = c as CheckListView;
+        int r2 = pumpCheckRowAt(cl, cy);
+        if (r2 >= 0) {
+            cl.pressItem(r2);
+            cl.setHoverIndex(r2);
+        }
+        return;
+    }
+    if (k == kindTreeView) {
+        TreeView tv = c as TreeView;
+        int r3 = pumpTreeRowAt(tv, cy);
+        if (r3 >= 0) {
+            tv.pressNode(r3);
+            tv.setHoverIndex(r3);
+        }
+        return;
+    }
+    if (k == kindTable) {
+        Table tg = c as Table;
+        int rr = pumpTableRowAt(tg, cy);
+        int cc2 = pumpTableColAt(tg, px);
+        if (rr >= 0) {
+            if (cc2 >= 0) {
+                tg.pressCell(rr, cc2);
+                tg.setHoverCell(rr, cc2);
+            }
+        }
+        return;
+    }
+    if (k == kindTabControl) {
+        TabControl tc = c as TabControl;
+        int ti = pumpTabAt(tc, px);
+        if (ti >= 0) {
+            tc.setActiveTab(ti);
+            tc.setHoverTab(ti);
+        }
+        return;
+    }
+    if (k == kindSegmentedStrip) {
+        SegmentedStrip sg = c as SegmentedStrip;
+        int si = pumpSegAt(sg, px);
+        if (si >= 0) {
+            sg.setPressed(si);
+            sg.setHoverSegment(si);
+        }
+        return;
+    }
+    if (k == kindDropDownSelector) {
+        DropDownSelector dd = c as DropDownSelector;
+        pumpDdPress(dd, px, cy);
+        return;
+    }
+    if (k == kindDropDownMenu) {
+        DropDownMenu dm = c as DropDownMenu;
+        pumpMenuPress(dm, px, cy);
+        return;
+    }
+    if (k == kindColorPicker) {
+        ColorPicker pk = c as ColorPicker;
+        pumpColorPress(pk, px, cy);
+        return;
+    }
+    if (k == kindDateTimePicker) {
+        DateTimePicker dp = c as DateTimePicker;
+        pumpDatePress(dp, px, cy);
+        return;
+    }
+    if (k == kindTextBox) {
+        TextBox pickBox = c as TextBox;
+        pickBox.beginSelect(pumpTextBoxIndexAt(pickBox, px));
+        return;
+    }
+    if (k == kindTextArea) {
+        TextArea pickArea = c as TextArea;
+        pickArea.beginSelect(pumpTextAreaOffsetAt(pickArea, px, cy));
+        return;
+    }
+    if (k == kindLabel) {
+        Label labPress = c as Label;
+        labPress.openLink();
+        return;
+    }
+    if (k == kindTitleBar) {
+        TitleBar barPress = c as TitleBar;
+        pumpTitlePress(barPress, px, cy);
+        return;
+    }
+}
+
+// Title press dispatch: trailing Windows-style actions route to the stored
+// void () handlers; bar body swallows the press with no handler (the pump
+// treats a body press as a window-drag start via pumpTitleDragHit).
+void pumpTitlePress(TitleBar t, int px, int cy) {
+    if (t == null) { return; }
+    int act = t.actionAt(px, cy);
+    if (act == 0) {
+        t.minimize();
+        return;
+    }
+    if (act == 1) {
+        t.maximize();
+        return;
+    }
+    if (act == 2) {
+        t.pressClose();
+        return;
+    }
+}
+
+// Public consumer hook: true when a left-button press at CLIENT (px,py)
+// landed on a title-bar body (not a traffic light or action button), i.e.
+// the region that should move the host OS window. The library cannot move
+// the native window (the consumer's pump owns the handle), so the demo
+// calls this on the press edge and, when true, hands the gesture to the OS
+// (ReleaseCapture + SendMessage WM_NCLBUTTONDOWN / HTCAPTION) for a native
+// drag. pumpHitAt already set the scroll bias to the hit view, so adding
+// pumpBiasGet gives isDragPoint the control's own coordinate space.
+public bool pumpTitleDragHit(App app, int px, int py) {
+    Control hit = pumpHitAt(app, px, py);
+    if (hit == null) { return false; }
+    if (hit.controlKind() != kindTitleBar) { return false; }
+    TitleBar bar = hit as TitleBar;
+    if (bar == null) { return false; }
+    int cyy = py + pumpBiasGet();
+    return bar.isDragPoint(px, cyy);
+}
+
+// Release entry: end every held press visual and drag session; a click,
+// copy, toggle or menu-row pick fires only while press and release hit
+// the same control (for menu rows: the same row, else the arm cancels).
+// A text selection drag ends silently (selecting is state, never an
+// event; the range stays for Ctrl+C). Refreshes the hover cue to the
+// release point so the cursor policy tracks drag-release like motion
+// does. Returns true while a handler fired.
+public bool pumpRelease(App app, int px, int py) {
+    Control held = pumpExtensionHeld();
+    int heldY = py + pumpBiasGet();
+    Control rel = pumpHitAt(app, px, py);
+    if (held != null) {
+        extensionPointer(held, POINTER_RELEASE(), px, heldY, 0, held == rel);
+    }
+    pumpDownFlag[0] = 0;
+    pumpPressSet(null);
+    bool fired = false;
+    int cy = py + pumpBiasGet();
+    for (int i = 0; i < windowCount(); i++) {
+        Window w = windowAt(i);
+        if (w == null) { continue; }
+        View v = w.activeView();
+        if (v == null) { continue; }
+        if (pumpReleaseBar(v.vScrollBar(), rel) == true) { fired = true; }
+        for (int j = 0; j < v.childCount(); j++) {
+            if (pumpReleaseTree(v.childAt(j), rel, px, cy) == true) { fired = true; }
+        }
+    }
+    Control cur = pumpHoverGet();
+    bool same = false;
+    if (cur == rel) { same = true; }
+    if (same == true) {
+        if (rel != null) {
+            pumpSetHoverCue(rel, px, cy);
+        }
+    } else {
+        pumpClearHoverAll();
+        if (rel != null) {
+            pumpSetHoverCue(rel, px, cy);
+        }
+        pumpHoverSet(rel);
+    }
+    return fired;
+}
+
+bool pumpReleaseBar(ScrollBar sb, Control rel) {
+    if (sb == null) { return false; }
+    if (sb.dragging() == true) {
+        sb.setDragging(false);
+    }
+    return false;
+}
+
+bool pumpReleaseTree(Control c, Control rel, int px, int cy) {
+    if (c == null) { return false; }
+    bool fired = false;
+    int k = c.controlKind();
+    if (k == kindButton) {
+        Button b = c as Button;
+        if (b.isPressed() == true) {
+            b.setPressed(false);
+            if (c == rel) {
+                b.click();
+                fired = true;
+            }
+        }
+    }
+    if (k == kindClipboardCopy) {
+        ClipboardCopyControl cc = c as ClipboardCopyControl;
+        if (cc.isPressed() == true) {
+            cc.setPressed(false);
+            if (c == rel) {
+                cc.copy();
+                // Stage into the app-wide text clipboard too, so the pump can
+                // flush the copy to the OS clipboard like a Ctrl+C.
+                if (cc.enabled() == true) { textClipStore(cc.lastCopy()); }
+                fired = true;
+            }
+        }
+    }
+    if (k == kindToggleSwitch) {
+        ToggleSwitch ts = c as ToggleSwitch;
+        if (ts.isPressed() == true) {
+            ts.setPressed(false);
+            if (c == rel) {
+                bool cur = ts.on();
+                if (cur == true) { ts.setOn(false); }
+                if (cur == false) { ts.setOn(true); }
+                fired = true;
+            }
+        }
+    }
+    if (k == kindDropDownMenu) {
+        DropDownMenu dm = c as DropDownMenu;
+        if (dm.armedMenu() >= 0) {
+            int am = dm.armedMenu();
+            int ak = dm.armedItem();
+            dm.disarm();
+            if (c == rel) {
+                int rk = pumpMenuRowAt(dm, am, cy);
+                if (rk == ak) {
+                    dm.pressItem(am, ak);
+                    fired = true;
+                }
+            }
+        }
+    }
+    if (k == kindTextBox) {
+        TextBox relBox = c as TextBox;
+        if (relBox.selecting() == true) { relBox.endSelect(); }
+    }
+    if (k == kindSlider) {
+        Slider sl = c as Slider;
+        if (sl.dragging() == true) { sl.setDragging(false); }
+    }
+    if (k == kindScrollBar) {
+        ScrollBar sb = c as ScrollBar;
+        if (sb.dragging() == true) { sb.setDragging(false); }
+    }
+    if (k == kindColorPicker) {
+        ColorPicker pkr = c as ColorPicker;
+        if (pkr.svDragging() == true) { pkr.setSvDragging(false); }
+        if (pkr.hueDragging() == true) { pkr.setHueDragging(false); }
+    }
+    if (k == kindListView) {
+        ListView lv = c as ListView;
+        if (pumpReleaseBar(lv.vScrollBar(), rel) == true) { fired = true; }
+    }
+    if (k == kindCheckListView) {
+        CheckListView cl = c as CheckListView;
+        if (pumpReleaseBar(cl.vScrollBar(), rel) == true) { fired = true; }
+    }
+    if (k == kindTreeView) {
+        TreeView tv = c as TreeView;
+        if (pumpReleaseBar(tv.vScrollBar(), rel) == true) { fired = true; }
+    }
+    if (k == kindTable) {
+        Table tg = c as Table;
+        if (pumpReleaseBar(tg.vScrollBar(), rel) == true) { fired = true; }
+        if (pumpReleaseBar(tg.hScrollBar(), rel) == true) { fired = true; }
+    }
+    if (k == kindTextArea) {
+        TextArea relArea = c as TextArea;
+        if (relArea.selecting() == true) { relArea.endSelect(); }
+        if (pumpReleaseBar(relArea.vScrollBar(), rel) == true) { fired = true; }
+        if (pumpReleaseBar(relArea.hScrollBar(), rel) == true) { fired = true; }
+    }
+    for (int i = 0; i < c.childCount(); i++) {
+        if (pumpReleaseTree(c.childAt(i), rel, px, cy) == true) { fired = true; }
+    }
+    return fired;
+}
+
+// Drag entry: continue every held Slider, ScrollBar, SV and hue thumb plus
+// every held text selection in its own view coords (view chrome in window
+// coords, content in content coords), and repaint sheet picks while the
+// button stays down over the press-matched target. SV/hue drags ride
+// fire-on-change like Slider); the press-matched palette repaint is retired
+// (presets pick on press only). Returns true while a drag stored.
+public bool pumpDrag(App app, int px, int py) {
+    bool moved = false;
+    Control held = pumpExtensionHeld();
+    if (held != null) {
+        extensionPointer(held, POINTER_DRAG(), px, py + pumpBiasGet(), 0, false);
+        return true;
+    }
+    for (int i = 0; i < windowCount(); i++) {
+        Window w = windowAt(i);
+        if (w == null) { continue; }
+        View v = w.activeView();
+        if (v == null) { continue; }
+        int cy = py + v.scrollTop();
+        if (pumpDragBar(v.vScrollBar(), px, py) == true) { moved = true; }
+        for (int j = 0; j < v.childCount(); j++) {
+            if (pumpDragTree(v.childAt(j), px, cy) == true) { moved = true; }
+        }
+    }
+    if (pumpDownFlag[0] == 1) {
+        Control hov = pumpHoverGet();
+        Control prs = pumpPressGet();
+        if (hov != null) {
+            if (hov == prs) {
+                int hk = hov.controlKind();
+                int hcy = py + pumpBiasGet();
+                if (hk == kindTable) {
+                    Table tg = hov as Table;
+                    int rr = pumpTableRowAt(tg, hcy);
+                    int cc2 = pumpTableColAt(tg, px);
+                    if (rr >= 0) {
+                        if (cc2 >= 0) {
+                            tg.pressCell(rr, cc2);
+                            moved = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return moved;
+}
+
+bool pumpDragBar(ScrollBar sb, int px, int cy) {
+    if (sb == null) { return false; }
+    if (sb.dragging() == false) { return false; }
+    if (sb.isVertical() == true) { sb.setFromPos(cy); }
+    if (sb.isVertical() == false) { sb.setFromPos(px); }
+    pumpSyncViewForBar(sb);
+    pumpSyncListForBar(sb);
+    return true;
+}
+
+bool pumpDragTree(Control c, int px, int cy) {
+    if (c == null) { return false; }
+    bool moved = false;
+    int k = c.controlKind();
+    if (k == kindTextBox) {
+        TextBox dragBox = c as TextBox;
+        if (dragBox.selecting() == true) {
+            dragBox.extendSelect(pumpTextBoxIndexAt(dragBox, px));
+            moved = true;
+        }
+    }
+    if (k == kindSlider) {
+        Slider sl = c as Slider;
+        if (sl.dragging() == true) {
+            if (sl.dual() == true) { sl.pressAt(px); }
+            if (sl.dual() == false) { sl.setFromX(px); }
+            moved = true;
+        }
+    }
+    if (k == kindScrollBar) {
+        ScrollBar sb = c as ScrollBar;
+        if (sb.dragging() == true) {
+            if (sb.isVertical() == true) { sb.setFromPos(cy); }
+            if (sb.isVertical() == false) { sb.setFromPos(px); }
+            moved = true;
+        }
+    }
+    if (k == kindColorPicker) {
+        ColorPicker pkd = c as ColorPicker;
+        if (pkd.svDragging() == true) {
+            pkd.setFromSv(px, cy);
+            moved = true;
+        }
+        if (pkd.hueDragging() == true) {
+            pkd.setFromHue(px);
+            moved = true;
+        }
+    }
+    if (k == kindListView) {
+        ListView lv = c as ListView;
+        if (pumpDragBar(lv.vScrollBar(), px, cy) == true) { moved = true; }
+    }
+    if (k == kindCheckListView) {
+        CheckListView cl = c as CheckListView;
+        if (pumpDragBar(cl.vScrollBar(), px, cy) == true) { moved = true; }
+    }
+    if (k == kindTreeView) {
+        TreeView tv = c as TreeView;
+        if (pumpDragBar(tv.vScrollBar(), px, cy) == true) { moved = true; }
+    }
+    if (k == kindTable) {
+        Table tg = c as Table;
+        if (pumpDragBar(tg.vScrollBar(), px, cy) == true) { moved = true; }
+        if (pumpDragBar(tg.hScrollBar(), px, cy) == true) { moved = true; }
+    }
+    if (k == kindTextArea) {
+        TextArea dragArea = c as TextArea;
+        if (dragArea.selecting() == true) {
+            dragArea.extendSelect(pumpTextAreaOffsetAt(dragArea, px, cy));
+            moved = true;
+        }
+        if (pumpDragBar(dragArea.vScrollBar(), px, cy) == true) { moved = true; }
+        if (pumpDragBar(dragArea.hScrollBar(), px, cy) == true) { moved = true; }
+    }
+    for (int i = 0; i < c.childCount(); i++) {
+        if (pumpDragTree(c.childAt(i), px, cy) == true) { moved = true; }
+    }
+    return moved;
+}
+
+// ---- view scroll ownership (bar value <-> view offset, never demo math) ----
+//
+// The owned bar is a member, never a tree child, so press/drag find it by
+// handle scan instead of tree order. Handlers cannot capture locals, so no
+// onChange wiring exists: after every bar setFromPos the pump copies the
+// bar value back into the owning view through setScrollTop (clamped,
+// re-synced, dirtied). Wheel and keyboard scroll the view directly through
+// setScrollTop, so the bar follows in the same step. Walks allocate nothing
+// and null-check every handle.
+View pumpViewForBar(ScrollBar sb) {
+    if (sb == null) { return null; }
+    for (int i = 0; i < windowCount(); i++) {
+        Window w = windowAt(i);
+        if (w == null) { continue; }
+        View v = w.activeView();
+        if (v == null) { continue; }
+        if (v.vScrollBar() == sb) { return v; }
+    }
+    return null;
+}
+
+void pumpSyncViewForBar(ScrollBar sb) {
+    View v = pumpViewForBar(sb);
+    if (v == null) { return; }
+    v.setScrollTop(sb.value());
+}
+
+// ---- list scroll ownership (bar value <-> list offset) ----
+//
+// pumpViewForBar only knows view-owned bars, so dragging a ListView,
+// Table or TextArea bar moved its thumb without ever moving its content.
+// These walk the active trees for the control owning the bar instead and
+// copy the dragged value back through that control's own clamped setter
+// (same contract as pumpSyncViewForBar above). View bars never match a
+// list kind, so calling both syncs from one drag site is safe.
+Control pumpBarOwnerTree(Control c, ScrollBar sb) {
+    if (c == null) { return null; }
+    if (sb == null) { return null; }
+    int k = c.controlKind();
+    if (k == kindListView) {
+        ListView lv = c as ListView;
+        if (lv.vScrollBar() == sb) { return c; }
+    }
+    if (k == kindCheckListView) {
+        CheckListView cl = c as CheckListView;
+        if (cl.vScrollBar() == sb) { return c; }
+    }
+    if (k == kindTreeView) {
+        TreeView tv = c as TreeView;
+        if (tv.vScrollBar() == sb) { return c; }
+    }
+    if (k == kindTable) {
+        Table tg = c as Table;
+        if (tg.vScrollBar() == sb) { return c; }
+        if (tg.hScrollBar() == sb) { return c; }
+    }
+    if (k == kindTextArea) {
+        TextArea ta = c as TextArea;
+        if (ta.vScrollBar() == sb) { return c; }
+        if (ta.hScrollBar() == sb) { return c; }
+    }
+    for (int i = 0; i < c.childCount(); i++) {
+        Control f = pumpBarOwnerTree(c.childAt(i), sb);
+        if (f != null) { return f; }
+    }
+    return null;
+}
+
+Control pumpScrollableForBar(ScrollBar sb) {
+    if (sb == null) { return null; }
+    for (int i = 0; i < windowCount(); i++) {
+        Window w = windowAt(i);
+        if (w == null) { continue; }
+        View v = w.activeView();
+        if (v == null) { continue; }
+        Control f = pumpBarOwnerTree(v, sb);
+        if (f != null) { return f; }
+    }
+    return null;
+}
+
+void pumpSyncListForBar(ScrollBar sb) {
+    Control o = pumpScrollableForBar(sb);
+    if (o == null) { return; }
+    int k = o.controlKind();
+    if (k == kindListView) {
+        ListView lv = o as ListView;
+        lv.setScrollTop(sb.value());
+        return;
+    }
+    if (k == kindCheckListView) {
+        CheckListView cl = o as CheckListView;
+        cl.setScrollTop(sb.value());
+        return;
+    }
+    if (k == kindTreeView) {
+        TreeView tv = o as TreeView;
+        tv.setScrollTop(sb.value());
+        return;
+    }
+    if (k == kindTable) {
+        Table tg = o as Table;
+        if (tg.vScrollBar() == sb) {
+            tg.setScrollTop(sb.value());
+            return;
+        }
+        if (tg.hScrollBar() == sb) {
+            tg.setScrollLeft(sb.value());
+            return;
+        }
+        return;
+    }
+    if (k == kindTextArea) {
+        TextArea ta = o as TextArea;
+        if (ta.vScrollBar() == sb) {
+            ta.scrollToLine(sb.value());
+            return;
+        }
+        if (ta.hScrollBar() == sb) {
+            ta.setScrollLeft(sb.value());
+            return;
+        }
+        return;
+    }
+}
+
+// True while the point sits inside the view rect (window coords).
+bool pumpInView(View v, int px, int py) {
+    if (v == null) { return false; }
+    if (px < v.x()) { return false; }
+    if (py < v.y()) { return false; }
+    if (px >= v.x() + v.width()) { return false; }
+    if (py >= v.y() + v.height()) { return false; }
+    return true;
+}
+
+// Line step for one wheel notch or arrow key: the owned bar singleStep
+// (32px via View.syncScrollBar), falling back to 32 while unset.
+int pumpViewStep(View v) {
+    if (v == null) { return 32; }
+    ScrollBar b = v.vScrollBar();
+    if (b == null) { return 32; }
+    int s = b.singleStep();
+    if (s <= 0) { return 32; }
+    return s;
+}
+
+// Wheel entry: scroll the view under (px, py) by ticks notches (positive
+// ticks scroll down, negative scroll up). Demos pass Button4 as -1 and
+// Button5 as +1. Notches glide (see pumpWheelDelta).
+public bool pumpWheel(App app, int px, int py, int ticks) {
+    return pumpWheelDelta(app, px, py, ticks * 120, true);
+}
+
+// Wheel entry in WHEEL_DELTA units (120 = one notch = one line step;
+// positive scrolls down). glide eases the move over a few frames (discrete
+// mouse notches); otherwise it lands pixel-exact at once (precision
+// touchpads and touch pans, whose own event stream is already smooth).
+// Sub-pixel remainders carry into the next event. Only views that need
+// scrolling move; the window itself never scrolls. True while the view
+// stored a new offset or has a glide pending.
+public bool pumpWheelDelta(App app, int px, int py, int delta, bool glide) {
+    if (delta == 0) { return false; }
+    Control wheelHit = pumpHitAt(app, px, py);
+    if (wheelHit != null) {
+        if (wheelHit.controlKind() >= EXTENSION_FIRST) {
+            if (extensionPointer(wheelHit, POINTER_WHEEL(), px, py + pumpBiasGet(), delta, true)) { return true; }
+        }
+    }
+    for (int i = 0; i < windowCount(); i++) {
+        Window w = windowAt(i);
+        if (w == null) { continue; }
+        View v = w.activeView();
+        if (v == null) { continue; }
+        if (v.visible() == false) { continue; }
+        if (pumpInView(v, px, py) == false) { continue; }
+        if (v.needsScroll() == false) { continue; }
+        int acc = pumpWheelRest[0] + delta * pumpViewStep(v);
+        int mag = acc;
+        if (mag < 0) { mag = 0 - mag; }
+        int pixels = mag / 120;
+        if (acc < 0) { pixels = 0 - pixels; }
+        pumpWheelRest[0] = acc - pixels * 120;
+        if (pixels == 0) { return false; }
+        int cur = v.scrollTop();
+        if (glide) {
+            v.glideScrollBy(pixels);
+            if (v.scrollGlideActive()) { return true; }
+        } else {
+            v.scrollByPixels(pixels);
+        }
+        if (v.scrollTop() != cur) { return true; }
+        return false;
+    }
+    return false;
+}
+
+// Active view scroll offset for pump logging (-1 while no view is active).
+public int pumpScrollTop(App app) {
+    for (int i = 0; i < windowCount(); i++) {
+        Window w = windowAt(i);
+        if (w == null) { continue; }
+        View v = w.activeView();
+        if (v == null) { continue; }
+        return v.scrollTop();
+    }
+    return -1;
+}
+
+// True while target sits in the subtree (self or descendant).
+bool pumpContains(Control parent, Control target) {
+    if (parent == null) { return false; }
+    if (target == null) { return false; }
+    if (parent == target) { return true; }
+    for (int i = 0; i < parent.childCount(); i++) {
+        if (pumpContains(parent.childAt(i), target)) { return true; }
+    }
+    return false;
+}
+
+// The active view owning the control (null while none owns it).
+View pumpViewForControl(Control target) {
+    if (target == null) { return null; }
+    for (int i = 0; i < windowCount(); i++) {
+        Window w = windowAt(i);
+        if (w == null) { continue; }
+        View v = w.activeView();
+        if (v == null) { continue; }
+        if (v.vScrollBar() == target) { return v; }
+        if (pumpContains(v, target)) { return v; }
+    }
+    return null;
+}
+
+// Scroll one view by a keysym: arrows move one line step, PageUp/PageDown
+// move one page (the view height), Home/End park at the ends. All stores go
+// through setScrollTop (clamped, re-synced, dirtied). No-op while the view
+// needs no scrolling.
+void pumpScrollViewBy(View v, int keysym) {
+    if (v == null) { return; }
+    if (v.needsScroll() == false) { return; }
+    if (keysym == keyUp) {
+        v.setScrollTop(v.scrollTop() - pumpViewStep(v));
+        return;
+    }
+    if (keysym == keyDown) {
+        v.setScrollTop(v.scrollTop() + pumpViewStep(v));
+        return;
+    }
+    if (keysym == keyLeft) {
+        v.setScrollTop(v.scrollTop() - pumpViewStep(v));
+        return;
+    }
+    if (keysym == keyRight) {
+        v.setScrollTop(v.scrollTop() + pumpViewStep(v));
+        return;
+    }
+    if (keysym == keyPageUp) {
+        int page = v.height();
+        if (page <= 0) { page = pumpViewStep(v); }
+        v.setScrollTop(v.scrollTop() - page);
+        return;
+    }
+    if (keysym == keyPageDown) {
+        int page2 = v.height();
+        if (page2 <= 0) { page2 = pumpViewStep(v); }
+        v.setScrollTop(v.scrollTop() + page2);
+        return;
+    }
+    if (keysym == keyHome) {
+        v.setScrollTop(0);
+        return;
+    }
+    if (keysym == keyEnd) {
+        v.setScrollTop(v.overflowHeight());
+        return;
+    }
+}
+
+// Scroll-bar keys: arrows step one line, PageUp/PageDown one page,
+// Home/End park at the ends through the existing step forms, then the
+// owning view follows the bar value in the same step.
+void pumpKeyScrollBar(ScrollBar sb, int keysym) {
+    if (sb == null) { return; }
+    if (keysym == keyLeft) {
+        sb.stepUp();
+    }
+    if (keysym == keyRight) {
+        sb.stepDown();
+    }
+    if (keysym == keyUp) {
+        sb.stepUp();
+    }
+    if (keysym == keyDown) {
+        sb.stepDown();
+    }
+    if (keysym == keyPageUp) {
+        sb.pageUp();
+    }
+    if (keysym == keyPageDown) {
+        sb.pageDown();
+    }
+    if (keysym == keyHome) {
+        sb.setValue(sb.minimum());
+    }
+    if (keysym == keyEnd) {
+        sb.setValue(sb.maximum());
+    }
+    pumpSyncViewForBar(sb);
+}
+
+// ---- sub-geometry mappers (content coords in, index out, -1 on miss) ----
+
+int pumpListRowAt(ListView lv, int cy) {
+    if (lv == null) { return -1; }
+    int n = lv.itemCount();
+    int rh = lv.rowHeight();
+    for (int r = 0; r < n; r++) {
+        int ry = lv.rowY(r);
+        if (cy >= ry) {
+            if (cy < ry + rh) { return r; }
+        }
+    }
+    return -1;
+}
+
+int pumpCheckRowAt(CheckListView cl, int cy) {
+    if (cl == null) { return -1; }
+    int n = cl.itemCount();
+    int rh = cl.rowHeight();
+    for (int r = 0; r < n; r++) {
+        int ry = cl.rowY(r);
+        if (cy >= ry) {
+            if (cy < ry + rh) { return r; }
+        }
+    }
+    return -1;
+}
+
+int pumpTreeRowAt(TreeView tv, int cy) {
+    if (tv == null) { return -1; }
+    int n = tv.nodeCount();
+    int rh = tv.rowHeight();
+    for (int r = 0; r < n; r++) {
+        if (tv.isHiddenByCollapse(r) == true) { continue; }
+        int ry = tv.rowY(r);
+        if (cy >= ry) {
+            if (cy < ry + rh) { return r; }
+        }
+    }
+    return -1;
+}
+
+int pumpTableRowAt(Table tg, int cy) {
+    if (tg == null) { return -1; }
+    int top = tg.scrollRow();
+    int vis = tg.visibleRows();
+    int rh = tg.rowHeight();
+    for (int r = top; r < top + vis; r++) {
+        if (r < 0) { continue; }
+        if (r >= tg.rowCount()) { continue; }
+        int ry = tg.cellY(r);
+        if (cy >= ry) {
+            if (cy < ry + rh) { return r; }
+        }
+    }
+    return -1;
+}
+
+int pumpTableColAt(Table tg, int px) {
+    if (tg == null) { return -1; }
+    int left = tg.scrollCol();
+    int vis = tg.visibleCols();
+    for (int cc = left; cc < left + vis; cc++) {
+        if (cc < 0) { continue; }
+        if (cc >= tg.colCount()) { continue; }
+        int cx = tg.cellX(cc);
+        int cw = tg.columnWidth(cc);
+        if (px >= cx) {
+            if (px < cx + cw) { return cc; }
+        }
+    }
+    return -1;
+}
+
+// TextBox press/drag map: absolute x to a caret index through the live
+// atlas advance of the drawn run (displayText fitted to the padX insets,
+// the same string the TextBox emitter draws), clamped to the value
+// length. Faces not ready yet measure 0, so the press parks at the end;
+// headless callers get a stable end-park instead of garbage.
+int pumpTextBoxIndexAt(TextBox t, int px) {
+    if (t == null) { return 0; }
+    string shown = t.displayText();
+    int maxW = t.width() - t.padX() * 2;
+    shown = galleryFitText(galleryFaceR13, shown, maxW);
+    int n = t.text().length;
+    int rel = px - t.fieldTextX();
+    if (rel <= 0) { return 0; }
+    int full = galleryRangeWidth(galleryFaceR13, shown, 0, shown.length);
+    if (rel >= full) { return n; }
+    int sn = shown.length;
+    for (int i = 1; i <= sn; i++) {
+        int w = galleryRangeWidth(galleryFaceR13, shown, 0, i);
+        if (w >= rel) {
+            if (i > n) { return n; }
+            return i;
+        }
+    }
+    return n;
+}
+
+// TextArea press/drag map: absolute (x, y) to a linear caret offset. The
+// row rides the 18px line grid under the padY inset from the visible top
+// line (paintOn/lineFit precedent); the column rides the fitted line
+// advance like the TextBox map above, clamped to the line length, then
+// folded through lineStartAt(). Faces not ready park at the line end.
+int pumpTextAreaOffsetAt(TextArea t, int px, int cy) {
+    if (t == null) { return 0; }
+    int total = t.lineCount();
+    if (total <= 0) { return 0; }
+    int rel = cy - (t.y() + t.padY());
+    int mut row = 0;
+    if (rel > 0) {
+        row = rel / 18;
+    }
+    int mut line = t.lineOffset() + row;
+    if (line < 0) { line = 0; }
+    if (line >= total) { line = total - 1; }
+    string raw = t.lineAt(line);
+    int maxW = t.width() - t.padX() * 2;
+    string shown = galleryFitText(galleryFaceR13, raw, maxW);
+    int L = raw.length;
+    int base = t.lineStartAt(line);
+    int off = px - (t.x() + t.padX());
+    if (off <= 0) { return base; }
+    int full = galleryRangeWidth(galleryFaceR13, shown, 0, shown.length);
+    if (off >= full) { return base + L; }
+    int sn = shown.length;
+    for (int i = 1; i <= sn; i++) {
+        int w = galleryRangeWidth(galleryFaceR13, shown, 0, i);
+        if (w >= off) {
+            if (i > L) { return base + L; }
+            return base + i;
+        }
+    }
+    return base + L;
+}
+
+int pumpTabAt(TabControl tc, int px) {
+    if (tc == null) { return -1; }
+    int n = tc.tabCount();
+    int w = tc.tabWidth();
+    for (int i = 0; i < n; i++) {
+        int tx = tc.tabX(i);
+        if (px >= tx) {
+            if (px < tx + w) { return i; }
+        }
+    }
+    return -1;
+}
+
+int pumpSegAt(SegmentedStrip sg, int px) {
+    if (sg == null) { return -1; }
+    int n = sg.segmentCount();
+    for (int i = 0; i < n; i++) {
+        int sx = sg.segmentX(i);
+        int sw = sg.segmentWidth(i);
+        if (px >= sx) {
+            if (px < sx + sw) { return i; }
+        }
+    }
+    return -1;
+}
+
+int pumpDdOptAt(DropDownSelector dd, int cy) {
+    if (dd == null) { return -1; }
+    int n = dd.optionCount();
+    int rh = dd.rowHeight();
+    for (int i = 0; i < n; i++) {
+        int ry = dd.rowY(i);
+        if (cy >= ry) {
+            if (cy < ry + rh) { return i; }
+        }
+    }
+    return -1;
+}
+
+int pumpMenuRowAt(DropDownMenu dm, int m, int cy) {
+    if (dm == null) { return -1; }
+    int n = dm.itemCountIn(m);
+    for (int k2 = 0; k2 < n; k2++) {
+        int ry = dm.rowY(m, k2);
+        int rh = dm.rowHeight();
+        if (dm.isSeparator(m, k2) == true) {
+            rh = dm.sepHeight() + dm.sepMarginV() * 2;
+        }
+        if (cy >= ry) {
+            if (cy < ry + rh) { return k2; }
+        }
+    }
+    return -1;
+}
+
+void pumpDdPress(DropDownSelector dd, int px, int cy) {
+    if (dd == null) { return; }
+    if (dd.isOpen() == true) {
+        int o = pumpDdOptAt(dd, cy);
+        if (o >= 0) {
+            dd.pressOption(o);
+            return;
+        }
+    }
+    dd.press();
+}
+
+// Top-level menu index under px (same pill math the emitter draws: parked
+// compact widths on flat bars, fixed slots otherwise), -1 past the ends.
+// Shared by the press driver and the hover-open hook so click and hover
+// agree on which menu is hit.
+int pumpMenuTopAt(DropDownMenu dm, int px) {
+    if (dm == null) { return -1; }
+    int n = dm.menuCount();
+    int shift = galleryMenuShift(dm);
+    int padX = dm.topPadX();
+    for (int i = 0; i < n; i++) {
+        int pillX = dm.topItemX(i) + shift - padX;
+        int pillW = dm.topPillW(i);
+        if (px >= pillX) {
+            if (px < pillX + pillW) { return i; }
+        }
+    }
+    return -1;
+}
+
+void pumpMenuPress(DropDownMenu dm, int px, int cy) {
+    if (dm == null) { return; }
+    int om = dm.openDropMenu();
+    if (om >= 0) {
+        int rk = pumpMenuRowAt(dm, om, cy);
+        if (rk >= 0) {
+            if (dm.isSeparator(om, rk) == true) { return; }
+            dm.armItem(om, rk);
+            return;
+        }
+    }
+    int i = pumpMenuTopAt(dm, px);
+    if (i >= 0) {
+        dm.pressMenu(i);
+    }
+}
+
+void pumpDatePress(DateTimePicker dp, int px, int cy) {
+    if (dp == null) { return; }
+    if (dp.isOpen() == true) {
+        int nr = dp.dayRows();
+        int nc = dp.dayCols();
+        int cell = dp.dayCell();
+        for (int r = 0; r < nr; r++) {
+            for (int q = 0; q < nc; q++) {
+                int dx = dp.dayX(r, q);
+                int dy = dp.dayY(r, q);
+                if (px >= dx) {
+                    if (cy >= dy) {
+                        if (px < dx + cell) {
+                            if (cy < dy + cell) {
+                                if (dp.dayNumber(r, q) != 0) {
+                                    dp.pressDay(r, q);
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    dp.press();
+}
+
+// ColorPicker press dispatch (lib-owned hit zones, never demo math): Done
+// closes, the SV square captures an S/V drag, the hue line captures a hue
+// drag, a preset swatch picks directly, the trigger toggles the popup.
+// Popup-background clicks while open are silent no-ops (stay open).
+void pumpColorPress(ColorPicker pk, int x, int y) {
+    if (pk == null) { return; }
+    if (pk.isOpen() == true) {
+        if (pk.inDone(x, y) == true) {
+            pk.pressDone();
+            return;
+        }
+        if (pk.inSv(x, y) == true) {
+            pk.pressSv(x, y);
+            return;
+        }
+        if (pk.inHue(x, y) == true) {
+            pk.pressHue(x);
+            return;
+        }
+    }
+    int pre = pk.presetAt(x, y);
+    if (pre >= 0) {
+        pk.pressPreset(pre);
+        return;
+    }
+    if (pk.isOpen() == true) {
+        if (pk.inPopup(x, y) == true) {
+            return;
+        }
+    }
+    pk.press();
+}
+
+// ---- Step 10: keyboard input pump helpers (lib-owned, never demo math) ----
+// The present pump drains KeyPress per frame and routes each decoded keysym
+// plus the raw Shift state here; demos pass keysym and state only, and all
+// focus, caret, value and open-state work lives below. Keysym constants are
+// X11 keysyms (XK_Tab 0xFF09 through XK_End 0xFF57, space 32, plus
+// XK_Page_Up 0xFF55 / XK_Page_Down 0xFF56 and XK_ISO_Left_Tab 0xFE20 which
+// XKB reports for Shift-Tab); the printable table covers 32..126 so one
+// index yields the typed char with no per-key allocation. Focus order is
+// tree order: each window's active view children in order, depth-first into
+// containers; the cycle covers the keyboard verbs only (Button, TextBox,
+// TextArea, CheckBox, RadioButton, ToggleSwitch, Slider, ColorPicker) while
+// visible and enabled. Tab moves to the next focusable (Shift-Tab to the
+// previous,
+// wrapping at both ends); typing inserts through appendText at the parked
+// caret (both fields park at the end on focus, so untouched fields keep
+// tail-append behaviour; ColorPicker appends hex digits plus leading #
+// to its hex draft);
+// TextBox Return submits while TextArea Return inserts a newline;
+// ColorPicker Return commits its hex draft;
+// arrows/Home/End move the TextBox caret and the TextArea caret (Up/Down
+// step one visual line at the same column, Home/End park at the line
+// ends); plain arrows collapse the selection through setCaretIndex while
+// Shift+arrows extend it through extendSelect; Backspace/Delete drop an
+// open range first (deleteSelection) else the neighbour char; typing and
+// paste replace the range with one onChange. Ctrl rides keyCtrlMask
+// (ControlMask bit 2, same state word as the Shift bit-0 test): Ctrl+A
+// runs selectAll, Ctrl+C/X stage/cut the range through textClipSlot
+// (the backing store the consumer pump owns onto the real clipboard
+// and refills from there on paste, documented in textinput.sr), Ctrl+V pastes it over the range; other Ctrl+printables
+// swallow so shortcuts never insert text. Password fields never select
+// (anchor==caret at every store). Press maps x through the measured
+// atlas advance to an index and beginSelect()s (motion extendSelect()s,
+// release endSelect()s); every mutation flows through the field setters
+// (always DIRTY) and fires onChange on content change only.
+// Space/Return flips the focused Button/CheckBox/Radio/Toggle; Slider
+// arrows step by one and Home/End park at the ends; ColorPicker arrows walk
+// S/V by 2 (Shift+arrows hue by 2) and Home/End park hue 0/360; the focused
+// view bar
+// steps through stepUp/stepDown/pageUp/pageDown and follows into the owning
+// view, while PageUp/PageDown scroll the owning view by one page and
+// arrows/Home/End on Button-family or TextBox focus scroll the owning view
+// (caret and activation keys keep precedence); Escape closes open lists,
+// menus, calendars, popups and shown non-modal popups. Every mutation flows
+// through the control setters, which dirty; walks allocate nothing and
+// null-check every handle, so headless ticks and stray keys stay safe.
+// Handlers stay void ()-only throughout.
+
+// X11 keysyms decoded from KeyPress events (XK_ names in comments).
+int keyTab = 65289;
+int keyISOLeftTab = 65056;
+int keyBackSpace = 65288;
+int keyDelete = 65535;
+int keyReturn = 65293;
+int keyKPEnter = 65421;
+int keyEscape = 65307;
+int keyHome = 65360;
+int keyLeft = 65361;
+int keyUp = 65362;
+int keyRight = 65363;
+int keyDown = 65364;
+int keyPageUp = 65365;
+int keyPageDown = 65366;
+int keyEnd = 65367;
+int keySpace = 32;
+
+// X modifier mask for the KeyPress state word (ControlMask bit 2 in the
+// low half of ev[10], the same decode as the demo pumpEvState plus the
+// Shift bit-0 test below). Ctrl+A/C/X/V ride this bit; XLookupKeysym
+// still shifts capitals, so both cases compare below.
+int keyCtrlMask = 4;
+
+// Printable keysyms 32..126 in order; index keysym - 32 yields one char.
+string keyPrintTable = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
+
+// True for view-scroll arrows (Up/Down/Left/Right plus Home/End park keys).
+// PageUp/PageDown ride the top-level page path above, never here.
+bool pumpKeyViewArrow(int keysym) {
+    if (keysym == keyUp) { return true; }
+    if (keysym == keyDown) { return true; }
+    if (keysym == keyLeft) { return true; }
+    if (keysym == keyRight) { return true; }
+    if (keysym == keyHome) { return true; }
+    if (keysym == keyEnd) { return true; }
+    return false;
+}
+
+// Key entry: Tab cycles focus, Escape closes opens, PageUp/PageDown scroll
+// the owning view by one page, all other keys route through the focused
+// control's keyboard verb (arrows/Home/End on a focused view bar step the
+// bar and follow into the view; arrows/Home/End on Button-family or
+// TextBox focus scroll the owning view while Space/Return still activate
+// and caret keys still move the caret). Shift-Tab reads state bit 0.
+public void pumpKey(App app, int keysym, int state) {
+    bool isTab = false;
+    if (keysym == keyTab) { isTab = true; }
+    if (keysym == keyISOLeftTab) { isTab = true; }
+    if (isTab == true) {
+        if ((state & 1) != 0) {
+            pumpFocusStep(-1);
+        }
+        if ((state & 1) == 0) {
+            pumpFocusStep(1);
+        }
+        return;
+    }
+    if (keysym == keyEscape) {
+        pumpCloseOpens();
+        return;
+    }
+    bool isPage = false;
+    if (keysym == keyPageUp) { isPage = true; }
+    if (keysym == keyPageDown) { isPage = true; }
+    if (isPage == true) {
+        Control pf = pumpFocusedControl();
+        if (pf == null) {
+            for (int i = 0; i < windowCount(); i++) {
+                Window w = windowAt(i);
+                if (w == null) { continue; }
+                View v = w.activeView();
+                if (v == null) { continue; }
+                if (v.needsScroll() == false) { continue; }
+                pumpScrollViewBy(v, keysym);
+                return;
+            }
+            return;
+        }
+        View pv = pumpViewForControl(pf);
+        if (pv != null) {
+            pumpScrollViewBy(pv, keysym);
+        }
+        return;
+    }
+    Control f = pumpFocusedControl();
+    if (f == null) { return; }
+    int k = f.controlKind();
+    if (k == kindTextBox) {
+        if (keysym == keyUp) {
+            View uv = pumpViewForControl(f);
+            if (uv != null) { pumpScrollViewBy(uv, keysym); }
+            return;
+        }
+        if (keysym == keyDown) {
+            View dv = pumpViewForControl(f);
+            if (dv != null) { pumpScrollViewBy(dv, keysym); }
+            return;
+        }
+        TextBox tb = f as TextBox;
+        pumpKeyTextBox(tb, keysym, state);
+        return;
+    }
+    if (k == kindTextArea) {
+        TextArea ta = f as TextArea;
+        pumpKeyTextArea(ta, keysym, state);
+        return;
+    }
+    if (k == kindButton) {
+        if (pumpKeyViewArrow(keysym)) {
+            View bv = pumpViewForControl(f);
+            if (bv != null) { pumpScrollViewBy(bv, keysym); }
+            return;
+        }
+        pumpKeyActivate(f, keysym);
+        return;
+    }
+    if (k == kindCheckBox) {
+        if (pumpKeyViewArrow(keysym)) {
+            View cv = pumpViewForControl(f);
+            if (cv != null) { pumpScrollViewBy(cv, keysym); }
+            return;
+        }
+        pumpKeyActivate(f, keysym);
+        return;
+    }
+    if (k == kindRadioButton) {
+        if (pumpKeyViewArrow(keysym)) {
+            View rv = pumpViewForControl(f);
+            if (rv != null) { pumpScrollViewBy(rv, keysym); }
+            return;
+        }
+        pumpKeyActivate(f, keysym);
+        return;
+    }
+    if (k == kindToggleSwitch) {
+        if (pumpKeyViewArrow(keysym)) {
+            View tv = pumpViewForControl(f);
+            if (tv != null) { pumpScrollViewBy(tv, keysym); }
+            return;
+        }
+        pumpKeyActivate(f, keysym);
+        return;
+    }
+    if (k == kindSlider) {
+        Slider sl = f as Slider;
+        pumpKeySlider(sl, keysym);
+        return;
+    }
+    if (k == kindScrollBar) {
+        ScrollBar sb = f as ScrollBar;
+        pumpKeyScrollBar(sb, keysym);
+        return;
+    }
+    if (k == kindColorPicker) {
+        ColorPicker pk = f as ColorPicker;
+        pumpKeyColorPicker(pk, keysym, state);
+        return;
+    }
+    if (pumpKeyViewArrow(keysym)) {
+        View ov = pumpViewForControl(f);
+        if (ov != null) { pumpScrollViewBy(ov, keysym); }
+        return;
+    }
+}
+
+// Focused control tag for pump logging (-1 while nothing is focused).
+public int pumpFocusedKind(App app) {
+    Control c = pumpFocusedControl();
+    if (c == null) { return -1; }
+    return c.controlKind();
+}
+
+// Focused field text for pump logging ("" unless a TextBox/TextArea holds
+// focus, so typed text is visible in the log).
+public string pumpFocusedText(App app) {
+    Control c = pumpFocusedControl();
+    if (c == null) { return ""; }
+    int k = c.controlKind();
+    if (k == kindTextBox) {
+        TextBox tb = c as TextBox;
+        return tb.text();
+    }
+    if (k == kindTextArea) {
+        TextArea ta = c as TextArea;
+        return ta.text();
+    }
+    if (k == kindColorPicker) {
+        ColorPicker pkx = c as ColorPicker;
+        return pkx.hexLabel();
+    }
+    return "";
+}
+
+// True while the control takes Tab focus: a keyboard-verb kind that is
+// visible and enabled.
+bool pumpFocusable(Control c) {
+    if (c == null) { return false; }
+    if (c.visible() == false) { return false; }
+    if (c.enabled() == false) { return false; }
+    int k = c.controlKind();
+    if (k == kindButton) { return true; }
+    if (k == kindTextBox) { return true; }
+    if (k == kindTextArea) { return true; }
+    if (k == kindCheckBox) { return true; }
+    if (k == kindRadioButton) { return true; }
+    if (k == kindToggleSwitch) { return true; }
+    if (k == kindSlider) { return true; }
+    if (k == kindColorPicker) { return true; }
+    return false;
+}
+
+// True while the control currently holds focus (every kind that carries a
+// focus flag, so Tab from a pointer-focused list still finds its anchor).
+bool pumpIsFocused(Control c) {
+    if (c == null) { return false; }
+    int k = c.controlKind();
+    if (k == kindButton) {
+        Button b = c as Button;
+        return b.isFocused();
+    }
+    if (k == kindTextBox) {
+        TextBox tb = c as TextBox;
+        return tb.isFocused();
+    }
+    if (k == kindTextArea) {
+        TextArea ta = c as TextArea;
+        return ta.isFocused();
+    }
+    if (k == kindCheckBox) {
+        CheckBox cb = c as CheckBox;
+        return cb.isFocused();
+    }
+    if (k == kindRadioButton) {
+        RadioButton rb = c as RadioButton;
+        return rb.isFocused();
+    }
+    if (k == kindToggleSwitch) {
+        ToggleSwitch ts = c as ToggleSwitch;
+        return ts.isFocused();
+    }
+    if (k == kindSlider) {
+        Slider sl = c as Slider;
+        return sl.isFocused();
+    }
+    if (k == kindScrollBar) {
+        ScrollBar sb = c as ScrollBar;
+        return sb.isFocused();
+    }
+    if (k == kindListView) {
+        ListView lv = c as ListView;
+        return lv.isFocused();
+    }
+    if (k == kindCheckListView) {
+        CheckListView cl = c as CheckListView;
+        return cl.isFocused();
+    }
+    if (k == kindTreeView) {
+        TreeView tv = c as TreeView;
+        return tv.isFocused();
+    }
+    if (k == kindTable) {
+        Table tg = c as Table;
+        return tg.isFocused();
+    }
+    if (k == kindTabControl) {
+        TabControl tc = c as TabControl;
+        return tc.isFocused();
+    }
+    if (k == kindSegmentedStrip) {
+        SegmentedStrip sg = c as SegmentedStrip;
+        return sg.isFocused();
+    }
+    if (k == kindColorPicker) {
+        ColorPicker pk = c as ColorPicker;
+        return pk.isFocused();
+    }
+    if (k == kindDateTimePicker) {
+        DateTimePicker dp = c as DateTimePicker;
+        return dp.isFocused();
+    }
+    if (k == kindClipboardCopy) {
+        ClipboardCopyControl cc = c as ClipboardCopyControl;
+        return cc.isFocused();
+    }
+    return false;
+}
+
+// First focused control in tree order, or null while nothing holds focus.
+Control pumpFocusedControl() {
+    for (int i = 0; i < windowCount(); i++) {
+        Window w = windowAt(i);
+        if (w == null) { continue; }
+        View v = w.activeView();
+        if (v == null) { continue; }
+        for (int j = 0; j < v.childCount(); j++) {
+            Control hit = pumpFocusedIn(v.childAt(j));
+            if (hit != null) { return hit; }
+        }
+    }
+    return null;
+}
+
+Control pumpFocusedIn(Control c) {
+    if (c == null) { return null; }
+    if (pumpIsFocused(c) == true) { return c; }
+    for (int i = 0; i < c.childCount(); i++) {
+        Control hit = pumpFocusedIn(c.childAt(i));
+        if (hit != null) { return hit; }
+    }
+    return null;
+}
+
+// Focusable count under one subtree (pre-order: self, then children).
+int pumpFocusCountTree(Control c) {
+    if (c == null) { return 0; }
+    int n = 0;
+    if (pumpFocusable(c) == true) { n++; }
+    for (int i = 0; i < c.childCount(); i++) {
+        n += pumpFocusCountTree(c.childAt(i));
+    }
+    return n;
+}
+
+// Focusable count across every window's active view.
+int pumpFocusTotal() {
+    int n = 0;
+    for (int i = 0; i < windowCount(); i++) {
+        Window w = windowAt(i);
+        if (w == null) { continue; }
+        View v = w.activeView();
+        if (v == null) { continue; }
+        for (int j = 0; j < v.childCount(); j++) {
+            n += pumpFocusCountTree(v.childAt(j));
+        }
+    }
+    return n;
+}
+
+// The want-th focusable in tree order (base counts what precedes this
+// subtree); null past the ends so callers null-check like childAt.
+Control pumpFocusAtTree(Control c, int want, int base) {
+    if (c == null) { return null; }
+    int cur = base;
+    if (pumpFocusable(c) == true) {
+        if (cur == want) { return c; }
+        cur++;
+    }
+    for (int i = 0; i < c.childCount(); i++) {
+        Control hit = pumpFocusAtTree(c.childAt(i), want, cur);
+        if (hit != null) { return hit; }
+        cur += pumpFocusCountTree(c.childAt(i));
+    }
+    return null;
+}
+
+Control pumpFocusControlAt(int want) {
+    int base = 0;
+    for (int i = 0; i < windowCount(); i++) {
+        Window w = windowAt(i);
+        if (w == null) { continue; }
+        View v = w.activeView();
+        if (v == null) { continue; }
+        for (int j = 0; j < v.childCount(); j++) {
+            Control hit = pumpFocusAtTree(v.childAt(j), want, base);
+            if (hit != null) { return hit; }
+            base += pumpFocusCountTree(v.childAt(j));
+        }
+    }
+    return null;
+}
+
+// Ordinal of one focused control in tree order (-1 past the ends, so a
+// pointer focus outside the cycle still anchors before the first entry).
+int pumpFocusOrdinalTree(Control c, Control target, int base) {
+    if (c == null) { return -1; }
+    int cur = base;
+    if (pumpFocusable(c) == true) {
+        if (c == target) { return cur; }
+        cur++;
+    }
+    for (int i = 0; i < c.childCount(); i++) {
+        int got = pumpFocusOrdinalTree(c.childAt(i), target, cur);
+        if (got >= 0) { return got; }
+        cur += pumpFocusCountTree(c.childAt(i));
+    }
+    return -1;
+}
+
+int pumpFocusOrdinal(Control target) {
+    int base = 0;
+    for (int i = 0; i < windowCount(); i++) {
+        Window w = windowAt(i);
+        if (w == null) { continue; }
+        View v = w.activeView();
+        if (v == null) { continue; }
+        for (int j = 0; j < v.childCount(); j++) {
+            int got = pumpFocusOrdinalTree(v.childAt(j), target, base);
+            if (got >= 0) { return got; }
+            base += pumpFocusCountTree(v.childAt(j));
+        }
+    }
+    return -1;
+}
+
+// Cycle focus one step (dir +1 Tab, -1 Shift-Tab), wrapping at both ends.
+// A parked focus outside the cycle anchors before the first entry.
+void pumpFocusStep(int dir) {
+    int total = pumpFocusTotal();
+    if (total <= 0) { return; }
+    Control cur = pumpFocusedControl();
+    int mut at = -1;
+    if (cur != null) {
+        at = pumpFocusOrdinal(cur);
+    }
+    int mut next = at + dir;
+    if (next < 0) { next = total - 1; }
+    if (next >= total) { next = 0; }
+    Control t = pumpFocusControlAt(next);
+    pumpClearFocusAll();
+    if (t == null) { return; }
+    pumpFocusOne(t);
+}
+
+// TextBox keys: Ctrl+A runs selectAll, Ctrl+C/X stage/cut the range
+// through the slot (the pump owns it onto the system clipboard after), Ctrl+V pastes it
+// over the range (other Ctrl+printables swallow so shortcuts never insert); Backspace/Delete
+// drop the range first (else the neighbour char); Return submits;
+// Left/Right/Home/End collapse the caret (Shift extends the range);
+// Up/Down scroll the owning view (Shift+Up/Down scroll too: single-line
+// fields have no vertical caret). One onChange per content key through
+// the TextBox setters, always DIRTY. XK_A/XK_a both match (Shift-aware
+// keysym lookup still shifts capitals under Ctrl).
+void pumpKeyTextBox(TextBox tb, int keysym, int state) {
+    if (tb == null) { return; }
+    bool ctrl = false;
+    if ((state & keyCtrlMask) != 0) { ctrl = true; }
+    if (ctrl == true) {
+        if (keysym == 65) {
+            tb.selectAll();
+            return;
+        }
+        if (keysym == 97) {
+            tb.selectAll();
+            return;
+        }
+        if (keysym == 67) {
+            tb.copySelection();
+            return;
+        }
+        if (keysym == 99) {
+            tb.copySelection();
+            return;
+        }
+        if (keysym == 88) {
+            tb.cutSelection();
+            return;
+        }
+        if (keysym == 120) {
+            tb.cutSelection();
+            return;
+        }
+        if (keysym == 86) {
+            tb.pasteSelection();
+            return;
+        }
+        if (keysym == 118) {
+            tb.pasteSelection();
+            return;
+        }
+        if (keysym >= 32) {
+            if (keysym <= 126) { return; }
+        }
+    }
+    if (keysym == keyBackSpace) {
+        tb.backspace();
+        return;
+    }
+    if (keysym == keyDelete) {
+        tb.deleteForward();
+        return;
+    }
+    if (keysym == keyReturn) {
+        tb.submit();
+        return;
+    }
+    if (keysym == keyKPEnter) {
+        tb.submit();
+        return;
+    }
+    bool shift = false;
+    if ((state & 1) != 0) { shift = true; }
+    if (keysym == keyLeft) {
+        if (shift == true) {
+            tb.extendSelect(tb.caretIndex() - 1);
+            return;
+        }
+        tb.setCaretIndex(tb.caretIndex() - 1);
+        return;
+    }
+    if (keysym == keyRight) {
+        if (shift == true) {
+            tb.extendSelect(tb.caretIndex() + 1);
+            return;
+        }
+        tb.setCaretIndex(tb.caretIndex() + 1);
+        return;
+    }
+    if (keysym == keyHome) {
+        if (shift == true) {
+            tb.extendSelect(0);
+            return;
+        }
+        tb.setCaretIndex(0);
+        return;
+    }
+    if (keysym == keyEnd) {
+        if (shift == true) {
+            tb.extendSelect(1000000);
+            return;
+        }
+        tb.setCaretIndex(1000000);
+        return;
+    }
+    if (keysym >= 32) {
+        if (keysym <= 126) {
+            string one = keyPrintTable[keysym - 32];
+            tb.appendText(one);
+            return;
+        }
+    }
+}
+
+// TextArea keys: same Ctrl+A/C/X/V slot verbs as TextBox (the pump owns
+// it onto the system clipboard after; other Ctrl+printables swallow); Backspace/Delete drop the range
+// first; Return inserts a newline over the range (no submit on
+// multi-line); Left/Right move one char, Up/Down one visual line at the
+// same column, Home/End park at the line ends (Shift extends every one);
+// PageUp/PageDown never reach here (the view page path above owns them).
+// Caret moves reveal their line through the TextArea setters. One
+// onChange per content key, always DIRTY.
+void pumpKeyTextArea(TextArea ta, int keysym, int state) {
+    if (ta == null) { return; }
+    bool ctrl = false;
+    if ((state & keyCtrlMask) != 0) { ctrl = true; }
+    if (ctrl == true) {
+        if (keysym == 65) {
+            ta.selectAll();
+            return;
+        }
+        if (keysym == 97) {
+            ta.selectAll();
+            return;
+        }
+        if (keysym == 67) {
+            ta.copySelection();
+            return;
+        }
+        if (keysym == 99) {
+            ta.copySelection();
+            return;
+        }
+        if (keysym == 88) {
+            ta.cutSelection();
+            return;
+        }
+        if (keysym == 120) {
+            ta.cutSelection();
+            return;
+        }
+        if (keysym == 86) {
+            ta.pasteSelection();
+            return;
+        }
+        if (keysym == 118) {
+            ta.pasteSelection();
+            return;
+        }
+        if (keysym >= 32) {
+            if (keysym <= 126) { return; }
+        }
+    }
+    if (keysym == keyBackSpace) {
+        ta.backspace();
+        return;
+    }
+    if (keysym == keyDelete) {
+        ta.deleteForward();
+        return;
+    }
+    if (keysym == keyReturn) {
+        ta.appendText("\n");
+        return;
+    }
+    if (keysym == keyKPEnter) {
+        ta.appendText("\n");
+        return;
+    }
+    bool shift = false;
+    if ((state & 1) != 0) { shift = true; }
+    if (keysym == keyLeft) {
+        if (shift == true) {
+            ta.extendSelect(ta.caretIndex() - 1);
+            return;
+        }
+        ta.setCaretIndex(ta.caretIndex() - 1);
+        return;
+    }
+    if (keysym == keyRight) {
+        if (shift == true) {
+            ta.extendSelect(ta.caretIndex() + 1);
+            return;
+        }
+        ta.setCaretIndex(ta.caretIndex() + 1);
+        return;
+    }
+    if (keysym == keyUp) {
+        int line = ta.caretLine();
+        int col = ta.caretCol();
+        if (line <= 0) {
+            if (shift == true) {
+                ta.extendSelect(0);
+                return;
+            }
+            ta.setCaretIndex(0);
+            return;
+        }
+        int off = ta.offsetAt(line - 1, col);
+        if (shift == true) {
+            ta.extendSelect(off);
+            return;
+        }
+        ta.setCaretIndex(off);
+        return;
+    }
+    if (keysym == keyDown) {
+        int line2 = ta.caretLine();
+        int col2 = ta.caretCol();
+        int total = ta.lineCount();
+        int mut last = total;
+        last--;
+        if (last < 0) { last = 0; }
+        if (line2 >= last) {
+            string tail = ta.text();
+            int tend = tail.length;
+            if (shift == true) {
+                ta.extendSelect(tend);
+                return;
+            }
+            ta.setCaretIndex(tend);
+            return;
+        }
+        int off2 = ta.offsetAt(line2 + 1, col2);
+        if (shift == true) {
+            ta.extendSelect(off2);
+            return;
+        }
+        ta.setCaretIndex(off2);
+        return;
+    }
+    if (keysym == keyHome) {
+        int hstart = ta.lineStartAt(ta.caretLine());
+        if (shift == true) {
+            ta.extendSelect(hstart);
+            return;
+        }
+        ta.setCaretIndex(hstart);
+        return;
+    }
+    if (keysym == keyEnd) {
+        int hline = ta.caretLine();
+        int hend = ta.lineStartAt(hline) + ta.lineAt(hline).length;
+        if (shift == true) {
+            ta.extendSelect(hend);
+            return;
+        }
+        ta.setCaretIndex(hend);
+        return;
+    }
+    if (keysym >= 32) {
+        if (keysym <= 126) {
+            string one = keyPrintTable[keysym - 32];
+            ta.appendText(one);
+            return;
+        }
+    }
+}
+
+// Space/Return on the toggle family: Button clicks, CheckBox and
+// ToggleSwitch flip, RadioButton selects. Same toggle idiom as the press
+// path (paired whole-value checks, never else chains).
+void pumpKeyActivate(Control f, int keysym) {
+    if (f == null) { return; }
+    bool go = false;
+    if (keysym == keySpace) { go = true; }
+    if (keysym == keyReturn) { go = true; }
+    if (keysym == keyKPEnter) { go = true; }
+    if (go == false) { return; }
+    int k = f.controlKind();
+    if (k == kindButton) {
+        Button b = f as Button;
+        b.click();
+        return;
+    }
+    if (k == kindCheckBox) {
+        CheckBox cb = f as CheckBox;
+        bool cur = cb.checked();
+        if (cur == true) { cb.setChecked(false); }
+        if (cur == false) { cb.setChecked(true); }
+        return;
+    }
+    if (k == kindRadioButton) {
+        RadioButton rb = f as RadioButton;
+        rb.setSelected(true);
+        return;
+    }
+    if (k == kindToggleSwitch) {
+        ToggleSwitch ts = f as ToggleSwitch;
+        bool cur2 = ts.on();
+        if (cur2 == true) { ts.setOn(false); }
+        if (cur2 == false) { ts.setOn(true); }
+        return;
+    }
+}
+
+// Slider keys: Left/Down step down one, Right/Up step up one, Home/End park
+// at the ends through the existing step forms (dual clamps hold).
+void pumpKeySlider(Slider sl, int keysym) {
+    if (sl == null) { return; }
+    if (keysym == keyLeft) {
+        sl.stepDown();
+        return;
+    }
+    if (keysym == keyDown) {
+        sl.stepDown();
+        return;
+    }
+    if (keysym == keyRight) {
+        sl.stepUp();
+        return;
+    }
+    if (keysym == keyUp) {
+        sl.stepUp();
+        return;
+    }
+    if (keysym == keyHome) {
+        sl.toMin();
+        return;
+    }
+    if (keysym == keyEnd) {
+        sl.toMax();
+        return;
+    }
+}
+
+// ColorPicker keys: Backspace trims the hex draft, Return commits it
+// (valid 6 digits with optional # parses to HSV, invalid reverts),
+// plain arrows walk the SV square by 2 (Left/Right sat, Up/Down val),
+// Shift+arrows walk hue by 2 (Left/Down down, Right/Up up), Home/End park
+// hue 0/360, printable hex digits plus leading # append to the draft.
+// Every store dirties through the picker setters; typing dirties without
+// firing, submit fires on valid change only.
+void pumpKeyColorPicker(ColorPicker pk, int keysym, int state) {
+    if (pk == null) { return; }
+    if (keysym == keyBackSpace) {
+        pk.backspaceHex();
+        return;
+    }
+    if (keysym == keyReturn) {
+        pk.submitHex();
+        return;
+    }
+    if (keysym == keyKPEnter) {
+        pk.submitHex();
+        return;
+    }
+    if (keysym == keyLeft) {
+        if ((state & 1) != 0) {
+            pk.stepHueBy(-2);
+        }
+        if ((state & 1) == 0) {
+            pk.stepSatBy(-2);
+        }
+        return;
+    }
+    if (keysym == keyRight) {
+        if ((state & 1) != 0) {
+            pk.stepHueBy(2);
+        }
+        if ((state & 1) == 0) {
+            pk.stepSatBy(2);
+        }
+        return;
+    }
+    if (keysym == keyUp) {
+        if ((state & 1) != 0) {
+            pk.stepHueBy(2);
+        }
+        if ((state & 1) == 0) {
+            pk.stepValBy(2);
+        }
+        return;
+    }
+    if (keysym == keyDown) {
+        if ((state & 1) != 0) {
+            pk.stepHueBy(-2);
+        }
+        if ((state & 1) == 0) {
+            pk.stepValBy(-2);
+        }
+        return;
+    }
+    if (keysym == keyHome) {
+        pk.setHue(0);
+        return;
+    }
+    if (keysym == keyEnd) {
+        pk.setHue(360);
+        return;
+    }
+    if (keysym >= 32) {
+        if (keysym <= 126) {
+            string one = keyPrintTable[keysym - 32];
+            pk.appendHex(one);
+            return;
+        }
+    }
+}
+
+// Escape: close every open list, menu, calendar and popup, plus shown
+// non-modal popups (modal popups stay; their buttons dismiss them).
+void pumpCloseOpens() {
+    for (int i = 0; i < windowCount(); i++) {
+        Window w = windowAt(i);
+        if (w == null) { continue; }
+        View v = w.activeView();
+        if (v == null) { continue; }
+        for (int j = 0; j < v.childCount(); j++) {
+            pumpCloseOpensTree(v.childAt(j));
+        }
+    }
+}
+
+void pumpCloseOpensTree(Control c) {
+    if (c == null) { return; }
+    int k = c.controlKind();
+    if (k == kindDropDownSelector) {
+        DropDownSelector dd = c as DropDownSelector;
+        if (dd.isOpen() == true) { dd.closeList(); }
+    }
+    if (k == kindDropDownMenu) {
+        DropDownMenu dm = c as DropDownMenu;
+        if (dm.openDropMenu() >= 0) { dm.closeMenu(); }
+    }
+    if (k == kindColorPicker) {
+        ColorPicker pk = c as ColorPicker;
+        if (pk.isOpen() == true) { pk.closePopup(); }
+    }
+    if (k == kindDateTimePicker) {
+        DateTimePicker dp = c as DateTimePicker;
+        if (dp.isOpen() == true) { dp.closeCalendar(); }
+    }
+    if (k == kindPopup) {
+        Popup pp = c as Popup;
+        if (pp.shown() == true) {
+            if (pp.modal() == false) { pp.dismiss(); }
+        }
+    }
+    for (int i = 0; i < c.childCount(); i++) {
+        pumpCloseOpensTree(c.childAt(i));
+    }
+}
