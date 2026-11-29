@@ -1,0 +1,31 @@
+// Feature tour for the headless test (no window is opened).
+Window (Name = "Main", Title = "EML Test", Width = 640, Height = 480,
+        Logic = "app.sr", StyleSheet = "app.ecss",
+        OnLoad = "Loaded", OnFrame = "Tick") {
+
+    DropDownMenu (Name = "Menu", Trigger = "click") {
+        Menu (Text = "File") {
+            MenuItem (Text = "New", Hint = "Ctrl+N", OnClick = "NewFile");
+            Separator;
+            MenuItem (Text = "Quit", OnClick = "Quit");
+        }
+        Menu (Text = "Edit") {
+            MenuItem (Text = "Undo", OnClick = "Undo");
+        }
+    }
+
+    Label (Name = "Status", Text = "Ready", Class = "status");
+
+    Box (Name = "Row", Class = "row") {
+        Button (Name = "Go", Text = "Go", OnClick = "Clicked", Kind = "primary");
+        Button (Name = "Stop", Text = "Stop the thing now", OnClick = "Stopped", Enabled = false);
+        CheckBox (Name = "Agree", Text = "I agree", Checked, OnChange = "Agreed");
+    }
+
+    ProgressBar (Name = "Bar", Value = 30, Max = 200);
+    ListView (Name = "Files", Items = "a.txt, b.txt") { Item (Text = "c.txt"); }
+    TabControl (Name = "Tabs", OnTabChange = "TabChanged") { Tab (Text = "Home"); Tab (Text = "About"); }
+    Table (Name = "Grid", Columns = "Name, Size") { Row (Cells = "a.txt, 12"); }
+    TextBox (Name = "Search", Kind = "email", Text = "x@y.z", Style = "width: 50%; background: #102030");
+    Slider (Name = "Vol", Min = 0, Max = 10, Value = 4, Location = "500, 400");
+}

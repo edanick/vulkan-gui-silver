@@ -5,7 +5,7 @@ mod export gui;
 // Every widget in the library inherits this class (class X : Control) and
 // calls super(x, y, w, h) first in its constructor. Geometry is plain ints;
 // negative widths/heights are clamped to zero so every instance stays
-// drawable. The child list starts empty (Control[] kids = []): push on an
+// drawable. The child list starts empty (Control[] children = []): push on an
 // uninitialized array faults, so the constructor always allocates it.
 //
 // Events: Control itself exposes none; interactive subclasses store their
@@ -17,6 +17,12 @@ mod export gui;
 // Memory safety: remove() rebuilds into an oversized fresh array instead
 // of shifting in place; childAt() returns null past the ends (callers
 // null-check); add()/remove() ignore null children.
+//
+// DOM core: this class owns the child list AND the dirty bit. Every
+// mutator (add/remove/move/resize/show/enable/radius) marks dirty; the
+// frame owner cleans trees after rebuilding them (isDirty/treeDirty/
+// clean/cleanTree/markDirty). View adds scroll-aware append()/remove()
+// on top; GuiHost is the single render + mutation owner.
 
 class Control {
     private int cx;
@@ -26,19 +32,191 @@ class Control {
     private bool visFlag;
     private bool enFlag;
     private int radOverride;
-    private Control[] kids;
+    private int kindTag;
+    private Control[] children;
+    private bool dirtyFlag;
+    private bool pinnedFlag;
+    private string ctlName;
+    private string ctlClasses;
+    private string ctlStyleType;
+    private Style ctlOwnStyle;
+    private int ctlStyleSeq;
+    private bool ctlFlow;
+    private Color ovBg;
+    private bool ovHasBg;
+    private Color ovFg;
+    private bool ovHasFg;
+    private Color ovLine;
+    private bool ovHasLine;
 
-    construct(int x, int y, int w, int h) {
-        if (w < 0) { w = 0; }
-        if (h < 0) { h = 0; }
+    construct(int x, int y, int width, int height) {
+        if (width < 0) { width = 0; }
+        if (height < 0) { height = 0; }
         this.cx = x;
         this.cy = y;
-        this.cw = w;
-        this.ch = h;
+        this.cw = width;
+        this.ch = height;
         this.visFlag = true;
         this.enFlag = true;
         this.radOverride = -1;
-        this.kids = [];
+        this.kindTag = 0;
+        this.children = [];
+        this.dirtyFlag = true;
+        this.pinnedFlag = false;
+        this.ctlName = "";
+        this.ctlClasses = "";
+        this.ctlStyleType = "";
+        this.ctlOwnStyle = new Style();
+        this.ctlStyleSeq = 0;
+        this.ctlFlow = false;
+        this.ovHasBg = false;
+        this.ovHasFg = false;
+        this.ovHasLine = false;
+    }
+
+    // ---- Style identity (ecss selectors: Type#name.class) ----
+    // name() is what #name and Ui.find() match; styleClass() is the
+    // space-separated class list .class matches; styleType() is the type
+    // a selector names (Button, ProgressBar, ...), derived from the scene
+    // tag unless pinned with setStyleType (the eml root view styles as
+    // Window). Classes are case-insensitive in matching, kept as typed here.
+    public string name() { return this.ctlName; }
+
+    public void setName(string n) { this.ctlName = n; }
+
+    public string styleClass() { return this.ctlClasses; }
+
+    public void setStyleClass(string classes) {
+        this.ctlClasses = classes;
+        this.markDirty();
+    }
+
+    public bool hasStyleClass(string c) {
+        string[] parts = ecssSplitList(this.ctlClasses);
+        string want = ecssLower(c);
+        for (int i = 0; i < parts.length; i++) {
+            if (ecssLower(parts[i]) == want) { return true; }
+        }
+        return false;
+    }
+
+    public void addStyleClass(string c) {
+        if (c == "") { return; }
+        if (this.hasStyleClass(c)) { return; }
+        if (this.ctlClasses == "") {
+            this.ctlClasses = c;
+        } else {
+            this.ctlClasses = this.ctlClasses + " " + c;
+        }
+        this.markDirty();
+    }
+
+    public void removeStyleClass(string c) {
+        string[] parts = ecssSplitList(this.ctlClasses);
+        string want = ecssLower(c);
+        string kept = "";
+        for (int i = 0; i < parts.length; i++) {
+            if (ecssLower(parts[i]) == want) { continue; }
+            if (kept != "") { kept = kept + " "; }
+            kept = kept + parts[i];
+        }
+        this.ctlClasses = kept;
+        this.markDirty();
+    }
+
+    public string styleType() {
+        if (this.ctlStyleType != "") { return this.ctlStyleType; }
+        return kindTypeName(this.kindTag);
+    }
+
+    public void setStyleType(string t) { this.ctlStyleType = t; }
+
+    // ---- Own (inline) style: beats sheet rules, loses to !important ----
+    // setStyleProperty("size", "200, 50") or setInlineStyle("size: 200, 50;
+    // color: red") from code; eml attributes land here too. Nothing moves
+    // until the tree is styled (applyStyleSheet / Ui.restyle()).
+    public Style ownStyle() { return this.ctlOwnStyle; }
+
+    public void setStyleProperty(string property, string value) {
+        this.ctlStyleSeq++;
+        this.ctlOwnStyle.offer(property, value, ecssWeightInline(), this.ctlStyleSeq);
+        this.markDirty();
+    }
+
+    public void setInlineStyle(string declarations) {
+        Style parsed = parseInlineStyle(declarations);
+        for (int i = 0; i < parsed.count(); i++) {
+            this.ctlStyleSeq++;
+            this.ctlOwnStyle.offer(parsed.nameAt(i), parsed.valueAt(i), parsed.weightAt(i), this.ctlStyleSeq);
+        }
+        this.markDirty();
+    }
+
+    public void clearInlineStyle() {
+        this.ctlOwnStyle = new Style();
+        this.markDirty();
+    }
+
+    // Flow: children without an explicit location stack in a column when
+    // the styled tree is laid out (an ecss `layout:` on this control wins).
+    // eml containers flow by default; code-built trees keep their own
+    // positions unless a sheet asks for a layout.
+    public bool flowChildren() { return this.ctlFlow; }
+
+    public void setFlowChildren(bool v) { this.ctlFlow = v; }
+
+    // ---- Colour overrides (ecss background / color / border-color) ----
+    // Each widget resolves its theme colours in draw() and hands them out
+    // through drawBg()/drawFg()/drawLine(); those pass through styleBg()/
+    // styleFg()/styleLine() here, so an override replaces the theme colour
+    // at paint time and clearColors() falls back to the live theme again.
+    public void setBackground(Color c) {
+        if (c == null) { return; }
+        this.ovBg = c;
+        this.ovHasBg = true;
+        this.markDirty();
+    }
+
+    public void setForeground(Color c) {
+        if (c == null) { return; }
+        this.ovFg = c;
+        this.ovHasFg = true;
+        this.markDirty();
+    }
+
+    public void setBorderColor(Color c) {
+        if (c == null) { return; }
+        this.ovLine = c;
+        this.ovHasLine = true;
+        this.markDirty();
+    }
+
+    public void clearColors() {
+        this.ovHasBg = false;
+        this.ovHasFg = false;
+        this.ovHasLine = false;
+        this.markDirty();
+    }
+
+    public bool hasBackground() { return this.ovHasBg; }
+
+    public bool hasForeground() { return this.ovHasFg; }
+
+    public bool hasBorderColor() { return this.ovHasLine; }
+
+    public Color styleBg(Color themed) {
+        if (this.ovHasBg) { return this.ovBg; }
+        return themed;
+    }
+
+    public Color styleFg(Color themed) {
+        if (this.ovHasFg) { return this.ovFg; }
+        return themed;
+    }
+
+    public Color styleLine(Color themed) {
+        if (this.ovHasLine) { return this.ovLine; }
+        return themed;
     }
 
     // Corner radius this control draws with. Resolution order: an override
@@ -54,13 +232,17 @@ class Control {
     // Pin this control's radius. 0 is a square corner; negative clamps to 0.
     // The draw emitters clamp the upper end to half the shorter side, so an
     // oversized value yields the roundest shape the rect allows.
-    public void setCornerRadius(int r) {
-        if (r < 0) { r = 0; }
-        this.radOverride = r;
+    public void setCornerRadius(int radius) {
+        if (radius < 0) { radius = 0; }
+        this.radOverride = radius;
+        this.markDirty();
     }
 
     // Drop the override and follow the look default again.
-    public void useDefaultCornerRadius() { this.radOverride = -1; }
+    public void useDefaultCornerRadius() {
+        this.radOverride = -1;
+        this.markDirty();
+    }
 
     // True when this control carries its own radius rather than the default.
     public bool hasCornerRadius() { return this.radOverride >= 0; }
@@ -76,42 +258,152 @@ class Control {
     public void setPosition(int x, int y) {
         this.cx = x;
         this.cy = y;
+        this.markDirty();
     }
 
-    public void setSize(int w, int h) {
-        if (w < 0) { w = 0; }
-        if (h < 0) { h = 0; }
-        this.cw = w;
-        this.ch = h;
+    public void setSize(int width, int height) {
+        if (width < 0) { width = 0; }
+        if (height < 0) { height = 0; }
+        this.cw = width;
+        this.ch = height;
+        this.markDirty();
     }
 
     public bool visible() { return this.visFlag; }
 
-    public void setVisible(bool v) { this.visFlag = v; }
+    public void setVisible(bool v) {
+        this.visFlag = v;
+        this.markDirty();
+    }
 
     public bool enabled() { return this.enFlag; }
 
-    public void setEnabled(bool v) { this.enFlag = v; }
+    public void setEnabled(bool v) {
+        this.enFlag = v;
+        this.markDirty();
+    }
+
+    // Scene tag: which concrete widget class this instance carries, for the
+    // retained-to-staged render step (stage.sr). Method dispatch in
+    // Silver is static on the receiver's compile-time class, and no `is`
+    // type test exists, so the tree walk cannot discriminate through
+    // Control-typed handles any other way. Each subclass constructor pins
+    // its own tag once via setControlKind(); the walk switches on
+    // controlKind() and downcasts with `as` (a no-op pointer retype, always
+    // exact because the tag is constructor-pinned and never rewritten).
+// 0 means a plain Control or unknown; tags 1..31 cover every
+// Control subclass in the bundle (see the kind list below).
+    public int controlKind() { return this.kindTag; }
+
+    public void setControlKind(int k) {
+        if (k < 0) { k = 0; }
+        this.kindTag = k;
+    }
 
     public void add(Control child) {
         if (child == null) { return; }
-        this.kids.push(child);
+        this.children.push(child);
+        this.markDirty();
+    }
+
+    // Detach without dirty-marking: the shared primitive behind remove().
+    // View.remove() reuses this, then re-syncs its scroll bar -- one
+    // filter implementation, no divergent copies.
+    public void detach(Control child) {
+        if (child == null) { return; }
+        Control[] kept = [];
+        for (int i = 0; i < this.children.length; i++) {
+            if (this.children[i] == child) { continue; }
+            kept.push(this.children[i]);
+        }
+        this.children = kept;
     }
 
     public void remove(Control child) {
         if (child == null) { return; }
-        Control[] kept = [];
-        for (int i = 0; i < this.kids.length; i++) {
-            if (this.kids[i] == child) { continue; }
-            kept.push(this.kids[i]);
-        }
-        this.kids = kept;
+        this.detach(child);
+        this.markDirty();
     }
 
-    public int childCount() { return this.kids.length; }
+    public int childCount() { return this.children.length; }
 
-    public Control childAt(int i) {
-        if (i < 0 || i >= this.kids.length) { return null; }
-        return this.kids[i];
+    public Control childAt(int index) {
+        if (index < 0 || index >= this.children.length) { return null; }
+        return this.children[index];
+    }
+
+    // ---- DOM dirty bit (frame-owner protocol) ----
+    // Every mutation above marks the tree dirty; the single frame owner
+    // (App, driven through GuiHost) rebuilds dirty trees once per
+    // frame and cleans them. A fresh control starts dirty so its first
+    // frame paints. Flags are plain bools, so teardown is trivially safe.
+    public bool isDirty() { return this.dirtyFlag; }
+
+    public void markDirty() { this.dirtyFlag = true; }
+
+    public void clean() { this.dirtyFlag = false; }
+
+    public bool isPinned() { return this.pinnedFlag; }
+
+    public void setPinned(bool v) { this.pinnedFlag = v; this.markDirty(); }
+
+    // True when this control or any descendant needs a rebuild.
+    public bool treeDirty() {
+        if (this.dirtyFlag) { return true; }
+        for (int i = 0; i < this.children.length; i++) {
+            Control child = this.children[i];
+            if (child != null) {
+                if (child.treeDirty()) { return true; }
+            }
+        }
+        return false;
+    }
+
+    // Clean this control and every descendant after the owner rebuilt them.
+    public void cleanTree() {
+        this.dirtyFlag = false;
+        for (int i = 0; i < this.children.length; i++) {
+            Control child = this.children[i];
+            if (child != null) {
+                child.cleanTree();
+            }
+        }
     }
 }
+
+// ---- Scene tags (one per Control subclass, bundle-wide) ----
+// Read-only int globals: constness by construction. Widget constructors
+// pin theirs via setControlKind(); the stage.sr scene walk reads
+// controlKind() and downcasts accordingly. Values are stable across
+// releases (persisted nowhere, but churn helps nobody).
+int kindBox = 1;
+int kindHLine = 2;
+int kindButton = 3;
+int kindLabel = 4;
+int kindTextBox = 5;
+int kindTextArea = 6;
+int kindCheckBox = 7;
+int kindRadioButton = 8;
+int kindToggleSwitch = 9;
+int kindSlider = 10;
+int kindProgressBar = 11;
+int kindListView = 12;
+int kindCheckListView = 13;
+int kindTreeView = 14;
+int kindTable = 15;
+int kindTabControl = 16;
+int kindTabView = 17;
+int kindDropDownMenu = 18;
+int kindDropDownSelector = 19;
+int kindColorPicker = 20;
+int kindDateTimePicker = 21;
+int kindImage = 22;
+int kindSVGView = 23;
+int kindPopup = 24;
+int kindTooltip = 25;
+int kindScrollBar = 26;
+int kindCanvas = 27;
+int kindClipboardCopy = 28;
+int kindTitleBar = 29;
+int kindView = 30;
+int kindSegmentedStrip = 31;

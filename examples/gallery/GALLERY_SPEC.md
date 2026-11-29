@@ -40,8 +40,8 @@ same 15 roles; a control never names a channel, it names a role.
 | `sf-border` | (220, 223, 228) | #DCDFE4 | outline of anything filled with `surface` or `surface-2` (almost every border in the design) |
 | `text` | (32, 32, 39) | #202027 | primary text |
 | `text-dim` | (111, 111, 120) | #6F6F78 | captions, hints, field labels, table headers, status bar, footer body |
-| `accent` | (10, 108, 214) | #0A6CD6 | primary fill: selection, slider fill, primary button, checked checkbox, logo dot, app icon |
-| `accent-hi` | (53, 137, 227) | #3589E3 | outline of anything filled with `accent`; top of the ImageView banner |
+| `accent` | (10, 108, 214) | #0A6CD6 | primary fill: selection, slider fill, primary button, logo dot, app icon; checked-checkbox tick |
+| `accent-hi` | (53, 137, 227) | #3589E3 | outline of anything filled with `accent`; checked-checkbox 2px outline; top of the ImageView banner |
 | `accent-ink` | (255, 255, 255) | #FFFFFF | text/glyphs on top of `accent` or `danger` |
 | `danger` | (245, 99, 89) | #F56359 | close traffic light, Delete button, invalid-field outline |
 | `warn` | (240, 180, 41) | #F0B429 | minimise traffic light, SVG triangle |
@@ -103,7 +103,7 @@ copied from the stylesheet alone. Pixels sampled (logical coords):
 | `ok` | (111, 110) traffic light 3 -> (43,184,77) | (111, 110) -> (56,196,94) |
 | `track` | (780, 1345) progress trough -> (208,209,216) | (780, 1345) -> (74,74,82) |
 | `code-bg` | (140, 2550) footer chip -> (231,233,237); chip outline (140, 2542) -> (211,214,219) | — |
-| `accent-ink` | white knob/checkmark on accent | same |
+| `accent-ink` | white knob on toggle, glyphs on `accent`/`danger` | same |
 
 `src/theme.sr` already stores all of these except `code-bg` (which equals
 `surface-2` in both themes) and the shadow parameters.
@@ -138,7 +138,7 @@ measures 35 px tall = 19.575 line + 14 padding + 2 border).
 
 | Size | Weight | Used for |
 |---|---|---|
-| 19 px | 400 | GuiFont card's specimen line ("Agile fox 0123456789") |
+| 19 px | 400 | Font card's specimen line ("Agile fox 0123456789") |
 | 14 px | 400 | body default; plain/link Label; view-pane `h3` |
 | 13.5 px | 600 | window title |
 | 13.5 px | 400 | buttons, text fields, list rows, checkbox/radio/toggle labels, dropdown field/rows |
@@ -193,7 +193,7 @@ marker (italic) and the formula value.
 | icon button | height 35.5, padding 6/10, 15 x 15 glyph |
 | text field / dropdown field / date field | height 35.5, padding 7/10 |
 | text area | min height 74 |
-| checkbox square | 19 x 19, r 6; tick is a 5 x 10 white L rotated 45 deg, 2.5 px stroke |
+| checkbox square | 19 x 19, r 6; unchecked FILL `surface-2` STROKE `sf-border`; checked same fill with 2px `accent-hi` outline; tick is the classic asymmetric `accent` check A(4,8)->elbow(7,13)->C(14,4), thin 2 px bars with square terminals (each bar offset perpendicular to its own direction) |
 | radio dot | 19 x 19 circle; selected inner disc inset 4 |
 | toggle pill | 46 x 27, r pill; knob 21 dia. at inset 2 (left 2 off, left 21 on) |
 | slider strip | 26 tall; track 6 tall at y offset 10; thumb 20 dia. centred on y offset 13 |
@@ -347,8 +347,8 @@ with a 12-px gap below it.
 
 ### Row 1 (y 296 .. 605, height set by card 1)
 
-#### Card 1 — GuiColor (col 1)
-* Title: `GuiColor` + ` + ` + chip `rgb()` + ` / ` + chip `rgba()`
+#### Card 1 — Color (col 1)
+* Title: `Color` + ` + ` + chip `rgb()` + ` / ` + chip `rgba()`
 * Subtitle: `color.sr — borders are a lighter shade of their own fill (S5).`
 * Six swatch rows, 10 px apart, each: 30 x 22 r 6 FILL <sample> STROKE
   `sf-border`; 10 px gap; TEXT role name 12.5 px `text`; 10 px gap; `code` chip.
@@ -367,8 +367,8 @@ with a 12-px gap below it.
 * Hint (12 px `text-dim`, wraps to 2 lines):
   `Draw sites read ` + chip `currentTheme()` + ` — never hardcoded RGB literals.`
 
-#### Card 2 — GuiFont (col 2)
-* Title: `GuiFont` + chip `("SF Pro", 13)`
+#### Card 2 — Font (col 2)
+* Title: `Font` + chip `("SF Pro", 13)`
 * Subtitle: `font.sr — bold / italic flags, sized typeface runs.`
 * Stack, 10 px apart:
   1. TEXT `Agile fox 0123456789` 19 px colour `text`
@@ -377,8 +377,8 @@ with a 12-px gap below it.
   3. TEXT `12px secondary / caption — ` 12 px `text-dim` + chip `setBold()` + ` · ` + chip `setItalic()`
 * Blank tail down to y 605.
 
-#### Card 3 — GuiTheme (col 3)
-* Title: `GuiTheme` + ` Dark / Light`
+#### Card 3 — Theme (col 3)
+* Title: `Theme` + ` Dark / Light`
 * Subtitle: `theme.sr — ` + chip `themeDark()` + ` · ` + chip `themeLight()` + ` · ` + chip `setTheme()` + `.` (wraps to 2 lines)
 * Row (8 px gap): default button `Light`, default button `Dark`
 * Hint: `Same pixels everywhere: metrics come from theme data, no per-frame OS queries.` (2 lines)
@@ -409,8 +409,8 @@ with a 12-px gap below it.
      the content width, with 10 px of space above and below.
 * Blank tail.
 
-#### Card 5 — GuiButton / ClipboardCopyControl (col 2)
-* Title: `GuiButton` + ` · ` + `ClipboardCopyControl`
+#### Card 5 — Button / ClipboardCopyControl (col 2)
+* Title: `Button` + ` · ` + `ClipboardCopyControl`
 * Subtitle: `button.sr · clipboard.sr — ` + chip `onClick` + ` / one-shot ` + chip `copy()` + ` + ` + chip `onCopy` + `.` (2 lines)
 * **Button row**, gap 8, wraps to two lines (three buttons then one):
   * `Click Me` — FILL `accent`, STROKE `accent-hi`, TEXT `accent-ink`
@@ -453,8 +453,8 @@ with a 12-px gap below it.
 * Title: `CheckBox` + ` · ` + `RadioButton` + ` · ` + `ToggleSwitch`
 * Subtitle: `toggle.sr — custom div builds (no native inputs); handlers read ` + chip `checked()` + ` / ` + chip `selected()` + ` / ` + chip `on()` + `.` (2 lines)
 * Stack, 10 px apart:
-  1. Checkbox **checked**, box x 86..105 y 1179..1198: FILL `accent`,
-     STROKE `accent-hi`, r 6, white tick; 10 px gap; TEXT
+  1. Checkbox **checked**, box x 86..105 y 1179..1198: FILL `surface-2`,
+     STROKE `accent-hi` 2px, r 6, `accent` tick; 10 px gap; TEXT
      `Enable notifications ` 13.5 px + chip `onChange`
   2. Checkbox **unchecked**: FILL `surface-2`, STROKE `sf-border`;
      TEXT `Launch at login`
@@ -596,8 +596,8 @@ FILL `surface`, clipped corners.
      horizontal rule 3 px below the top edge).
      Hint: `value(): 2026-09-07T09:41`.
 
-#### Card 13 — GuiImageView / SVGView (col 3)
-* Title: `GuiImageView` + ` · ` + `SVGView` + ` (flat subset)`
+#### Card 13 — Image / SVGView (col 3)
+* Title: `Image` + ` · ` + `SVGView` + ` (flat subset)`
 * Subtitle: `image.sr — textured quad vs flat paths/shapes, no filters or animation.` (2 lines)
 * Stack, 10 px apart:
   1. **ImageView** y 2005 .. 2115, full content width (x 857..1194),
@@ -644,19 +644,19 @@ cannot express what the reference shows. `NONE` = no S6 class at all.
 | 3 | `File`/`Edit`/`View`/`Window` menus + drop panels | `DropDownMenu` | PARTIAL — no accelerator column, no separators |
 | 4 | Menu-bar status cluster (`Wi-Fi`, `100%`, `09:41`) | — | NONE |
 | 5 | Battery pictogram | — | NONE |
-| 6 | Window frame + shadow | `GuiWindow` | PARTIAL — no shadow primitive |
+| 6 | Window frame + shadow | `Window` | PARTIAL — no shadow primitive |
 | 7 | Title bar, traffic lights, centred title, min/max/close | `TitleBar` (+ `TITLE_ALIGN_*`) | OK |
 | 8 | Title-bar app icon (rounded square + letter) | `TitleBar.setIcon` | PARTIAL — takes a path, not a letter/tint |
 | 9 | Segmented switchers (View / Theme / Radius / Title) | — (nearest: `TabControl`) | NONE as a control |
 | 10 | Toolbar group labels | `Label` | PARTIAL — fixed 14 px, no `text-dim` role |
-| 11 | View-pane strip + swapping panes | `GuiView` + `GuiWindow.showView` | OK |
+| 11 | View-pane strip + swapping panes | `View` + `Window.showView` | OK |
 | 12 | Card container | `Box` | OK |
 | 13 | Card title (mixed weight runs) | `Label` | PARTIAL — one weight, one size per Label |
 | 14 | Card subtitle / hint (wrapping, dim) | `Label` | PARTIAL — no wrapping, no size/colour control |
 | 15 | Inline `code` chip inside a sentence | — | NONE |
 | 16 | Colour sample swatch (30x22 r6) | `Box` | OK |
-| 17 | Type specimen 19 px / bold / italic | `Label` + `GuiFont` | PARTIAL — no control accepts a `GuiFont` |
-| 18 | Buttons: default / primary / danger / disabled | `GuiButton` | OK (`src/button.sr` adds `setKind`; S6 does not list it) |
+| 17 | Type specimen 19 px / bold / italic | `Label` + `Font` | PARTIAL — no control accepts a `Font` |
+| 18 | Buttons: default / primary / danger / disabled | `Button` | OK (`src/button.sr` adds `setKind`; S6 does not list it) |
 | 19 | Icon-only copy button + field | `ClipboardCopyControl` | OK (`src/clipboard.sr` draws the sheet glyph) |
 | 20 | Box demo | `Box` | OK |
 | 21 | Plain label / link label | `Label` | OK |
@@ -687,7 +687,7 @@ cannot express what the reference shows. `NONE` = no S6 class at all.
 | 46 | Colour popup: SV square + hue slider + hex + Done | `ColorPicker` | PARTIAL — needs 2-D and rainbow gradients |
 | 47 | Date field + calendar pictogram | `DateTimePicker` | OK |
 | 48 | Calendar popup (month grid, dim days, today ring, time steppers) | `DateTimePicker` | OK (`src/picker.sr`) |
-| 49 | ImageView banner + caption | `GuiImageView` | PARTIAL — gradient approximated by solid bands |
+| 49 | ImageView banner + caption | `Image` | PARTIAL — gradient approximated by solid bands |
 | 50 | SVGView flat shapes | `SVGView` | OK |
 | 51 | Popup modal | `Popup` | OK |
 | 52 | Toast | `Popup.showToast` | OK |
@@ -695,7 +695,7 @@ cannot express what the reference shows. `NONE` = no S6 class at all.
 | 54 | Dotted-underline tooltip trigger | `Label` | PARTIAL — no dotted underline style |
 | 55 | Footer strip | `Box` + `Label` | PARTIAL — same rich-text problem as #14/#15 |
 | 56 | Drop shadows under floating surfaces | — | NONE |
-| 57 | Focus rings | metrics exist (`GUI_FOCUS_WIDTH`) | OK |
+| 57 | Focus rings | metrics exist (`FOCUS_WIDTH`) | OK |
 
 ---
 
@@ -784,25 +784,25 @@ Every literal string in the reference, grouped by owner. `·` is U+00B7,
 `Radius`: `0` `4` `8` `10` `16` · `Title`: `Left` `Center` `Right`
 
 **View panes**
-* Home (active) — `Home ` `GuiView(0, 0, 800, 600)` ` — ` `win.showView(home)`;
-  body: `Control base (` `control.sr` `): x/y/width/height, visible, enabled, parent/children. ` `GuiApp.run()` ` pumps frames; ` `detectSystemTheme()` ` runs once at start, then everything is data-driven.`
+* Home (active) — `Home ` `View(0, 0, 800, 600)` ` — ` `win.showView(home)`;
+  body: `Control base (` `control.sr` `): x/y/width/height, visible, enabled, parent/children. ` `App.run()` ` pumps frames; ` `detectSystemTheme()` ` runs once at start, then everything is data-driven.`
 * Settings — `Settings — state belongs to the view, switching back restores it`;
   body: `Views never own surfaces. Pick a theme or radius above, flip to Home, flip back: the panes keep their state.`
 * About — `About — one bundle ` `build/gui.qs` `, module ` `gui`;
   body: `Consumers write ` `import * from gui;` ` All pixels are vulkan.qs draws; no OS-native button, edit, list or dialog is ever instantiated.`
 
-**Card 1 GuiColor** — `GuiColor` `rgb()` `rgba()` ·
+**Card 1 Color** — `Color` `rgb()` `rgba()` ·
 `color.sr — borders are a lighter shade of their own fill (S5).` ·
 `background` `#EFF1F4` · `foreground` `#202027` · `accent` `#0A6CD6` ·
 `surface` `#FFFFFF` · `border` `#3C3C44` `on dark` · `textDim` `#6F6F78` ·
 `Draw sites read ` `currentTheme()` ` — never hardcoded RGB literals.`
 
-**Card 2 GuiFont** — `GuiFont` `("SF Pro", 13)` ·
+**Card 2 Font** — `Font` `("SF Pro", 13)` ·
 `font.sr — bold / italic flags, sized typeface runs.` ·
 `Agile fox 0123456789` · `Bold semibold title` ` · ` `italic emphasis` ·
 `12px secondary / caption — ` `setBold()` ` · ` `setItalic()`
 
-**Card 3 GuiTheme** — `GuiTheme` ` Dark / Light` ·
+**Card 3 Theme** — `Theme` ` Dark / Light` ·
 `theme.sr — ` `themeDark()` ` · ` `themeLight()` ` · ` `setTheme()` `.` ·
 `Light` · `Dark` ·
 `Same pixels everywhere: metrics come from theme data, no per-frame OS queries.`
@@ -813,7 +813,7 @@ Every literal string in the reference, grouped by owner. `·` is U+00B7,
 `Plain label text` · `Link label (onLinkOpen)` ·
 `Canvas ` `onDraw` ` handler re-issues vulkan.qs draws. ` `HorizontalLine` ` below is a sharp 1-px element:`
 
-**Card 5 GuiButton/Clipboard** — `GuiButton` `ClipboardCopyControl` ·
+**Card 5 Button/Clipboard** — `Button` `ClipboardCopyControl` ·
 `button.sr · clipboard.sr — ` `onClick` ` / one-shot ` `copy()` ` + ` `onCopy` `.` ·
 `Click Me` · `Cancel` · `Delete` · `Disabled` ·
 `Clipboard: one-shot copy, no monitoring.` · `hello silver 🦊` ·
@@ -877,7 +877,7 @@ preset labels `Preset blue` `Preset orange` `Preset green` `Preset purple` ·
 month names `January`…`December`, short months `Jan`…`Dec`,
 weekday shorts `Sun`…`Sat`
 
-**Card 13 Media** — `GuiImageView` ` · ` `SVGView` ` (flat subset)` ·
+**Card 13 Media** — `Image` ` · ` `SVGView` ` (flat subset)` ·
 `image.sr — textured quad vs flat paths/shapes, no filters or animation.` ·
 `wallpaper.png — textured quad` · `SVGView flat shapes` (accessible name)
 
@@ -910,16 +910,16 @@ implementer should read first.
    a *later* milestone. Without it, every card subtitle, hint, view-pane
    body and the footer are unbuildable as shown.
 2. **Text metrics on a Label.** `Label.textSize()` is hard-wired to
-   `GUI_FONT_SIZE` (14). The gallery needs 10.5, 11, 11.5, 12, 12.5, 13,
+   `FONT_SIZE` (14). The gallery needs 10.5, 11, 11.5, 12, 12.5, 13,
    13.5, 14 and 19 px, in `text` or `text-dim`, at weights 400/600/700
-   and in italic. `GuiFont` exists but **no control accepts one** — there
+   and in italic. `Font` exists but **no control accepts one** — there
    is no `setFont`, no `setTextSize`, no `setTextColor` anywhere in
    `src/*.sr`. This is the single largest blocker.
 3. **Word wrapping.** Card subtitles, hints, the Box demo, the footer and
    the tab page all wrap to 2-3 lines at their measured widths. `Label`
    is a single 200x20 run with no wrapping and no multi-line height.
 4. **No monospace family.** `font.sr` defines only
-   `GUI_FONT_FAMILY = "System"`. The chips, the sheet name box, the `fx`
+   `FONT_FAMILY = "System"`. The chips, the sheet name box, the `fx`
    marker and the formula value all need a mono face; `fx` additionally
    needs italic.
 5. **No gradient emitter.** `src/image.sr` says so explicitly. Three
@@ -991,6 +991,6 @@ implementer should read first.
     Everything else in section 1 is already there. `code-bg` can alias
     `surface2()` in both themes; the shadow needs three new numbers.
 21. **`radius-pill` is missing from the metric constants.**
-    `GUI_CORNER_RADIUS`, `GUI_RADIUS_WINDOW` and `GUI_RADIUS_CARD` exist;
+    `CORNER_RADIUS`, `RADIUS_WINDOW` and `RADIUS_CARD` exist;
     the pill radius (toggle, slider track, progress bar, toast, hue
     slider) does not.

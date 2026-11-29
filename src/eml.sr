@@ -1,0 +1,446 @@
+mod export gui;
+
+// eml.sr -- EML markup: EmlNode tree + EmlDocument parser.
+//
+// EML describes a control tree the way the code would build it:
+//
+//   Window (Logic = "app.sr", StyleSheet = "app.ecss", Title = "Demo") {
+//       Button (OnClick = "Clicked", Text = "Go", Class = "X");
+//       ProgressBar (Name = "ProgressBar1", Width = 200, Height = 8);
+//       ListView (Name = "Files") { Item (Text = "a.txt"); Item (Text = "b.txt"); }
+//   }
+//
+// Grammar (whitespace and // or /* */ comments anywhere between tokens):
+//   document  := element*
+//   element   := Type [ "(" attribute ("," attribute)* [","] ")" ]
+//                ( ";" | "{" element* "}" | nothing )
+//   attribute := Name [ "=" value ]       a bare Name means "true"
+//   value     := "text" | 'text' | word   (numbers, 50%, true, hover, ...)
+//
+// Type and attribute names are case-insensitive. This file only parses;
+// ui.sr turns the tree into controls. Errors never stop the parse: each
+// is recorded as "line N: message" and parsing resumes at the next
+// element, so one typo cannot blank a whole window.
+
+class EmlNode {
+    private string nType;
+    private int nLine;
+    private string[] aNames;
+    private string[] aValues;
+    private int[] aBare;
+    private EmlNode[] kids;
+
+    construct(string type, int line) {
+        this.nType = type;
+        this.nLine = line;
+        this.aNames = [];
+        this.aValues = [];
+        this.aBare = [];
+        this.kids = [];
+    }
+
+    public string type() { return this.nType; }
+
+    // Lower-case type for whole-string checks ("button", "progressbar").
+    public string kindName() { return ecssLower(this.nType); }
+
+    public int line() { return this.nLine; }
+
+    public int attrCount() { return this.aNames.length; }
+
+    public string attrNameAt(int i) {
+        if (i < 0 || i >= this.aNames.length) { return ""; }
+        return this.aNames[i];
+    }
+
+    public string attrValueAt(int i) {
+        if (i < 0 || i >= this.aValues.length) { return ""; }
+        return this.aValues[i];
+    }
+
+    public bool attrBareAt(int i) {
+        if (i < 0 || i >= this.aBare.length) { return false; }
+        return this.aBare[i] == 1;
+    }
+
+    public void addAttr(string name, string value, bool bare) {
+        this.aNames.push(name);
+        this.aValues.push(value);
+        if (bare) {
+            this.aBare.push(1);
+        } else {
+            this.aBare.push(0);
+        }
+    }
+
+    public int attrIndex(string name) {
+        string want = ecssLower(name);
+        for (int i = 0; i < this.aNames.length; i++) {
+            if (ecssLower(this.aNames[i]) == want) { return i; }
+        }
+        return -1;
+    }
+
+    public bool has(string name) { return this.attrIndex(name) >= 0; }
+
+    public string attr(string name) {
+        int at = this.attrIndex(name);
+        if (at < 0) { return ""; }
+        return this.aValues[at];
+    }
+
+    public string attrOr(string name, string fallback) {
+        int at = this.attrIndex(name);
+        if (at < 0) { return fallback; }
+        return this.aValues[at];
+    }
+
+    public int attrInt(string name, int fallback) {
+        int at = this.attrIndex(name);
+        if (at < 0) { return fallback; }
+        return ecssToInt(this.aValues[at], fallback);
+    }
+
+    public bool attrFlag(string name, bool fallback) {
+        int at = this.attrIndex(name);
+        if (at < 0) { return fallback; }
+        if (this.aBare[at] == 1) { return true; }
+        string v = ecssLower(this.aValues[at]);
+        if (v == "true" || v == "yes" || v == "on" || v == "1") { return true; }
+        if (v == "false" || v == "no" || v == "off" || v == "0") { return false; }
+        return fallback;
+    }
+
+    public int childCount() { return this.kids.length; }
+
+    public EmlNode childAt(int i) {
+        if (i < 0 || i >= this.kids.length) { return null; }
+        return this.kids[i];
+    }
+
+    public void addChild(EmlNode n) {
+        if (n == null) { return; }
+        this.kids.push(n);
+    }
+}
+
+class EmlDocument {
+    private EmlNode[] roots;
+    private string[] problems;
+    private string src;
+    private int pos;
+    private int len;
+    private int line;
+
+    construct() {
+        this.roots = [];
+        this.problems = [];
+        this.src = "";
+        this.pos = 0;
+        this.len = 0;
+        this.line = 1;
+    }
+
+    public int rootCount() { return this.roots.length; }
+
+    public EmlNode rootAt(int i) {
+        if (i < 0 || i >= this.roots.length) { return null; }
+        return this.roots[i];
+    }
+
+    public bool ok() { return this.problems.length == 0; }
+
+    public int errorCount() { return this.problems.length; }
+
+    public string errorAt(int i) {
+        if (i < 0 || i >= this.problems.length) { return ""; }
+        return this.problems[i];
+    }
+
+    public void report(int atLine, string message) {
+        this.problems.push("line " + atLine + ": " + message);
+    }
+
+    public bool parse(string text) {
+        int before = this.problems.length;
+        this.src = text;
+        this.pos = 0;
+        this.len = text.length;
+        this.line = 1;
+        while (true) {
+            this.skipTrivia();
+            if (this.pos >= this.len) { break; }
+            string c = this.peek();
+            if (c == "}" || c == ";" || c == ",") {
+                if (c == "}") { this.report(this.line, "unexpected '}'"); }
+                this.pos++;
+                continue;
+            }
+            EmlNode n = this.element();
+            if (n != null) { this.roots.push(n); }
+        }
+        return this.problems.length == before;
+    }
+
+    // ---- scanner ----
+
+    string peek() {
+        string s = this.src;
+        string c = s[this.pos];
+        return c;
+    }
+
+    string peekAt(int i) {
+        if (i >= this.len) { return ""; }
+        string s = this.src;
+        string c = s[i];
+        return c;
+    }
+
+    void skipTrivia() {
+        while (this.pos < this.len) {
+            string c = this.peek();
+            if (c == "\n") {
+                this.line++;
+                this.pos++;
+                continue;
+            }
+            if (ecssIsSpace(c)) {
+                this.pos++;
+                continue;
+            }
+            if (c == "/") {
+                string nx = this.peekAt(this.pos + 1);
+                if (nx == "/") {
+                    while (this.pos < this.len) {
+                        string d = this.peek();
+                        if (d == "\n") { break; }
+                        this.pos++;
+                    }
+                    continue;
+                }
+                if (nx == "*") {
+                    this.pos += 2;
+                    bool closed = false;
+                    while (this.pos < this.len) {
+                        string e = this.peek();
+                        if (e == "\n") { this.line++; }
+                        if (e == "*") {
+                            if (this.peekAt(this.pos + 1) == "/") {
+                                this.pos += 2;
+                                closed = true;
+                                break;
+                            }
+                        }
+                        this.pos++;
+                    }
+                    if (closed == false) { this.report(this.line, "unclosed /* comment"); }
+                    continue;
+                }
+            }
+            return;
+        }
+    }
+
+    // A word: identifier characters plus . % # + - (numbers, 50%, #fff).
+    string word() {
+        int start = this.pos;
+        while (this.pos < this.len) {
+            string c = this.peek();
+            bool part = ecssIsIdentChar(c);
+            if (c == "." || c == "%" || c == "#" || c == "+") { part = true; }
+            if (part == false) { break; }
+            this.pos++;
+        }
+        string s = this.src;
+        return s[start..this.pos];
+    }
+
+    // Quoted text with \" \' \\ \n \t escapes; the opening quote is current.
+    string quoted() {
+        string q = this.peek();
+        int startLine = this.line;
+        this.pos++;
+        string out = "";
+        int segStart = this.pos;
+        string s = this.src;
+        while (this.pos < this.len) {
+            string c = this.peek();
+            if (c == "\n") { this.line++; }
+            if (c == "\\") {
+                out = out + s[segStart..this.pos];
+                string e = this.peekAt(this.pos + 1);
+                if (e == "n") {
+                    out = out + "\n";
+                } else {
+                    if (e == "t") {
+                        out = out + "\t";
+                    } else {
+                        out = out + e;
+                    }
+                }
+                this.pos += 2;
+                segStart = this.pos;
+                continue;
+            }
+            if (c == q) {
+                out = out + s[segStart..this.pos];
+                this.pos++;
+                return out;
+            }
+            this.pos++;
+        }
+        this.report(startLine, "unclosed string");
+        return out + s[segStart..this.len];
+    }
+
+    // Skips to just past the next ';' or '}' at depth 0 (error recovery).
+    void recover() {
+        int depth = 0;
+        while (this.pos < this.len) {
+            string c = this.peek();
+            if (c == "\n") { this.line++; }
+            if (c == "\"" || c == "'") {
+                this.quoted();
+                continue;
+            }
+            this.pos++;
+            if (c == "{") { depth++; }
+            if (c == "}") {
+                if (depth == 0) { return; }
+                depth--;
+                if (depth == 0) { return; }
+            }
+            if (c == ";") {
+                if (depth == 0) { return; }
+            }
+        }
+    }
+
+    // ---- grammar ----
+
+    EmlNode element() {
+        int atLine = this.line;
+        string type = this.word();
+        if (type == "") {
+            string bad = this.peek();
+            this.report(atLine, "expected an element name but found '" + bad + "'");
+            this.pos++;
+            this.recover();
+            return null;
+        }
+        EmlNode node = new EmlNode(type, atLine);
+        this.skipTrivia();
+        if (this.pos < this.len) {
+            if (this.peek() == "(") {
+                this.pos++;
+                if (this.attributes(node) == false) {
+                    this.recover();
+                    return node;
+                }
+                this.skipTrivia();
+            }
+        }
+        if (this.pos >= this.len) { return node; }
+        string c = this.peek();
+        if (c == ";") {
+            this.pos++;
+            return node;
+        }
+        if (c == "{") {
+            this.pos++;
+            this.children(node);
+        }
+        return node;
+    }
+
+    void children(EmlNode parent) {
+        int openLine = this.line;
+        while (true) {
+            this.skipTrivia();
+            if (this.pos >= this.len) {
+                this.report(openLine, "missing '}' for " + parent.type());
+                return;
+            }
+            string c = this.peek();
+            if (c == "}") {
+                this.pos++;
+                return;
+            }
+            if (c == ";" || c == ",") {
+                this.pos++;
+                continue;
+            }
+            EmlNode kid = this.element();
+            if (kid != null) { parent.addChild(kid); }
+        }
+    }
+
+    // Reads attributes up to and including ')'. False on a fatal error
+    // (the caller resynchronises with recover()).
+    bool attributes(EmlNode node) {
+        while (true) {
+            this.skipTrivia();
+            if (this.pos >= this.len) {
+                this.report(node.line(), "missing ')' for " + node.type());
+                return false;
+            }
+            string c = this.peek();
+            if (c == ")") {
+                this.pos++;
+                return true;
+            }
+            if (c == "," || c == ";") {
+                this.pos++;
+                continue;
+            }
+            int atLine = this.line;
+            string name = this.word();
+            if (name == "") {
+                this.report(atLine, "expected an attribute name in " + node.type() + " but found '" + c + "'");
+                return false;
+            }
+            this.skipTrivia();
+            if (this.pos < this.len) {
+                if (this.peek() == "=") {
+                    this.pos++;
+                    this.skipTrivia();
+                    if (this.pos >= this.len) {
+                        this.report(atLine, "missing value for " + name);
+                        return false;
+                    }
+                    string v0 = this.peek();
+                    if (v0 == "\"" || v0 == "'") {
+                        node.addAttr(name, this.quoted(), false);
+                        continue;
+                    }
+                    string w = this.word();
+                    if (w == "") {
+                        this.report(atLine, "missing value for " + name);
+                        return false;
+                    }
+                    node.addAttr(name, w, false);
+                    continue;
+                }
+            }
+            node.addAttr(name, "true", true);
+        }
+        return false;
+    }
+}
+
+public EmlDocument parseEml(string text) {
+    EmlDocument doc = new EmlDocument();
+    doc.parse(text);
+    return doc;
+}
+
+public EmlDocument loadEml(string path) {
+    EmlDocument doc = new EmlDocument();
+    if (ecssFileExists(path) == false) {
+        doc.report(0, "cannot read '" + path + "'");
+        return doc;
+    }
+    doc.parse(ecssReadFile(path));
+    return doc;
+}

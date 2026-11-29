@@ -1,0 +1,294 @@
+import * from vulkan;
+import * from ecss;
+import * from gui;
+
+// eml_test -- headless checks for the EML runtime + ecss bridge in gui.qs.
+// No window opens (GuiHost only registers int handles; nothing is
+// pumped). Run from this folder: build/eml_test.exe  (exit 0 = all passed)
+
+int[] tally = [0, 0];
+// Handler hit counters: 0 Clicked, 1 Stopped, 2 Agreed, 3 NewFile, 4 Quit,
+// 5 Undo, 6 TabChanged, 7 Loaded, 8 Tick, 9 FunctionName
+int[] hits = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+void check(string label, bool cond) {
+    if (cond) {
+        tally[0]++;
+        return;
+    }
+    tally[1]++;
+    printline("FAIL " + label);
+}
+
+void checkInt(string label, int got, int want) {
+    if (got == want) {
+        tally[0]++;
+        return;
+    }
+    tally[1]++;
+    printline("FAIL " + label + " got " + got + " want " + want);
+}
+
+void checkEq(string label, string got, string want) {
+    if (got == want) {
+        tally[0]++;
+        return;
+    }
+    tally[1]++;
+    printline("FAIL " + label + " got [" + got + "] want [" + want + "]");
+}
+
+void checkRect(string label, Control c, int x, int y, int w, int h) {
+    if (c == null) {
+        tally[1]++;
+        printline("FAIL " + label + " control missing");
+        return;
+    }
+    checkInt(label + " x", c.x(), x);
+    checkInt(label + " y", c.y(), y);
+    checkInt(label + " w", c.width(), w);
+    checkInt(label + " h", c.height(), h);
+}
+
+void dump(Ui ui) {
+    if (ui.ok()) { return; }
+    printline(ui.report());
+}
+
+void testParser() {
+    EmlDocument d = parseEml("Window (Title = \"A \\\"q\\\"\", W = 5) {\n  // note\n  Button (Text = 'x', Flag);\n  /* block */ Label;\n  Box { Button; }\n}\n");
+    check("parse ok", d.ok());
+    checkInt("parse roots", d.rootCount(), 1);
+    EmlNode w = d.rootAt(0);
+    checkEq("parse type", w.kindName(), "window");
+    checkEq("parse quoted", w.attr("title"), "A \"q\"");
+    checkInt("parse int", w.attrInt("w", 0), 5);
+    checkInt("parse kids", w.childCount(), 3);
+    EmlNode b = w.childAt(0);
+    checkEq("parse single", b.attr("Text"), "x");
+    check("parse bare", b.attrFlag("flag", false));
+    check("parse bare flag", b.attrBareAt(1));
+    checkInt("parse nested", w.childAt(2).childCount(), 1);
+    checkInt("parse line", w.childAt(1).line(), 4);
+
+    EmlDocument bad = parseEml("Window {\n  Button (Text = \"a\" ;\n  Label (Text = \"b\");\n");
+    check("bad has errors", bad.errorCount() >= 2);
+    for (int i = 0; i < bad.errorCount(); i++) { printline("  expected: " + bad.errorAt(i)); }
+    check("bad keeps window", bad.rootCount() == 1);
+}
+
+void testSpecExample() {
+    Ui ui = loadUi("data/spec.eml");
+    dump(ui);
+    check("spec ok", ui.ok());
+    checkEq("spec logic", ui.logic(), "filename.sr");
+    checkEq("spec sheet", ui.styleSheetPath(), "spec.ecss");
+    checkInt("spec size w", ui.width(), 800);
+    View v = ui.view();
+    check("spec view", v != null);
+    checkInt("spec children", v.childCount(), 2);
+    Control btn = v.childAt(0);
+    checkInt("spec button kind", btn.controlKind(), kindButton);
+    Button b = btn as Button;
+    checkEq("spec bare text", b.text(), "");
+    check("spec class", btn.hasStyleClass("X"));
+    checkRect("spec .X", btn, 0, 0, 200, 500);
+    ProgressBar pb = ui.progressBar("ProgressBar1");
+    check("spec named", pb != null);
+    checkRect("spec bar", pb, 16, 16, 200, 500);
+    checkInt("spec bindings", ui.bindingCount(), 1);
+    checkInt("spec unbound", ui.unboundCount(), 1);
+    checkInt("spec on", ui.on("FunctionName", (void () { hits[9]++; })), 1);
+    b.click();
+    checkInt("spec click", hits[9], 1);
+    checkInt("spec unbound after", ui.unboundCount(), 0);
+    ui.destroy();
+}
+
+void bindAll(Ui ui) {
+    ui.on("Clicked", (void () { hits[0]++; }));
+    ui.on("Stopped", (void () { hits[1]++; }));
+    ui.on("Agreed", (void () { hits[2]++; }));
+    ui.on("NewFile", (void () { hits[3]++; }));
+    ui.on("Quit", (void () { hits[4]++; }));
+    ui.on("Undo", (void () { hits[5]++; }));
+    ui.on("TabChanged", (void () { hits[6]++; }));
+    ui.on("Loaded", (void () { hits[7]++; }));
+    ui.on("Tick", (void () { hits[8]++; }));
+}
+
+void testApp() {
+    Ui ui = loadUi("data/app.eml");
+    dump(ui);
+    check("app ok", ui.ok());
+    checkEq("app title", ui.title(), "EML Test");
+    checkInt("app w", ui.width(), 640);
+    checkInt("app h", ui.height(), 480);
+    checkEq("app window title", ui.window().title(), "EML Test");
+    checkInt("app pages", ui.pageCount(), 1);
+    checkInt("app named", ui.namedCount(), 13);
+
+    // layout: Window padding 20, gap 6, column flow
+    checkRect("menu", ui.find("Menu"), 20, 20, 600, 32);
+    checkRect("status", ui.find("Status"), 20, 58, 5 * 14 * 6 / 10 + 8, 20);
+    checkRect("row", ui.find("Row"), 20, 84, 600, 48);
+    checkRect("go", ui.find("Go"), 24, 88, 120, 40);
+    int stopW = 18 * 14 * 6 / 10 + 32;
+    checkRect("stop", ui.find("Stop"), 154, 88, stopW, 40);
+    checkInt("agree x", ui.find("Agree").x(), 154 + stopW + 10);
+    checkRect("bar", ui.find("Bar"), 20, 138, 600, 10);
+    checkRect("files", ui.find("Files"), 20, 154, 220, 160);
+    checkRect("tabs", ui.find("Tabs"), 20, 320, 300, 32);
+    checkRect("grid", ui.find("Grid"), 20, 358, 400, 200);
+    checkRect("search", ui.find("Search"), 20, 564, 300, 36);
+    checkRect("vol absolute", ui.find("Vol"), 500, 400, 200, 26);
+
+    // content + look
+    Label status = ui.label("Status");
+    checkEq("status text", status.text(), "Ready");
+    check("status bold", status.isBold());
+    checkInt("status color", status.drawFg().r(), 128);
+    Button go = ui.button("Go");
+    checkEq("go kind", go.kind(), "primary");
+    Button stop = ui.button("Stop");
+    check("stop disabled", stop.enabled() == false);
+    checkInt("stop border red", stop.drawLine().r(), 232);
+    CheckBox agree = ui.checkBox("Agree");
+    check("agree checked", agree.checked());
+    checkInt("agree accent", agree.drawFg().b(), 215);
+    ProgressBar bar = ui.progressBar("Bar");
+    checkInt("bar max", bar.maximum(), 200);
+    checkInt("bar attr beats sheet", bar.value(), 30);
+    checkInt("files items", ui.listView("Files").itemCount(), 3);
+    checkInt("tabs", ui.tabControl("Tabs").tabCount(), 2);
+    checkInt("grid rows", ui.table("Grid").rowCount(), 1);
+    checkInt("grid cols", ui.table("Grid").colCount(), 2);
+    TextBox search = ui.textBox("Search");
+    checkEq("search kind", search.kind(), "email");
+    checkEq("search text", search.text(), "x@y.z");
+    checkInt("search bg", search.drawBg().b(), 48);
+    checkInt("slider value", ui.slider("Vol").value(), 4);
+    check("typed miss", ui.button("Status") == null);
+    check("find miss", ui.find("Nope") == null);
+
+    // bindings
+    checkInt("bindings", ui.bindingCount(), 9);
+    checkInt("handler names", ui.handlerNames().length, 9);
+    bindAll(ui);
+    checkInt("all bound", ui.unboundCount(), 0);
+    go.click();
+    go.click();
+    checkInt("clicked", hits[0], 2);
+    stop.click();
+    checkInt("disabled no click", hits[1], 0);
+    ui.tabControl("Tabs").setActiveTab(1);
+    checkInt("tab change", hits[6], 1);
+    DropDownMenu menu = ui.dropDownMenu("Menu");
+    menu.pressItem(0, 0);
+    checkInt("menu new", hits[3], 1);
+    menu.pressItem(0, 1);
+    checkInt("menu separator", hits[3] + hits[4], 1);
+    menu.pressItem(0, 2);
+    checkInt("menu quit", hits[4], 1);
+    menu.pressItem(1, 0);
+    checkInt("menu undo", hits[5], 1);
+    checkInt("menu others untouched", hits[3], 1);
+    ui.start();
+    ui.start();
+    checkInt("load once", hits[7], 1);
+    ui.fireWindowEvent("OnFrame");
+    checkInt("frame", hits[8], 1);
+    check("fire by name", ui.fire("Clicked"));
+    checkInt("fire ran", hits[0], 3);
+
+    // code + markup mix: restyle after a class change, append code-built
+    status.addStyleClass("row");
+    ui.restyle();
+    checkInt("restyle height", status.height(), 48);
+    status.removeStyleClass("row");
+    status.setStyleProperty("size", "100, 20");
+    ui.restyle();
+    checkInt("own style wins", status.width(), 100);
+    Button extra = new Button("Extra");
+    extra.setName("Extra");
+    extra.setStyleClass("X");
+    ui.addStyles(".X { size: 77, 33; }");
+    ui.append(extra);
+    checkRect("appended", ui.find("Extra"), 20, 606, 77, 33);
+    ui.destroy();
+}
+
+void testPages() {
+    string markup = "Window (Title = \"Paged\", Width = 300, Height = 200) {\n  Page (Name = \"Home\") { Label (Name = \"A\", Text = \"home\"); }\n  Page (Name = \"About\") { Label (Name = \"B\", Text = \"about\"); }\n}\n";
+    Ui ui = loadUiText(markup, "Window Page Label { color: red; } Page#About { padding: 2; }", "");
+    dump(ui);
+    check("pages ok", ui.ok());
+    checkInt("pages n", ui.pageCount(), 2);
+    checkEq("page name", ui.pageNameAt(1), "About");
+    checkRect("page A", ui.find("A"), 16, 16, 4 * 14 * 6 / 10 + 8, 20);
+    checkRect("page B", ui.find("B"), 2, 2, 5 * 14 * 6 / 10 + 8, 20);
+    checkInt("page styled under window", ui.label("B").drawFg().r(), 232);
+    check("show page", ui.showPage("About"));
+    check("active page", ui.view() == ui.page("About"));
+    check("show missing", ui.showPage("Nope") == false);
+    ui.destroy();
+}
+
+void testErrors() {
+    Ui ui = loadUiText("Window { Gizmo (A = 1); Button (OnFly = \"x\"); Button (Name = \"d\"); Label (Name = \"d\", Wat = 3); }", "Button { size: 1, }", "");
+    for (int i = 0; i < ui.errorCount(); i++) { printline("  expected: " + ui.errorAt(i)); }
+    for (int j = 0; j < ui.warningCount(); j++) { printline("  expected warning: " + ui.warningAt(j)); }
+    checkInt("errors", ui.errorCount(), 3);
+    checkInt("warnings", ui.warningCount(), 1);
+    checkInt("errors keep valid", ui.view().childCount(), 3);
+    Ui missing = loadUi("data/nope.eml");
+    checkInt("missing file", missing.errorCount(), 1);
+    ui.destroy();
+    missing.destroy();
+}
+
+void testProgrammatic() {
+    View home = new View(0, 0, 400, 300);
+    Button a = new Button("A");
+    a.setPosition(10, 10);
+    a.setStyleClass("big");
+    home.append(a);
+    Box card = new Box(5, 5, 100, 80);
+    Label inner = new Label("in");
+    inner.setPosition(15, 25);
+    card.add(inner);
+    home.append(card);
+    StyleSheet sheet = parseStyleSheet(".big { size: 150, 40; background: rgb(1, 2, 3); } Box { location: 50, 60; } View Box Label { location: 4, 4; }");
+    applyStyleSheet(home, sheet);
+    checkRect("prog button kept place", a, 10, 10, 150, 40);
+    checkInt("prog colour", a.drawBg().b(), 3);
+    checkRect("prog box moved", card, 50, 60, 100, 80);
+    checkRect("prog child relative", inner, 54, 64, 200, 20);
+    a.clearColors();
+    check("prog clear colour", a.hasBackground() == false);
+
+    View flow = new View(0, 0, 200, 200);
+    Button f1 = new Button("1");
+    Button f2 = new Button("2");
+    flow.append(f1);
+    flow.append(f2);
+    Box band = new Box(0, 0, 10, 10);
+    band.setInlineStyle("location: 0, 0; size: 100%, 8");
+    flow.append(band);
+    applyStyleSheet(flow, parseStyleSheet("View { layout: column; padding: 10; gap: 5; align: stretch; }"));
+    checkRect("flow 1", f1, 10, 10, 180, 36);
+    checkRect("flow 2", f2, 10, 51, 180, 36);
+    checkRect("out of flow % uses full box", band, 0, 0, 200, 8);
+}
+
+int main() {
+    testParser();
+    testSpecExample();
+    testApp();
+    testPages();
+    testErrors();
+    testProgrammatic();
+    printline("eml_test: " + tally[0] + " passed, " + tally[1] + " failed");
+    if (tally[1] > 0) { return 1; }
+    return 0;
+}

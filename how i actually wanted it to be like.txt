@@ -1,0 +1,45 @@
+I want the library of silver-vulkan-gui to handle all of the 'low level code' (since silver is a low level programming language with a high level syntax what i mean is the code under the hood of the library that is the wrapper) I want it to be as easy to code in C#.
+Yes the code that is under the library should be written in silver as if it was C++ but the code exported from the library should be as easy as if it was C#.
+
+View needs to be able to faciliated children like a dom in html, child controls can be added, removed, etc. and there needs to be some main control or control array that is in a class or just is if it's in the view or other dom like class. where all of the render and having, not having a control logic is in there. (mutation, etc.)
+
+also about the ease of use as if it was C#
+
+I want to be able to do something very simple like
+
+import * from gui;
+
+void OnExit() {
+   gui.destroy(); //deintialize
+}
+
+
+void main() {
+  gui.init();
+  
+  Button myButton = new Button { Text = "hello", x = 0, y = 0};
+  
+  DropDownMenu topLeftDropDownMenu = new DropDownMenu { Children = new DropDownLabels[] [
+    {
+      Text = "File",
+      Children = new DropDownMenuOption[] [
+      {
+       Text = "New",
+       OnClick = NewFileOnClick
+      }
+      ]
+    },
+    {
+     Text = "Edit"
+    }
+  ] };
+}
+
+no low level like code is allowed in the demos, low level like code is forbidden, what is allowed is only 'high' level like code inside the demos
+
+
+and inside the gui.qs there will be all of the 'hard' (hard as an difficult not hardcoded) low level like code
+
+make sure the gui library is well modular and the demo for ease and avoiding rot and complexity and easier to understand where what is broken
+
+in the gui.qs both are allowed the wrapped function names and classes are 'high' level the core private and internal logic 'low' level

@@ -1,0 +1,65 @@
+mod export tasks;
+
+// tasks.sr -- the Logic file of ui/tasks.eml: behaviour only.
+//
+// Every control comes from the markup; the generated module tasks_eml.sr
+// (emlc) provides one accessor per Name -- NewTask(), Tasks(), Done(),
+// Status() -- plus tasksUi() for the window itself, binds the handlers
+// below by name, and supplies main().
+
+import * from gui;
+import * from tasks_eml;
+
+void Startup() {
+    showProgress();
+}
+
+void AddTask() {
+    string text = NewTask().text();
+    if (text == "") {
+        Status().setText("Type a task first.");
+        return;
+    }
+    Tasks().addItem(text);
+    NewTask().setText("");
+    showProgress();
+}
+
+void TaskToggled() {
+    showProgress();
+}
+
+void UncheckAll() {
+    CheckListView list = Tasks();
+    for (int i = 0; i < list.itemCount(); i++) {
+        list.setItemChecked(i, false);
+    }
+    showProgress();
+}
+
+void UseDark() {
+    setTheme(themeDark());
+    tasksUi().restyle();
+}
+
+void UseLight() {
+    setTheme(themeLight());
+    tasksUi().restyle();
+}
+
+void QuitApp() {
+    tasksUi().host().quit();
+}
+
+void showProgress() {
+    CheckListView list = Tasks();
+    int total = list.itemCount();
+    int done = 0;
+    for (int i = 0; i < total; i++) {
+        if (list.itemChecked(i)) { done++; }
+    }
+    int percent = 0;
+    if (total > 0) { percent = done * 100 / total; }
+    Done().setValue(percent);
+    Status().setText(done + " of " + total + " done");
+}

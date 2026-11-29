@@ -1,6 +1,6 @@
 mod export gui;
 
-// theme.sr -- GuiTheme look data plus the Dark/Light palettes, the default
+// theme.sr -- Theme look data plus the Dark/Light palettes, the default
 // metrics, and the live-theme slot.
 //
 // Same pixels everywhere: every control reads the current theme instead
@@ -25,85 +25,85 @@ mod export gui;
 // reassigning the global, which compiles and runs. currentTheme() falls
 // back to a fresh dark theme while the slot is empty, so it never fails.
 
-class GuiTheme {
+class Theme {
     private string tname;
-    private GuiColor tbg;
-    private GuiColor tfg;
-    private GuiColor taccent;
-    private GuiColor tsurface;
-    private GuiColor tborder;
-    private GuiColor tdim;
-    private GuiColor tsurface2;
-    private GuiColor tbgBorder;
-    private GuiColor taccentHi;
-    private GuiColor taccentInk;
-    private GuiColor tdanger;
-    private GuiColor twarn;
-    private GuiColor tok;
-    private GuiColor ttrack;
+    private Color tbg;
+    private Color tfg;
+    private Color taccent;
+    private Color tsurface;
+    private Color tborder;
+    private Color tdim;
+    private Color tsurface2;
+    private Color tbgBorder;
+    private Color taccentHi;
+    private Color taccentInk;
+    private Color tdanger;
+    private Color twarn;
+    private Color tok;
+    private Color ttrack;
 
     construct(string name) {
         this.tname = name;
         if (name == "light") {
-            this.tbg = new GuiColor(239, 241, 244, 255);
-            this.tfg = new GuiColor(32, 32, 39, 255);
-            this.taccent = new GuiColor(10, 108, 214, 255);
-            this.tsurface = new GuiColor(255, 255, 255, 255);
-            this.tborder = new GuiColor(220, 223, 228, 255);
-            this.tdim = new GuiColor(111, 111, 120, 255);
-            this.tsurface2 = new GuiColor(231, 233, 237, 255);
-            this.tbgBorder = new GuiColor(211, 214, 219, 255);
-            this.taccentHi = new GuiColor(53, 137, 227, 255);
-            this.taccentInk = new GuiColor(255, 255, 255, 255);
-            this.tdanger = new GuiColor(245, 99, 89, 255);
-            this.twarn = new GuiColor(240, 180, 41, 255);
-            this.tok = new GuiColor(43, 184, 77, 255);
-            this.ttrack = new GuiColor(208, 209, 216, 255);
+            this.tbg = new Color(239, 241, 244, 255);
+            this.tfg = new Color(32, 32, 39, 255);
+            this.taccent = new Color(10, 108, 214, 255);
+            this.tsurface = new Color(255, 255, 255, 255);
+            this.tborder = new Color(220, 223, 228, 255);
+            this.tdim = new Color(111, 111, 120, 255);
+            this.tsurface2 = new Color(231, 233, 237, 255);
+            this.tbgBorder = new Color(211, 214, 219, 255);
+            this.taccentHi = new Color(53, 137, 227, 255);
+            this.taccentInk = new Color(255, 255, 255, 255);
+            this.tdanger = new Color(245, 99, 89, 255);
+            this.twarn = new Color(240, 180, 41, 255);
+            this.tok = new Color(43, 184, 77, 255);
+            this.ttrack = new Color(208, 209, 216, 255);
         } else {
-            this.tbg = new GuiColor(30, 30, 36, 255);
-            this.tfg = new GuiColor(243, 243, 246, 255);
-            this.taccent = new GuiColor(47, 139, 242, 255);
-            this.tsurface = new GuiColor(46, 46, 53, 255);
-            this.tborder = new GuiColor(65, 65, 74, 255);
-            this.tdim = new GuiColor(155, 155, 164, 255);
-            this.tsurface2 = new GuiColor(37, 37, 44, 255);
-            this.tbgBorder = new GuiColor(60, 60, 68, 255);
-            this.taccentHi = new GuiColor(90, 165, 245, 255);
-            this.taccentInk = new GuiColor(255, 255, 255, 255);
-            this.tdanger = new GuiColor(244, 110, 102, 255);
-            this.twarn = new GuiColor(242, 207, 61, 255);
-            this.tok = new GuiColor(56, 196, 94, 255);
-            this.ttrack = new GuiColor(74, 74, 82, 255);
+            this.tbg = new Color(30, 30, 36, 255);
+            this.tfg = new Color(243, 243, 246, 255);
+            this.taccent = new Color(47, 139, 242, 255);
+            this.tsurface = new Color(46, 46, 53, 255);
+            this.tborder = new Color(65, 65, 74, 255);
+            this.tdim = new Color(155, 155, 164, 255);
+            this.tsurface2 = new Color(37, 37, 44, 255);
+            this.tbgBorder = new Color(60, 60, 68, 255);
+            this.taccentHi = new Color(90, 165, 245, 255);
+            this.taccentInk = new Color(255, 255, 255, 255);
+            this.tdanger = new Color(244, 110, 102, 255);
+            this.twarn = new Color(242, 207, 61, 255);
+            this.tok = new Color(56, 196, 94, 255);
+            this.ttrack = new Color(74, 74, 82, 255);
         }
     }
 
-    public GuiColor background() { return this.tbg; }
+    public Color background() { return this.tbg; }
 
-    public GuiColor foreground() { return this.tfg; }
+    public Color foreground() { return this.tfg; }
 
-    public GuiColor accent() { return this.taccent; }
+    public Color accent() { return this.taccent; }
 
-    public GuiColor surface() { return this.tsurface; }
+    public Color surface() { return this.tsurface; }
 
-    public GuiColor border() { return this.tborder; }
+    public Color border() { return this.tborder; }
 
-    public GuiColor textDim() { return this.tdim; }
+    public Color textDim() { return this.tdim; }
 
-    public GuiColor surface2() { return this.tsurface2; }
+    public Color surface2() { return this.tsurface2; }
 
-    public GuiColor bgBorder() { return this.tbgBorder; }
+    public Color bgBorder() { return this.tbgBorder; }
 
-    public GuiColor accentHi() { return this.taccentHi; }
+    public Color accentHi() { return this.taccentHi; }
 
-    public GuiColor accentInk() { return this.taccentInk; }
+    public Color accentInk() { return this.taccentInk; }
 
-    public GuiColor danger() { return this.tdanger; }
+    public Color danger() { return this.tdanger; }
 
-    public GuiColor warn() { return this.twarn; }
+    public Color warn() { return this.twarn; }
 
-    public GuiColor ok() { return this.tok; }
+    public Color ok() { return this.tok; }
 
-    public GuiColor track() { return this.ttrack; }
+    public Color track() { return this.ttrack; }
 
     public string name() { return this.tname; }
 
@@ -112,69 +112,69 @@ class GuiTheme {
         return false;
     }
 
-    public void setBackground(GuiColor c) { this.tbg = c; }
+    public void setBackground(Color c) { this.tbg = c; }
 
-    public void setForeground(GuiColor c) { this.tfg = c; }
+    public void setForeground(Color c) { this.tfg = c; }
 
-    public void setAccent(GuiColor c) { this.taccent = c; }
+    public void setAccent(Color c) { this.taccent = c; }
 
-    public void setSurface(GuiColor c) { this.tsurface = c; }
+    public void setSurface(Color c) { this.tsurface = c; }
 
-    public void setBorder(GuiColor c) { this.tborder = c; }
+    public void setBorder(Color c) { this.tborder = c; }
 
-    public void setTextDim(GuiColor c) { this.tdim = c; }
+    public void setTextDim(Color c) { this.tdim = c; }
 
-    public void setSurface2(GuiColor c) { this.tsurface2 = c; }
+    public void setSurface2(Color c) { this.tsurface2 = c; }
 
-    public void setBgBorder(GuiColor c) { this.tbgBorder = c; }
+    public void setBgBorder(Color c) { this.tbgBorder = c; }
 
-    public void setAccentHi(GuiColor c) { this.taccentHi = c; }
+    public void setAccentHi(Color c) { this.taccentHi = c; }
 
-    public void setAccentInk(GuiColor c) { this.taccentInk = c; }
+    public void setAccentInk(Color c) { this.taccentInk = c; }
 
-    public void setDanger(GuiColor c) { this.tdanger = c; }
+    public void setDanger(Color c) { this.tdanger = c; }
 
-    public void setWarn(GuiColor c) { this.twarn = c; }
+    public void setWarn(Color c) { this.twarn = c; }
 
-    public void setOk(GuiColor c) { this.tok = c; }
+    public void setOk(Color c) { this.tok = c; }
 
-    public void setTrack(GuiColor c) { this.ttrack = c; }
+    public void setTrack(Color c) { this.ttrack = c; }
 }
 
-public GuiTheme themeDark() {
-    return new GuiTheme("dark");
+public Theme themeDark() {
+    return new Theme("dark");
 }
 
-public GuiTheme themeLight() {
-    return new GuiTheme("light");
+public Theme themeLight() {
+    return new Theme("light");
 }
 
-public GuiTheme detectSystemTheme() {
+public Theme detectSystemTheme() {
     return themeDark();
 }
 
-GuiTheme[] guiThemeSlot = [];
+Theme[] themeSlot = [];
 
-public void setTheme(GuiTheme t) {
-    if (guiThemeSlot.length == 0) {
-        guiThemeSlot.push(t);
+public void setTheme(Theme t) {
+    if (themeSlot.length == 0) {
+        themeSlot.push(t);
     } else {
-        guiThemeSlot[0] = t;
+        themeSlot[0] = t;
     }
 }
 
-public GuiTheme currentTheme() {
-    if (guiThemeSlot.length == 0) {
+public Theme currentTheme() {
+    if (themeSlot.length == 0) {
         return themeDark();
     }
-    return guiThemeSlot[0];
+    return themeSlot[0];
 }
 
 // Live corner-radius default, stored the same one-slot way the live theme
 // is (module globals are read-only, so the value cannot live in
-// GUI_CORNER_RADIUS itself). Empty slot means "nobody overrode it", which
-// reads back as the compiled-in GUI_CORNER_RADIUS.
-int[] guiRadiusSlot = [];
+// CORNER_RADIUS itself). Empty slot means "nobody overrode it", which
+// reads back as the compiled-in CORNER_RADIUS.
+int[] radiusSlot = [];
 
 // Re-skin every control that has not set its own radius. Negative values
 // clamp to 0 (square); the emitters clamp the upper end per rect, so an
@@ -183,19 +183,19 @@ public void setDefaultCornerRadius(int r) {
     if (r < 0) {
         r = 0;
     }
-    if (guiRadiusSlot.length == 0) {
-        guiRadiusSlot.push(r);
+    if (radiusSlot.length == 0) {
+        radiusSlot.push(r);
     } else {
-        guiRadiusSlot[0] = r;
+        radiusSlot[0] = r;
     }
 }
 
 // Radius a control uses when it has no override of its own.
 public int defaultCornerRadius() {
-    if (guiRadiusSlot.length == 0) {
-        return GUI_CORNER_RADIUS;
+    if (radiusSlot.length == 0) {
+        return CORNER_RADIUS;
     }
-    return guiRadiusSlot[0];
+    return radiusSlot[0];
 }
 
 // ---- Default look metrics (data, not draw code) ----
@@ -209,19 +209,19 @@ public int defaultCornerRadius() {
 // Control.setCornerRadius() overrides a single one. vulkan.qs draws the
 // corner as a true circular arc, two subdivisions per pixel of radius, and
 // clamps it to half the shorter side so short controls degrade gracefully.
-int GUI_CORNER_RADIUS = 8;
+int CORNER_RADIUS = 8;
 // Window chrome rounding (--radius-window in the gallery theme).
-int GUI_RADIUS_WINDOW = 14;
+int RADIUS_WINDOW = 14;
 // Card and panel rounding (--radius-card in the gallery theme).
-int GUI_RADIUS_CARD = 12;
-int GUI_PADDING = 8;
-int GUI_BORDER_WIDTH = 1;
-int GUI_FOCUS_WIDTH = 2;
+int RADIUS_CARD = 12;
+int PADDING = 8;
+int BORDER_WIDTH = 1;
+int FOCUS_WIDTH = 2;
 // Body text size: 14px sits inside the 13-14px gallery body band.
-int GUI_FONT_SIZE = 14;
+int FONT_SIZE = 14;
 // Secondary and caption text size: 12px per the gallery theme.
-int GUI_FONT_SMALL = 12;
+int FONT_SMALL = 12;
 // Title text size: 18px sits inside the 18-19px gallery title band.
-int GUI_TITLE_SIZE = 18;
-// Alias of GUI_TITLE_SIZE for callers that read the font scale by name.
-int GUI_FONT_TITLE = 18;
+int TITLE_SIZE = 18;
+// Alias of TITLE_SIZE for callers that read the font scale by name.
+int FONT_TITLE = 18;

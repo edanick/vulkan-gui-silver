@@ -2,7 +2,7 @@ mod export gui;
 
 // box.sr -- Box (rounded container panel) + HorizontalLine (sharp 1px rule).
 //
-// Depends ONLY on SPEC S6 foundations (Control, GuiColor, GuiTheme,
+// Depends ONLY on SPEC S6 foundations (Control, Color, Theme,
 // currentTheme()) plus the vulkan.qs shape emitters (drawLineSeg,
 // drawRoundRectStroke, drawRoundRectFill). No sibling imports: the gui.qs
 // bundle merges every src/*.sr flat, so S6 and vulkan.qs names resolve at
@@ -12,7 +12,7 @@ mod export gui;
 // cost); this file declares no free functions.
 //
 // Draw protocol (shared by every widget file): draw() resolves the current
-// theme into cached GuiColor roles (never hardcoded RGB); paintOn() appends
+// theme into cached Color roles (never hardcoded RGB); paintOn() appends
 // line-list outline vertices and fillOn() appends triangle-list body
 // vertices, both clamped to staging.length and skipped while hidden. The
 // frame pump uploads the staging buffer and reads drawBg()/drawFg()/
@@ -23,9 +23,9 @@ mod export gui;
 // RGB literal): the "Opaque Mac" gallery (example/styles.css .boxdemo lines
 // 254-259, .card lines 224-231; example/index.html #sec-box lines 183-194):
 // Box is the generic rounded grouping container with a surface-2 fill +
-// sf-border outline, radius GUI_CORNER_RADIUS (8) until overridden, padding
+// sf-border outline, radius CORNER_RADIUS (8) until overridden, padding
 // 10 vertical / 12 horizontal. The card variant is the same container in its
-// surface role: surface fill + sf-border outline, radius GUI_RADIUS_CARD
+// surface role: surface fill + sf-border outline, radius RADIUS_CARD
 // (12), padding 14 vertical / 16 horizontal. cardMode()/setCardMode()
 // flips the additive card flag and draw() switches the fill role while the
 // outline stays sf-border in both roles. Children attach through the
@@ -40,14 +40,14 @@ mod export gui;
 //
 // Gallery metrics (example/styles.css .boxdemo lines 254-259, .card lines
 // 224-231, index.html lines 183-194): Box pads 10 vertical / 12 horizontal
-// at radius 8 (GUI_CORNER_RADIUS, the live look default until overridden);
+// at radius 8 (CORNER_RADIUS, the live look default until overridden);
 // card mode pads 14 vertical / 16 horizontal at radius 12
-// (GUI_RADIUS_CARD). padX()/padY() switch per cardMode(), boxRadius()
+// (RADIUS_CARD). padX()/padY() switch per cardMode(), boxRadius()
 // resolves the pinned override first (hasCornerRadius), then the card
 // radius in card mode, else the live cornerRadius(); cardRadius() exposes
 // the card radius by gallery name, panelRadius() aliases boxRadius() for
 // callers that read the container by panel name, and borderWidth() exposes
-// the 1px gallery border (GUI_BORDER_WIDTH). fillOn()/paintOn() draw through
+// the 1px gallery border (BORDER_WIDTH). fillOn()/paintOn() draw through
 // boxRadius() so the card flag re-shapes the body while an explicit
 // setCornerRadius() still wins in either mode. Memory safety: no buffers to
 // over-allocate here; destroy() is one unconditional teardown block (drops
@@ -64,15 +64,22 @@ mod export gui;
 // geometry in one place is what stops that from coming back.
 
 class Box : Control {
-    GuiColor bg;
-    GuiColor fg;
-    GuiColor line;
+    Color bg;
+    Color fg;
+    Color line;
     bool cardFlag;
-    construct(int x, int y, int w, int h) {
-        super(x, y, w, h);
+    bool chipFlag;
+    Color swatchBg;
+    bool swatchOn;
+    construct(int x, int y, int width, int height) {
+        super(x, y, width, height);
         this.setPosition(x, y);
-        this.setSize(w, h);
+        this.setSize(width, height);
         this.cardFlag = false;
+        this.chipFlag = false;
+        this.swatchBg = new Color(0, 0, 0, 255);
+        this.swatchOn = false;
+        this.setControlKind(kindBox);
         this.draw();
     }
     bool cardMode() {
@@ -81,6 +88,50 @@ class Box : Control {
     void setCardMode(bool v) {
         this.cardFlag = v;
         this.draw();
+        this.markDirty();
+    }
+    // Chip mode: the inline code-chip fill (code-bg over the bg-border ring
+    // at r6, GALLERY_SPEC 1.3 exception). code-bg aliases surface2 in both
+    // themes, so only the outline differs from a plain Box; the composer
+    // pins r6 via setCornerRadius(6). Defaults off, so existing boxes draw
+    // exactly as before. Every mutation dirties through draw()+markDirty.
+    bool chipMode() {
+        return this.chipFlag;
+    }
+    void setChipMode(bool v) {
+        this.chipFlag = v;
+        this.draw();
+        this.markDirty();
+    }
+    // Swatch fill: a fixed sample color for gallery color chips
+    // (GALLERY_SPEC card 1: six 30x22 r6 swatches with FIXED literal fills,
+    // unchanged in dark -- the deliberate exception to the theme-data rule
+    // documented in palette.sr, same class as the SVGView sample lits
+    // in image.sr). The caller passes one of the Color colors;
+    // this file holds no literals itself. While set, drawBg() returns the
+    // sample and drawLine() returns the live sf-border ring, so a theme flip
+    // keeps the fill fixed while the ring follows the theme. Defaults off,
+    // so existing boxes draw exactly as before. Every mutation dirties
+    // through draw()+markDirty. Null-safe: a null set is a no-op.
+    bool hasSwatchFill() {
+        return this.swatchOn;
+    }
+    Color swatchFill() {
+        return this.swatchBg;
+    }
+    void setSwatchFill(Color c) {
+        if (c == null) {
+            return;
+        }
+        this.swatchBg = c;
+        this.swatchOn = true;
+        this.draw();
+        this.markDirty();
+    }
+    void clearSwatchFill() {
+        this.swatchOn = false;
+        this.draw();
+        this.markDirty();
     }
     int padX() {
         if (this.cardFlag == true) {
@@ -99,42 +150,58 @@ class Box : Control {
             return this.cornerRadius();
         }
         if (this.cardFlag == true) {
-            return GUI_RADIUS_CARD;
+            return RADIUS_CARD;
         }
         return this.cornerRadius();
     }
     int cardRadius() {
-        return GUI_RADIUS_CARD;
+        return RADIUS_CARD;
     }
     int panelRadius() {
         return this.boxRadius();
     }
     int borderWidth() {
-        return GUI_BORDER_WIDTH;
+        return BORDER_WIDTH;
     }
     void draw() {
-        GuiTheme th = currentTheme();
-        if (this.cardFlag == true) {
-            this.bg = th.surface();
+        Theme th = currentTheme();
+        if (this.swatchOn == true) {
+            this.bg = this.swatchBg;
         } else {
-            this.bg = th.surface2();
+            if (this.chipFlag == true) {
+                this.bg = th.surface2();
+            } else {
+                if (this.cardFlag == true) {
+                    this.bg = th.surface();
+                } else {
+                    this.bg = th.surface2();
+                }
+            }
         }
         if (this.enabled() == false) {
             this.fg = th.textDim();
             this.line = th.textDim();
         } else {
             this.fg = th.foreground();
-            this.line = th.border();
+            if (this.swatchOn == true) {
+                this.line = th.border();
+            } else {
+                if (this.chipFlag == true) {
+                    this.line = th.bgBorder();
+                } else {
+                    this.line = th.border();
+                }
+            }
         }
     }
-    GuiColor drawBg() {
-        return this.bg;
+    Color drawBg() {
+        return this.styleBg(this.bg);
     }
-    GuiColor drawFg() {
-        return this.fg;
+    Color drawFg() {
+        return this.styleFg(this.fg);
     }
-    GuiColor drawLine() {
-        return this.line;
+    Color drawLine() {
+        return this.styleLine(this.line);
     }
 
     // Solid body of this control for the fill pass: the same watertight
@@ -168,19 +235,22 @@ class Box : Control {
     }
     void destroy() {
         this.cardFlag = false;
+        this.chipFlag = false;
+        this.swatchOn = false;
         this.draw();
     }
 }
 
 class HorizontalLine : Control {
-    GuiColor line;
-    construct(int x, int y, int w) {
-        super(x, y, w, 1);
+    Color line;
+    construct(int x, int y, int width) {
+        super(x, y, width, 1);
         this.setPosition(x, y);
-        this.setSize(w, 1);
+        this.setSize(width, 1);
         // A 1px rule has no corners to round. Pinned rather than hardcoded
         // in cornerRadius(), so a caller can still change it.
         this.setCornerRadius(0);
+        this.setControlKind(kindHLine);
         this.draw();
     }
     int lineHeight() {
@@ -193,24 +263,24 @@ class HorizontalLine : Control {
         return 1;
     }
     int borderWidth() {
-        return GUI_BORDER_WIDTH;
+        return BORDER_WIDTH;
     }
     void draw() {
-        GuiTheme th = currentTheme();
+        Theme th = currentTheme();
         if (this.enabled() == false) {
             this.line = th.textDim();
         } else {
             this.line = th.border();
         }
     }
-    GuiColor drawBg() {
-        return this.line;
+    Color drawBg() {
+        return this.styleBg(this.line);
     }
-    GuiColor drawFg() {
-        return this.line;
+    Color drawFg() {
+        return this.styleFg(this.line);
     }
-    GuiColor drawLine() {
-        return this.line;
+    Color drawLine() {
+        return this.styleLine(this.line);
     }
 
     // Solid body of this control for the fill pass: the same watertight

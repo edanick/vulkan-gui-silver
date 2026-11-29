@@ -862,6 +862,18 @@ class DropDownMenu : Control {
         return 80;
     }
 
+    // The right edge of the menu row's content: the trailing edge of the
+    // last menu's pill. The control's own width is only a bound (the box can
+    // be wider than the labels), so an app that draws something else in the
+    // same bar (a title, say) reserves this instead, to stay clear of the
+    // last menu label.
+    public int contentRight() {
+        if (this.menuTotal <= 0) { return this.x(); }
+        int last = this.menuTotal - 1;
+        int px = this.topItemX(last) - this.topPadX();
+        return px + this.topPillW(last);
+    }
+
     public int panelX(int m) {
         if (m < 0) {
             return this.x();

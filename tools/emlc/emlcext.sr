@@ -1,0 +1,25 @@
+mod export emlcext;
+
+// emlcext.sr -- emlc's library extension seam (the gui-only build).
+//
+// emlc validates markup by building it with the real Ui builder, so it
+// knows exactly the elements of the libraries it is linked with. A sibling
+// stack that adds elements through gui's ControlExtension (silver-pro-gui)
+// compiles the SAME emlc.sr with its own emlcext.sr next to its manifest:
+// that file registers its extension, names the extra modules the generated
+// code imports, the loader functions it calls and its reserved class
+// names. This file is the plain gui version: nothing extra.
+
+// Register extensions before any markup is built.
+void emlcExtend() { }
+
+// Extra `import * from x;` lines for the generated module ("" = none).
+string emlcExtraImports() { return ""; }
+
+// Loader the generated code calls for embedded / live markup.
+string emlcLoaderText() { return "loadUiText"; }
+
+string emlcLoaderFile() { return "loadUi"; }
+
+// Library class names a markup Name must not take (beyond gui's).
+bool emlcExtraReserved(string name) { return false; }

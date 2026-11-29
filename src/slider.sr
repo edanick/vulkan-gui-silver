@@ -5,24 +5,34 @@ mod export gui;
 //
 // Both controls are pure Silver state plus void () events: no natives, no
 // sibling imports, no region markers. Geometry comes from Control through
-// super(x, y, w, h). Depends ONLY on SPEC S6 foundations (Control, GuiColor,
-// GuiTheme, currentTheme()) plus the vulkan.qs shape emitters
+// super(x, y, width, height). Depends ONLY on SPEC S6 foundations (Control, Color,
+// Theme, currentTheme()) plus the vulkan.qs shape emitters
 // (drawLineSeg, drawRoundRectStroke, drawRoundRectFill). The frame pump reads
 // fillColor() every frame, resolved from currentTheme() -- never a hardcoded
 // channel value -- and issues the rounded vulkan.qs draws itself.
 //
 // Event rule: handlers are void () only. They read control state (value(),
-// value2()) instead of receiving payloads. Programmatic sets (setValue,
-// setValue2) clamp through clampValue and fire the stored handler only when
+// secondValue()) instead of receiving payloads. Programmatic sets (setValue,
+// setSecondValue) clamp through clampValue and fire the stored handler only when
 // the clamped value differs from the current one, so scripted and headless
 // drivers observe the same event every user drag produces. While disabled
-// every setter still stores state but never fires. setFromX maps a
-// click or drag x into a value through setValue, so it fires under the same
-// rule. setDual flips the second-handle mode without firing: a mode change
-// is not a value change. Drag sessions run through setDragging(true) on
-// press and setDragging(false) on release; the pump reads dragging().
-// ProgressBar exposes no events; setValue and setMaximum clamp silently.
-// setIndeterminate flips the working state without firing.
+// every setter still stores state but never fires. valueAtX maps an absolute
+// x into a value without storing; setFromX and setSecondFromX store that
+// mapping through setValue and setSecondValue, so clamping and the
+// fire-on-change rule stay in one place. pressAt is the dual-aware track
+// click: single mode stores through setFromX, dual mode moves the nearer
+// thumb and clamps it against the other (lo stays below hi). stepBy and
+// stepSecondBy move by a caller delta with the same dual clamp; stepUp,
+// stepDown, stepSecondUp and stepSecondDown are the single-line arrow forms,
+// toMin, toMax, toSecondMin and toSecondMax are the Home and End forms.
+// containsAt is the strip hit test for the pump. setDual flips the
+// second-handle mode without firing: a mode change is not a value change.
+// Drag sessions run through setDragging(true) on press and setDragging(false)
+// on release; the pump reads dragging(). Focus sessions run through
+// setFocused(true) on press and setFocused(false) on defocus; the arrows
+// above step the focused handle. ProgressBar exposes no events; setValue and
+// setMaximum clamp silently. setIndeterminate flips the working state without
+// firing.
 //
 // Theme roles (every channel comes from currentTheme(), never a hardcoded
 // RGB literal): the "Opaque Mac" gallery (styles.css slider plus pbar)
@@ -32,7 +42,7 @@ mod export gui;
 // sf-border (border()) outline for shadow feel; hover plus drag dim the
 // knob toward brightness 97 keeping track plus fill; focused draws a second
 // 2px accent() outline ring offset by 2 outside the body via cornerSeg
-// (GUI_FOCUS_WIDTH offset, drawFocus()). Disabled keeps track plus border
+// (FOCUS_WIDTH offset, drawFocus()). Disabled keeps track plus border
 // with a textDim() fill plus knob and fires no events. ProgressBar is a
 // 10px track() pill plus an accent() proportion fill; indeterminate
 // (isIndeterminate) is an ok-green (ok()) fill at 40 percent width like
@@ -41,7 +51,7 @@ mod export gui;
 // divided by 2 for circles.
 //
 // Draw protocol (same as button.sr and box.sr): draw() resolves the current
-// theme into cached GuiColor roles (never hardcoded RGB); paintOn() appends
+// theme into cached Color roles (never hardcoded RGB); paintOn() appends
 // line-list outline verts and fillOn() appends triangle-list body verts,
 // both clamped to staging.length and skipped while hidden. The frame pump
 // uploads the staging buffer and reads drawBg()/drawFg()/drawLine() for its
@@ -62,16 +72,16 @@ class Slider : Control {
     private bool hoverFlag;
     private bool dragFlag;
     private bool focusFlag;
-    GuiColor bg;
-    GuiColor fg;
-    GuiColor line;
-    GuiColor thumb;
-    GuiColor focus;
+    Color bg;
+    Color fg;
+    Color line;
+    Color thumb;
+    Color focus;
 
-    construct(int lo, int hi, int start) {
+    construct(int minimum, int maximum, int initialValue) {
         super(0, 0, 200, 26);
-        int mut lowV = lo;
-        int mut highV = hi;
+        int mut lowV = minimum;
+        int mut highV = maximum;
         if (highV < lowV) {
             int swapTmp = lowV;
             lowV = highV;
@@ -79,7 +89,7 @@ class Slider : Control {
         }
         this.minV = lowV;
         this.maxV = highV;
-        this.val = start;
+        this.val = initialValue;
         if (this.val < this.minV) {
             this.val = this.minV;
         }
@@ -88,10 +98,12 @@ class Slider : Control {
         }
         this.val2 = this.val;
         this.dualFlag = false;
+        this.changeHandler = (void () { });
         this.hasChange = false;
         this.hoverFlag = false;
         this.dragFlag = false;
         this.focusFlag = false;
+        this.setControlKind(kindSlider);
         this.draw();
     }
 
@@ -119,34 +131,50 @@ class Slider : Control {
         return v;
     }
 
-    public void setValue(int v) {
-        int nv = this.clampValue(v);
+    public void setValue(int newValue) {
+        int nv = this.clampValue(newValue);
         if (nv == this.val) {
             return;
         }
         this.val = nv;
+        this.draw();
+        this.markDirty();
         if (this.enabled() == false) {
             return;
         }
-        if (this.hasChange) {
+        if (this.visible() == false) {
+            return;
+        }
+        if (this.hasChange == false) {
+            return;
+        }
+        if (this.changeHandler != null) {
             this.changeHandler();
         }
     }
 
-    public int value2() {
+    public int secondValue() {
         return this.val2;
     }
 
-    public void setValue2(int v) {
-        int nv = this.clampValue(v);
+    public void setSecondValue(int newValue) {
+        int nv = this.clampValue(newValue);
         if (nv == this.val2) {
             return;
         }
         this.val2 = nv;
+        this.draw();
+        this.markDirty();
         if (this.enabled() == false) {
             return;
         }
-        if (this.hasChange) {
+        if (this.visible() == false) {
+            return;
+        }
+        if (this.hasChange == false) {
+            return;
+        }
+        if (this.changeHandler != null) {
             this.changeHandler();
         }
     }
@@ -157,6 +185,8 @@ class Slider : Control {
 
     public void setDual(bool v) {
         this.dualFlag = v;
+        this.draw();
+        this.markDirty();
     }
 
     public void onChange(void () handler) {
@@ -170,6 +200,8 @@ class Slider : Control {
 
     public void setDragging(bool v) {
         this.dragFlag = v;
+        this.draw();
+        this.markDirty();
     }
 
     public bool isHovered() {
@@ -178,6 +210,8 @@ class Slider : Control {
 
     public void setHovered(bool v) {
         this.hoverFlag = v;
+        this.draw();
+        this.markDirty();
     }
 
     public bool isFocused() {
@@ -186,6 +220,8 @@ class Slider : Control {
 
     public void setFocused(bool v) {
         this.focusFlag = v;
+        this.draw();
+        this.markDirty();
     }
 
     // Gesture driver for the frame pump: maps an absolute click or drag x
@@ -203,6 +239,23 @@ class Slider : Control {
             this.setValue(this.minV);
             return;
         }
+        int v = this.valueAtX(x);
+        this.setValue(v);
+    }
+
+    // Pure mapping behind setFromX, setSecondFromX and pressAt: the clamped
+    // value for an absolute x across the control width. No storing, no
+    // firing, no dirty mark; callers store through the setters. Callers
+    // guard zero widths and collapsed ranges before reading this.
+    public int valueAtX(int x) {
+        int w = this.width();
+        if (w <= 0) {
+            return this.minV;
+        }
+        int span = this.maxV - this.minV;
+        if (span <= 0) {
+            return this.minV;
+        }
         int rel = x - this.x();
         if (rel < 0) {
             rel = 0;
@@ -210,8 +263,170 @@ class Slider : Control {
         if (rel > w) {
             rel = w;
         }
-        int v = this.minV + rel * span / w;
-        this.setValue(v);
+        return this.minV + rel * span / w;
+    }
+
+    // Dual drag driver for the second handle: same mapping as setFromX but
+    // stored through setSecondValue, so the hi thumb drags under the same
+    // clamp and fire rule. Silent no-op on zero widths; collapsed ranges
+    // park at min.
+    public void setSecondFromX(int x) {
+        int w = this.width();
+        if (w <= 0) {
+            return;
+        }
+        int span = this.maxV - this.minV;
+        if (span <= 0) {
+            this.setSecondValue(this.minV);
+            return;
+        }
+        int v = this.valueAtX(x);
+        this.setSecondValue(v);
+    }
+
+    // Dual-aware track click: single mode jumps through setFromX; dual mode
+    // moves the nearer thumb to the click and clamps it against the other
+    // so lo stays below hi (reference index.html s2 track click). Stores
+    // through the setters, so clamping, dirty marks and the fire rule stay
+    // in one place. Silent no-op on zero widths.
+    public void pressAt(int x) {
+        int w = this.width();
+        if (w <= 0) {
+            return;
+        }
+        int v = this.valueAtX(x);
+        if (this.dualFlag == false) {
+            this.setValue(v);
+            return;
+        }
+        int a = this.val;
+        int b = this.val2;
+        int da = v - a;
+        if (da < 0) {
+            da = 0 - da;
+        }
+        int db = v - b;
+        if (db < 0) {
+            db = 0 - db;
+        }
+        bool useFirst = true;
+        if (db < da) {
+            useFirst = false;
+        }
+        if (useFirst == true) {
+            int nv = v;
+            if (nv > b) {
+                nv = b;
+            }
+            this.setValue(nv);
+        }
+        if (useFirst == false) {
+            int nv2 = v;
+            if (nv2 < a) {
+                nv2 = a;
+            }
+            this.setSecondValue(nv2);
+        }
+    }
+
+    // Single-line step toward the maximum (ArrowRight and ArrowUp): stores
+    // through setValue; dual mode clamps the primary against the second so
+    // lo never passes hi.
+    public void stepBy(int delta) {
+        int nv = this.val + delta;
+        if (this.dualFlag == true) {
+            if (nv > this.val2) {
+                nv = this.val2;
+            }
+        }
+        this.setValue(nv);
+    }
+
+    // Single-line step toward the maximum for the second handle (dual hi
+    // thumb arrows): stores through setSecondValue; dual mode clamps it
+    // against the primary so hi never passes lo.
+    public void stepSecondBy(int delta) {
+        int nv = this.val2 + delta;
+        if (this.dualFlag == true) {
+            if (nv < this.val) {
+                nv = this.val;
+            }
+        }
+        this.setSecondValue(nv);
+    }
+
+    // Arrow forms of stepBy: plus one and minus one.
+    public void stepUp() {
+        this.stepBy(1);
+    }
+
+    public void stepDown() {
+        this.stepBy(-1);
+    }
+
+    // Arrow forms of stepSecondBy for the dual hi thumb.
+    public void stepSecondUp() {
+        this.stepSecondBy(1);
+    }
+
+    public void stepSecondDown() {
+        this.stepSecondBy(-1);
+    }
+
+    // Home form for the primary handle: parks at min through setValue.
+    // The minimum never exceeds the second handle, so no dual clamp reads.
+    public void toMin() {
+        this.setValue(this.minV);
+    }
+
+    // End form for the primary handle: parks at max through setValue; dual
+    // mode clamps against the second so lo never passes hi.
+    public void toMax() {
+        int nv = this.maxV;
+        if (this.dualFlag == true) {
+            if (nv > this.val2) {
+                nv = this.val2;
+            }
+        }
+        this.setValue(nv);
+    }
+
+    // Home form for the second handle: parks at min through setSecondValue;
+    // dual mode clamps against the primary so hi never passes lo.
+    public void toSecondMin() {
+        int nv = this.minV;
+        if (this.dualFlag == true) {
+            if (nv < this.val) {
+                nv = this.val;
+            }
+        }
+        this.setSecondValue(nv);
+    }
+
+    // End form for the second handle: parks at max through setSecondValue.
+    // The maximum never sits below the primary, so no dual clamp reads.
+    public void toSecondMax() {
+        this.setSecondValue(this.maxV);
+    }
+
+    // Strip hit test for the pump: true while the point sits inside the
+    // control rect. The pump keeps its math here in lib-owned helpers and
+    // out of demo code; geometry stays exact with x() and y() plus width()
+    // and height().
+    public bool containsAt(int x, int y) {
+        if (x < this.x()) {
+            return false;
+        }
+        if (y < this.y()) {
+            return false;
+        }
+        if (x >= this.x() + this.width()) {
+            return false;
+        }
+        if (y >= this.y() + this.height()) {
+            return false;
+        }
+        return true;
     }
 
     // Hit strip height: 26px tall per gallery .slider (styles.css 343-344,
@@ -300,16 +515,11 @@ class Slider : Control {
         return a - b;
     }
 
-    // Thumb knob edge: 20px at rest per gallery .sthumb (styles.css 359-364:
-    // width/height 20 with margin -10 centering), 16px while hovered or
-    // dragging so the hovered handle keeps its current enlarged feel.
+    // Thumb knob edge: 20px per gallery .sthumb (styles.css 359-364:
+    // width/height 20 with margin -10 centering). Hover dims the knob
+    // toward brightness 97 and press scales it 1.12 in the pump; the
+    // geometry itself never shrinks so end-stop clamps stay exact.
     public int thumbSize() {
-        if (this.hoverFlag == true) {
-            return 16;
-        }
-        if (this.dragFlag == true) {
-            return 16;
-        }
         return 20;
     }
 
@@ -359,7 +569,7 @@ class Slider : Control {
     }
 
     public int focusWidth() {
-        return GUI_FOCUS_WIDTH;
+        return FOCUS_WIDTH;
     }
 
     public int focusOffset() {
@@ -367,10 +577,10 @@ class Slider : Control {
     }
 
     void draw() {
-        GuiTheme th = currentTheme();
-        GuiColor trackBase = th.track();
-        GuiColor fillBase = th.accent();
-        GuiColor whiteBase = th.accentInk();
+        Theme th = currentTheme();
+        Color trackBase = th.track();
+        Color fillBase = th.accent();
+        Color whiteBase = th.accentInk();
         if (this.enabled() == false) {
             this.bg = trackBase;
             this.fg = th.textDim();
@@ -384,13 +594,13 @@ class Slider : Control {
                 int dimR = whiteBase.r() * 97 / 100;
                 int dimG = whiteBase.g() * 97 / 100;
                 int dimB = whiteBase.b() * 97 / 100;
-                this.thumb = new GuiColor(dimR, dimG, dimB, whiteBase.a());
+                this.thumb = new Color(dimR, dimG, dimB, whiteBase.a());
             } else {
                 if (this.dragFlag == true) {
                     int dimR2 = whiteBase.r() * 97 / 100;
                     int dimG2 = whiteBase.g() * 97 / 100;
                     int dimB2 = whiteBase.b() * 97 / 100;
-                    this.thumb = new GuiColor(dimR2, dimG2, dimB2, whiteBase.a());
+                    this.thumb = new Color(dimR2, dimG2, dimB2, whiteBase.a());
                 } else {
                     this.thumb = whiteBase;
                 }
@@ -399,23 +609,23 @@ class Slider : Control {
         this.focus = th.accent();
     }
 
-    GuiColor drawBg() {
-        return this.bg;
+    Color drawBg() {
+        return this.styleBg(this.bg);
     }
 
-    GuiColor drawFg() {
-        return this.fg;
+    Color drawFg() {
+        return this.styleFg(this.fg);
     }
 
-    GuiColor drawLine() {
-        return this.line;
+    Color drawLine() {
+        return this.styleLine(this.line);
     }
 
-    GuiColor drawThumb() {
+    Color drawThumb() {
         return this.thumb;
     }
 
-    GuiColor drawFocus() {
+    Color drawFocus() {
         return this.focus;
     }
 
@@ -543,6 +753,7 @@ class Slider : Control {
         this.val = 0;
         this.val2 = 0;
         this.dualFlag = false;
+        this.changeHandler = (void () { });
         this.hasChange = false;
         this.hoverFlag = false;
         this.dragFlag = false;
@@ -550,8 +761,8 @@ class Slider : Control {
         this.draw();
     }
 
-    public GuiColor fillColor() {
-        GuiTheme look = currentTheme();
+    public Color fillColor() {
+        Theme look = currentTheme();
         if (this.enabled() == false) {
             return look.textDim();
         }
@@ -563,15 +774,16 @@ class ProgressBar : Control {
     private int barValue;
     private int barMax;
     private bool indetFlag;
-    GuiColor bg;
-    GuiColor fg;
-    GuiColor line;
+    Color bg;
+    Color fg;
+    Color line;
 
-    construct(int x, int y, int w, int h) {
-        super(x, y, w, h);
+    construct(int x, int y, int width, int height) {
+        super(x, y, width, height);
         this.barValue = 0;
         this.barMax = 100;
         this.indetFlag = false;
+        this.setControlKind(kindProgressBar);
         this.draw();
     }
 
@@ -579,14 +791,16 @@ class ProgressBar : Control {
         return this.barValue;
     }
 
-    public void setValue(int v) {
-        if (v < 0) {
-            v = 0;
+    public void setValue(int newValue) {
+        if (newValue < 0) {
+            newValue = 0;
         }
-        if (v > this.barMax) {
-            v = this.barMax;
+        if (newValue > this.barMax) {
+            newValue = this.barMax;
         }
-        this.barValue = v;
+        this.barValue = newValue;
+        this.draw();
+        this.markDirty();
     }
 
     public int maximum() {
@@ -601,6 +815,8 @@ class ProgressBar : Control {
         if (this.barValue > this.barMax) {
             this.barValue = this.barMax;
         }
+        this.draw();
+        this.markDirty();
     }
 
     public bool isIndeterminate() {
@@ -609,6 +825,8 @@ class ProgressBar : Control {
 
     public void setIndeterminate(bool v) {
         this.indetFlag = v;
+        this.draw();
+        this.markDirty();
     }
 
     // Centered 10px bar; short controls shrink the bar instead of pushing
@@ -661,7 +879,7 @@ class ProgressBar : Control {
     }
 
     void draw() {
-        GuiTheme th = currentTheme();
+        Theme th = currentTheme();
         this.bg = th.track();
         if (this.enabled() == false) {
             this.fg = th.textDim();
@@ -675,16 +893,16 @@ class ProgressBar : Control {
         this.line = th.border();
     }
 
-    GuiColor drawBg() {
-        return this.bg;
+    Color drawBg() {
+        return this.styleBg(this.bg);
     }
 
-    GuiColor drawFg() {
-        return this.fg;
+    Color drawFg() {
+        return this.styleFg(this.fg);
     }
 
-    GuiColor drawLine() {
-        return this.line;
+    Color drawLine() {
+        return this.styleLine(this.line);
     }
 
     // Solid bodies for the fill pass: track plus accent proportion fill,
@@ -765,8 +983,8 @@ class ProgressBar : Control {
         this.draw();
     }
 
-    public GuiColor fillColor() {
-        GuiTheme look = currentTheme();
+    public Color fillColor() {
+        Theme look = currentTheme();
         if (this.enabled() == false) {
             return look.textDim();
         }

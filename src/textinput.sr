@@ -6,7 +6,7 @@ mod export gui;
 // pump renders displayText() with vulkan.qs drawAtlasText (see paintMaskOn);
 // the stroke path below uses drawText with the same mask string.
 //
-// Depends ONLY on SPEC S6 foundations (Control, GuiColor, GuiTheme,
+// Depends ONLY on SPEC S6 foundations (Control, Color, Theme,
 // currentTheme()) plus the vulkan.qs API (drawRoundRectStroke, drawRoundRectFill, drawText,
 // drawAtlasText, FontAtlas). No sibling imports. No #on regions,
 // no os.name(), no vk* grants, no new natives. Events are void ()-only.
@@ -16,29 +16,33 @@ mod export gui;
 // Theme roles (every channel comes from currentTheme(), never a hardcoded
 // RGB literal): the "Opaque Mac" gallery (styles.css .text/.area) gives a
 // surface fill + sf-border (border()) body at radius 8
-// (GUI_CORNER_RADIUS default until overridden), 13.5px text with 7/10
+// (CORNER_RADIUS default until overridden), 13.5px text with 7/10
 // padding, textDim placeholder when value is empty, foreground text
 // otherwise, textDim text while disabled. Focus draws a 2px accent outline
-// ring outside the body via cornerSeg (GUI_FOCUS_WIDTH offset, drawFocus())
-// and swaps the body border to accent-hi (accentHi()). An invalid email
-// (kind == "email" with isValid() false) draws a danger border plus a
-// danger outline automatically by reusing isValid() -- no separate
-// isInvalidVisual()/refreshValidity() exists. TextArea shares the same
-// chrome in a taller box (gallery min-height 74). The caret bar draws only
-// while focused and enabled, in the focus color (accent, danger when
-// invalid) via drawCaret(). Disabled controls keep their fill/border with
+// ring outside the body via cornerSeg (FOCUS_WIDTH offset, drawFocus())
+// and swaps the body border to accent-hi (accentHi()). An invalid field
+// (isInvalidVisual() true: the explicit setInvalid() override, or kind ==
+// "email" with isValid() false) draws a danger border plus a danger outline
+// automatically; refreshValidity() re-resolves that chrome after
+// programmatic edits. TextArea shares the same
+// chrome in a taller box (gallery min-height 74). The caret bar
+// (paintCaretOn()) draws only while focused and enabled, in the focus
+// color (accent, danger when invalid) via drawCaret(). Disabled controls
+// keep their fill/border with
 // textDim text and fire no events (state setters still store, handlers are
 // suppressed; submit() returns early). Corners use cornerRadius() and
-// insets use GUI_PADDING/GUI_FOCUS_WIDTH.
+// insets use PADDING/FOCUS_WIDTH.
 //
 // Gallery metric helpers (additive; every existing verb is untouched):
 // padX()/padY() expose the 10/7 gallery padding (.text/.area padding
 // 7px 10px), fieldRadius() exposes cornerRadius() under its gallery name
-// (8 by default via GUI_CORNER_RADIUS), minHeight() is 32 for TextBox and
+// (8 by default via CORNER_RADIUS), minHeight() is 32 for TextBox and
 // 74 for TextArea (gallery .area min-height), and caretWidth() is the 1px
-// caret bar (one 14px pushSeg while focused and enabled). paintOn() and
-// paintMaskOn() derive the text/caret x origin from padX() so insets stay
-// consistent. Construct sizes are frozen by SPEC S6 and unchanged: TextBox
+// caret bar (one 14px pushSeg in paintCaretOn() while focused and enabled).
+// paintOn()/paintMaskOn()/paintCaretOn() and the staging emitter share the
+// fieldTextX()/caretTop() origin so insets stay consistent; caretX() adds
+// the measured prefix advance plus the 1px gap, clamped inside the field.
+// Construct sizes are frozen by SPEC S6 and unchanged: TextBox
 // stays 200x28 while gallery rows render full-width at ~32px tall, so
 // callers treat minHeight() as advisory and size at or above it; TextArea
 // keeps its explicit (x, y, w, h) with no default to drift.
@@ -49,6 +53,53 @@ mod export gui;
 // partial setup and repeat calls. Style: nested ifs only (never else-if
 // chains), no field-increment counters, whole-string checks only, string
 // length and s[i] bound to locals before use.
+//
+// Scroll bars (see the ownership table in scrollbar.sr): TextArea owns a
+// private vertical plus horizontal bar (lines vs lineFit(); wide lines vs
+// visibleCols()); the single-line TextBox owns none. Bars are member-held
+// (never tree children), start autoHide ON, and sync through
+// syncScrollBar() as range 0..maxTop, pageStep the window size, value the
+// current offset, docked as 14px overlay chrome at scrollBarWidth().
+// Accessors vScrollBar()/hScrollBar()/scrollBar(), offsets
+// scrollLeft()/setScrollLeft(), overflow needsScroll()/needsHScroll(),
+// visibility scrollVisible()/hScrollVisible(), policy
+// scrollPolicy()/setScrollPolicy() and showScrollBar()/hideScrollBar() are
+// additive: every verb documented above keeps its signature and SPEC S6
+// stays untouched. Paint ignores the horizontal offset until the M5
+// scroll-container milestone, so v1 state plus chrome is
+// headless-verifiable. Line cache: resplit() refreshes cacheLines on every
+// content mutation (construct/setText/appendText/backspace/deleteForward/
+// deleteSelection/cutSelection/pasteSelection/clearInput/
+// destroy); lineCount()/maxLineLen()/lineAt()/paintOn() and the gallery
+// emitter read the cache, so per-frame work splits nothing and news no
+// array.
+//
+// Selection (mouse drag + Ctrl+A/C/X/V, password excluded): each field
+// carries an anchor (selAnchor) beside the caret (caretPos); the range is
+// [selectionStart(), selectionEnd()) with hasSelection() false while
+// collapsed. selectAll()/clearSelection() change no content (no event,
+// still DIRTY); selectedText() reads the range. Password never selects:
+// every anchor store collapses to the caret and hasSelection() stays
+// false, so masked text cannot leak through copy. The mouse lives in the
+// host.sr pump (press maps x through the measured atlas advance to
+// an index and beginSelect()s, motion extendSelect()s, release
+// endSelect()s; the selecting() flag marks the drag). Typing
+// (appendText) replaces the range silently then inserts once (one
+// onChange); backspace()/deleteForward() drop the range through
+// deleteSelection(); arrows collapse through setCaretIndex() and extend
+// through extendSelect() under Shift. copySelection() stages
+// selectedText() into the app-wide slot below; cutSelection() copies
+// then deletes (fires onChange); pasteSelection() inserts the slot at
+// the caret over the range (fires onChange). The slot is the backing
+// store plus fallback: the consumer pump owns the real system clipboard
+// from it and refills it from the system on paste, so cross-app works
+// while intra-app always works even with no owner. Stores cap at textClipCap chars (FIELD_MAX scale); longer copies truncate. Highlight is full
+// accent fill plus accent-ink glyphs (the ListView pill precedent at
+// char granularity), staged by the staging emitters through the existing
+// fill/text helpers with no new vk grants. TextArea offsets are linear
+// over value (with "\n"); lineStartAt()/caretLine()/caretCol()/
+// offsetAt() map lines, and revealCaret() keeps the caret line inside
+// the topLine window.
 
 // Keep ASCII digits; drop every other char (bind s[i] to a local first).
 string textBoxFilterDigits(string s) {
@@ -68,6 +119,56 @@ string textBoxMaskFor(string s) {
     return "*".repeat(s.length);
 }
 
+// App-wide text clipboard (backing store plus fallback for the real
+// system clipboard the consumer pump owns and serves): Ctrl+C stages here,
+// Ctrl+V inserts from here. Hoisted module state, never per-frame;
+// stores cap at textClipCap chars. Plain data, no events, no natives.
+// textClipRev() exposes the store revision the pump polls to claim
+// ownership after each copy or cut; textClipLen() exposes the capped
+// length without copying the bytes.
+string[] textClipSlot = [""];
+int textClipCap = 4096;
+int[] textClipSeq = [0];
+
+string textClipGet() {
+    if (textClipSlot.length == 0) { return ""; }
+    return textClipSlot[0];
+}
+
+int textClipRev() {
+    if (textClipSeq.length == 0) { return 0; }
+    return textClipSeq[0];
+}
+
+int textClipLen() {
+    if (textClipSlot.length == 0) { return 0; }
+    string cur = textClipSlot[0];
+    return cur.length;
+}
+
+void textClipStore(string s) {
+    string mut c = s;
+    int cap = textClipCap;
+    if (c.length > cap) {
+        c = c.substring(0, cap);
+    }
+    if (textClipSlot.length == 0) {
+        textClipSlot.push(c);
+        if (textClipSeq.length == 0) {
+            textClipSeq.push(1);
+        } else {
+            textClipSeq[0]++;
+        }
+        return;
+    }
+    textClipSlot[0] = c;
+    if (textClipSeq.length == 0) {
+        textClipSeq.push(1);
+    } else {
+        textClipSeq[0]++;
+    }
+}
+
 class TextBox : Control {
     string kindName;
     string value;
@@ -76,12 +177,21 @@ class TextBox : Control {
     bool hasChange;
     void () submitCb;
     bool hasSubmit;
+    void () backspaceStartCb;
+    bool hasBackspaceStart;
     bool focused;
+    bool hovered;
     int caretPos;
-    GuiColor bg;
-    GuiColor fg;
-    GuiColor line;
-    GuiColor focus;
+    int selAnchor;
+    bool selHeld;
+    bool invalidFlag;
+    bool seamlessFlag;
+    Color bg;
+    Color fg;
+    Color line;
+    Color focus;
+    Color selBg;
+    Color selInk;
     construct(string kind) {
         super(0, 0, 200, 28);
         this.setPosition(0, 0);
@@ -109,15 +219,27 @@ class TextBox : Control {
         this.hasChange = false;
         this.submitCb = (void () { });
         this.hasSubmit = false;
+        this.backspaceStartCb = (void () { });
+        this.hasBackspaceStart = false;
         this.focused = false;
+        this.hovered = false;
         this.caretPos = 0;
+        this.selAnchor = 0;
+        this.selHeld = false;
+        this.invalidFlag = false;
+        this.seamlessFlag = false;
+        this.setControlKind(kindTextBox);
         this.draw();
     }
     // Gallery metrics (styles.css .text): 10px horizontal / 7px vertical
-    // padding, radius 8 (live cornerRadius(), GUI_CORNER_RADIUS default),
+    // padding, radius 8 (live cornerRadius(), CORNER_RADIUS default),
     // 32px minimum single-line height, 1px caret bar.
     int padX() {
         return 10;
+    }
+    public void onBackspaceAtStart(void () handler) {
+        this.backspaceStartCb = handler;
+        this.hasBackspaceStart = true;
     }
     int padY() {
         return 7;
@@ -131,16 +253,66 @@ class TextBox : Control {
     int caretWidth() {
         return 1;
     }
+    // Text/caret origin shared by paintOn()/paintMaskOn()/paintCaretOn()
+    // and the staging emitter: text draws at fieldTextX(), so the caret
+    // measures from the same x (never bare x()).
+    int fieldTextX() {
+        return this.x() + this.padX();
+    }
+    // Caret/text top shared by the same sites: the vertically centered
+    // 14px band, clamped to the field top like paintOn() always was.
+    int caretTop() {
+        if (this.seamlessFlag == true) {
+            return this.y() + 10;
+        }
+        int ty = this.y() + this.height() / 2 - 7;
+        if (ty < this.y()) {
+            ty = this.y();
+        }
+        return ty;
+    }
+
+    public void setSeamless(bool v) {
+        if (this.seamlessFlag != v) {
+            this.seamlessFlag = v;
+            this.markDirty();
+        }
+    }
+
+    public bool isSeamless() {
+        return this.seamlessFlag;
+    }
+    // Caret x from an atlas-measured visible-prefix advance (the same
+    // integer-advance walk the text draw uses, over the same
+    // displayText()/mask string it draws): origin + advance + the 1px
+    // native gap, clamped inside the field insets. Callers measure with
+    // atlasTextWidthRange(atlas, shown, 0, cpos): a range walk with no
+    // substring and no new array per frame.
+    int caretX(int prefixW) {
+        int mut x = this.fieldTextX() + prefixW + 1;
+        int minX = this.fieldTextX();
+        int mut maxX = this.x() + this.width() - this.padX() - this.caretWidth();
+        if (maxX < minX) {
+            maxX = minX;
+        }
+        if (x < minX) {
+            x = minX;
+        }
+        if (x > maxX) {
+            x = maxX;
+        }
+        return x;
+    }
     string kind() {
         return this.kindName;
     }
     string text() {
         return this.value;
     }
-    void setText(string t) {
-        string mut next = t;
+    void setText(string newText) {
+        string mut next = newText;
         if (this.kindName == "numeric") {
-            next = textBoxFilterDigits(t);
+            next = textBoxFilterDigits(newText);
         }
         if (this.value == next) {
             return;
@@ -149,7 +321,13 @@ class TextBox : Control {
         string cur = this.value;
         int n = cur.length;
         this.caretPos = n;
+        this.selAnchor = n;
+        this.draw();
+        this.markDirty();
         if (this.enabled() == false) {
+            return;
+        }
+        if (this.visible() == false) {
             return;
         }
         if (this.hasChange == false) {
@@ -174,6 +352,36 @@ class TextBox : Control {
         }
         return true;
     }
+    // Explicit invalid override (styles.css .text.invalid, GALLERY_SPEC 2.6):
+    // setInvalid(true) forces the danger outline on any kind (the email
+    // submit handler pins it while the value fails validation);
+    // setInvalid(false) drops the override back to the computed state.
+    // Every call re-resolves colors and dirties, like every mutator here.
+    void setInvalid(bool v) {
+        this.invalidFlag = v;
+        this.draw();
+        this.markDirty();
+    }
+    // True while the field must draw the danger outline: either the
+    // explicit override is set or the computed check fails (email without
+    // "@"). Draw sites and the staging emitter read this, never isValid()
+    // directly, so forced and computed states share one visual.
+    bool isInvalidVisual() {
+        if (this.invalidFlag == true) {
+            return true;
+        }
+        if (this.isValid() == false) {
+            return true;
+        }
+        return false;
+    }
+    // Re-resolve the danger/normal chrome from the current text and flag
+    // (call after programmatic edits that bypass setText, or after a theme
+    // swap that must restyle a parked invalid). Idempotent: pure redraw.
+    void refreshValidity() {
+        this.draw();
+        this.markDirty();
+    }
     void onChange(void () handler) {
         this.changeCb = handler;
         this.hasChange = true;
@@ -184,6 +392,9 @@ class TextBox : Control {
     }
     void submit() {
         if (this.enabled() == false) {
+            return;
+        }
+        if (this.visible() == false) {
             return;
         }
         if (this.hasSubmit == false) {
@@ -198,6 +409,16 @@ class TextBox : Control {
     }
     void setFocused(bool v) {
         this.focused = v;
+        this.draw();
+        this.markDirty();
+    }
+    bool isHovered() {
+        return this.hovered;
+    }
+    void setHovered(bool v) {
+        this.hovered = v;
+        this.draw();
+        this.markDirty();
     }
     int caretIndex() {
         return this.caretPos;
@@ -212,12 +433,194 @@ class TextBox : Control {
             i = n;
         }
         this.caretPos = i;
+        this.selAnchor = i;
+        this.draw();
+        this.markDirty();
+    }
+    // Selection anchor store (clamped; password collapses to the caret so
+    // masked text never selects). DIRTY, no event (content unchanged).
+    void setSelAnchor(int i) {
+        string cur = this.value;
+        int n = cur.length;
+        if (i < 0) {
+            i = 0;
+        }
+        if (i > n) {
+            i = n;
+        }
+        if (this.kindName == "password") {
+            this.selAnchor = this.caretPos;
+            this.draw();
+            this.markDirty();
+            return;
+        }
+        this.selAnchor = i;
+        this.draw();
+        this.markDirty();
+    }
+    // Caret move that keeps the anchor (Shift+arrows, mouse drag extend).
+    // Password collapses like every other anchor store. DIRTY, no event.
+    void extendSelect(int i) {
+        string cur = this.value;
+        int n = cur.length;
+        if (i < 0) {
+            i = 0;
+        }
+        if (i > n) {
+            i = n;
+        }
+        this.caretPos = i;
+        if (this.kindName == "password") {
+            this.selAnchor = i;
+            this.draw();
+            this.markDirty();
+            return;
+        }
+        this.draw();
+        this.markDirty();
+    }
+    // Press entry: collapse both ends onto the x-mapped index and open the
+    // drag session the pump extends and releases. DIRTY, no event.
+    void beginSelect(int i) {
+        string cur = this.value;
+        int n = cur.length;
+        if (i < 0) {
+            i = 0;
+        }
+        if (i > n) {
+            i = n;
+        }
+        this.caretPos = i;
+        this.selAnchor = i;
+        this.selHeld = true;
+        this.draw();
+        this.markDirty();
+    }
+    // Release entry: close the drag session. DIRTY, no event.
+    void endSelect() {
+        this.selHeld = false;
+        this.draw();
+        this.markDirty();
+    }
+    bool selecting() {
+        return this.selHeld;
+    }
+    // True while a non-password range is open (anchor != caret, clamped).
+    bool hasSelection() {
+        if (this.kindName == "password") {
+            return false;
+        }
+        string cur = this.value;
+        int n = cur.length;
+        int mut a = this.selAnchor;
+        int mut c = this.caretPos;
+        if (a < 0) {
+            a = 0;
+        }
+        if (a > n) {
+            a = n;
+        }
+        if (c < 0) {
+            c = 0;
+        }
+        if (c > n) {
+            c = n;
+        }
+        if (a == c) {
+            return false;
+        }
+        return true;
+    }
+    int selectionStart() {
+        string cur = this.value;
+        int n = cur.length;
+        int mut a = this.selAnchor;
+        int mut c = this.caretPos;
+        if (a < 0) {
+            a = 0;
+        }
+        if (a > n) {
+            a = n;
+        }
+        if (c < 0) {
+            c = 0;
+        }
+        if (c > n) {
+            c = n;
+        }
+        if (this.kindName == "password") {
+            return c;
+        }
+        if (a < c) {
+            return a;
+        }
+        return c;
+    }
+    int selectionEnd() {
+        string cur = this.value;
+        int n = cur.length;
+        int mut a = this.selAnchor;
+        int mut c = this.caretPos;
+        if (a < 0) {
+            a = 0;
+        }
+        if (a > n) {
+            a = n;
+        }
+        if (c < 0) {
+            c = 0;
+        }
+        if (c > n) {
+            c = n;
+        }
+        if (this.kindName == "password") {
+            return c;
+        }
+        if (a > c) {
+            return a;
+        }
+        return c;
+    }
+    string selectedText() {
+        if (this.kindName == "password") {
+            return "";
+        }
+        int ss = this.selectionStart();
+        int se = this.selectionEnd();
+        if (ss >= se) {
+            return "";
+        }
+        string cur = this.value;
+        return cur.substring(ss, se - ss);
+    }
+    // Select-all (Ctrl+A): anchor parks at 0, caret at the end. Password
+    // collapses instead (no selection). DIRTY, no event.
+    void selectAll() {
+        string cur = this.value;
+        int n = cur.length;
+        this.caretPos = n;
+        this.selAnchor = n;
+        if (this.kindName == "password") {
+            this.draw();
+            this.markDirty();
+            return;
+        }
+        this.selAnchor = 0;
+        this.draw();
+        this.markDirty();
+    }
+    void clearSelection() {
+        this.selAnchor = this.caretPos;
+        this.draw();
+        this.markDirty();
     }
     string placeholder() {
         return this.hint;
     }
     void setPlaceholder(string p) {
         this.hint = p;
+        this.draw();
+        this.markDirty();
     }
     void appendText(string s) {
         string mut add = s;
@@ -236,9 +639,44 @@ class TextBox : Control {
         if (c > n) {
             c = n;
         }
+        // Typing over a selection replaces it: drop the range silently
+        // (one onChange for the whole keystroke below, never two). An
+        // invalid keystroke already returned above, so the range survives
+        // filtered-out input.
+        bool replace = false;
+        if (this.hasSelection() == true) {
+            replace = true;
+        }
+        if (this.kindName == "password") {
+            replace = false;
+        }
+        if (replace == true) {
+            int mut ss = this.selectionStart();
+            int mut se = this.selectionEnd();
+            if (ss < 0) {
+                ss = 0;
+            }
+            if (se > n) {
+                se = n;
+            }
+            if (ss < se) {
+                string sleft = cur.substring(0, ss);
+                string sright = cur.substring(se, n - se);
+                cur = sleft + sright;
+                n = cur.length;
+                c = ss;
+            }
+        }
+        if (c < 0) {
+            c = 0;
+        }
+        if (c > n) {
+            c = n;
+        }
         this.caretPos = c;
-        string left = cur.slice(0, c);
-        string right = cur.slice(c, n);
+        this.selAnchor = c;
+        string left = cur.substring(0, c);
+        string right = cur.substring(c, n - c);
         string mut next = left + add;
         next = next + right;
         if (cur == next) {
@@ -259,7 +697,13 @@ class TextBox : Control {
             nc = 0;
         }
         this.caretPos = nc;
+        this.selAnchor = nc;
+        this.draw();
+        this.markDirty();
         if (this.enabled() == false) {
+            return;
+        }
+        if (this.visible() == false) {
             return;
         }
         if (this.hasChange == false) {
@@ -270,6 +714,10 @@ class TextBox : Control {
         }
     }
     void backspace() {
+        if (this.hasSelection() == true) {
+            this.deleteSelection();
+            return;
+        }
         string cur = this.value;
         int n = cur.length;
         int mut c = this.caretPos;
@@ -280,7 +728,11 @@ class TextBox : Control {
             c = n;
         }
         this.caretPos = c;
+        this.selAnchor = c;
         if (c <= 0) {
+            if (this.enabled() == true && this.visible() == true && this.hasBackspaceStart == true && this.backspaceStartCb != null) {
+                this.backspaceStartCb();
+            }
             return;
         }
         if (n <= 0) {
@@ -288,12 +740,18 @@ class TextBox : Control {
         }
         int mut m = c;
         m--;
-        string left = cur.slice(0, m);
-        string right = cur.slice(c, n);
+        string left = cur.substring(0, m);
+        string right = cur.substring(c, n - c);
         string next = left + right;
         this.value = next;
         this.caretPos = m;
+        this.selAnchor = m;
+        this.draw();
+        this.markDirty();
         if (this.enabled() == false) {
+            return;
+        }
+        if (this.visible() == false) {
             return;
         }
         if (this.hasChange == false) {
@@ -303,14 +761,141 @@ class TextBox : Control {
             this.changeCb();
         }
     }
+    // Forward delete (Delete key): drops the selection first, else the
+    // char under the caret. Fires onChange only on real change.
+    void deleteForward() {
+        if (this.hasSelection() == true) {
+            this.deleteSelection();
+            return;
+        }
+        string cur = this.value;
+        int n = cur.length;
+        int mut c = this.caretPos;
+        if (c < 0) {
+            c = 0;
+        }
+        if (c > n) {
+            c = n;
+        }
+        this.caretPos = c;
+        this.selAnchor = c;
+        if (c >= n) {
+            return;
+        }
+        if (n <= 0) {
+            return;
+        }
+        int mut e = c;
+        e++;
+        string left = cur.substring(0, c);
+        string right = cur.substring(e, n - e);
+        string next = left + right;
+        this.value = next;
+        this.draw();
+        this.markDirty();
+        if (this.enabled() == false) {
+            return;
+        }
+        if (this.visible() == false) {
+            return;
+        }
+        if (this.hasChange == false) {
+            return;
+        }
+        if (this.changeCb != null) {
+            this.changeCb();
+        }
+    }
+    // Drop the selected range (the shared remover behind backspace,
+    // deleteForward, cut and typing-replace): caret parks at the range
+    // start, anchor collapses with it. Fires onChange (content changed).
+    // Password never selects, so this is a silent no-op there.
+    void deleteSelection() {
+        if (this.kindName == "password") {
+            return;
+        }
+        int mut ss = this.selectionStart();
+        int mut se = this.selectionEnd();
+        string cur = this.value;
+        int n = cur.length;
+        if (ss < 0) {
+            ss = 0;
+        }
+        if (se > n) {
+            se = n;
+        }
+        if (ss >= se) {
+            return;
+        }
+        string left = cur.substring(0, ss);
+        string right = cur.substring(se, n - se);
+        string next = left + right;
+        this.value = next;
+        this.caretPos = ss;
+        this.selAnchor = ss;
+        this.draw();
+        this.markDirty();
+        if (this.enabled() == false) {
+            return;
+        }
+        if (this.visible() == false) {
+            return;
+        }
+        if (this.hasChange == false) {
+            return;
+        }
+        if (this.changeCb != null) {
+            this.changeCb();
+        }
+    }
+    // Stage the range into the INTERNAL slot (Ctrl+C). No event, no dirty:
+    // nothing stored on the field changed. Password/no-selection: no-op.
+    void copySelection() {
+        if (this.kindName == "password") {
+            return;
+        }
+        if (this.hasSelection() == false) {
+            return;
+        }
+        textClipStore(this.selectedText());
+    }
+    // Copy then drop the range (Ctrl+X, fires onChange through
+    // deleteSelection). Password/no-selection: no-op.
+    void cutSelection() {
+        if (this.kindName == "password") {
+            return;
+        }
+        if (this.hasSelection() == false) {
+            return;
+        }
+        textClipStore(this.selectedText());
+        this.deleteSelection();
+    }
+    // Insert the INTERNAL slot at the caret over the range (Ctrl+V;
+    // numeric kinds filter first; empty slot is a no-op). Fires onChange
+    // on real change through appendText.
+    void pasteSelection() {
+        string clip = textClipGet();
+        if (clip == "") {
+            return;
+        }
+        this.appendText(clip);
+    }
     void clearInput() {
         if (this.value == "") {
             this.caretPos = 0;
+            this.selAnchor = 0;
             return;
         }
         this.value = "";
         this.caretPos = 0;
+        this.selAnchor = 0;
+        this.draw();
+        this.markDirty();
         if (this.enabled() == false) {
+            return;
+        }
+        if (this.visible() == false) {
             return;
         }
         if (this.hasChange == false) {
@@ -321,7 +906,7 @@ class TextBox : Control {
         }
     }
     void draw() {
-        GuiTheme th = currentTheme();
+        Theme th = currentTheme();
         this.bg = th.surface();
         if (this.enabled() == false) {
             this.fg = th.textDim();
@@ -332,7 +917,7 @@ class TextBox : Control {
                 this.fg = th.foreground();
             }
         }
-        if (this.isValid() == false) {
+        if (this.isInvalidVisual() == true) {
             this.line = th.danger();
             this.focus = th.danger();
         } else {
@@ -345,31 +930,44 @@ class TextBox : Control {
                     this.focus = th.accent();
                 }
             } else {
-                this.line = th.border();
+                if (this.hovered == true && this.enabled() == true) {
+                    this.bg = buttonShade(th.surface(), 10);
+                    this.line = buttonShade(th.border(), 30);
+                } else {
+                    this.line = th.border();
+                }
                 this.focus = th.accent();
             }
         }
+        this.selBg = th.accent();
+        this.selInk = th.accentInk();
     }
-    GuiColor drawBg() {
-        return this.bg;
+    Color drawBg() {
+        return this.styleBg(this.bg);
     }
-    GuiColor drawFg() {
-        return this.fg;
+    Color drawFg() {
+        return this.styleFg(this.fg);
     }
-    GuiColor drawLine() {
-        return this.line;
+    Color drawLine() {
+        return this.styleLine(this.line);
     }
-    GuiColor drawFocus() {
+    Color drawFocus() {
         return this.focus;
     }
-    GuiColor drawCaret() {
+    Color drawCaret() {
         return this.focus;
+    }
+    Color drawAccent() {
+        return this.selBg;
+    }
+    Color drawInk() {
+        return this.selInk;
     }
 
     // Solid body of this control for the fill pass: the same watertight
     // perimeter strokeRect outlines, emitted as triangle-list vertices.
     int fillOn(int[] staging, int vtx, int fbW, int fbH) {
-        if (this.visible() == false) {
+        if (this.visible() == false || this.seamlessFlag == true) {
             return vtx;
         }
         return drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
@@ -397,47 +995,22 @@ class TextBox : Control {
         }
         int bx = this.x();
         int by = this.y();
+        if (this.seamlessFlag == true) {
+            return vtx;
+        }
         vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, this.width(), this.height(), this.cornerRadius());
         if (this.focused == true) {
             if (this.enabled() == true) {
-                int fx = bx - GUI_FOCUS_WIDTH;
-                int fy = by - GUI_FOCUS_WIDTH;
-                int fw = this.width() + GUI_FOCUS_WIDTH * 2;
-                int fh = this.height() + GUI_FOCUS_WIDTH * 2;
+                int fx = bx - FOCUS_WIDTH;
+                int fy = by - FOCUS_WIDTH;
+                int fw = this.width() + FOCUS_WIDTH * 2;
+                int fh = this.height() + FOCUS_WIDTH * 2;
                 vtx = this.cornerSeg(staging, vtx, cap, fbW, fbH, fx, fy, fw, fh, this.cornerRadius());
             }
         }
-        int ty = by + this.height() / 2 - 7;
-        if (ty < by) {
-            ty = by;
-        }
-        string cur = this.value;
-        string shown = this.displayText();
-        if (cur == "") {
-            if (this.hint == "") {
-            } else {
-                shown = this.hint;
-            }
-        }
-        // NOTEXT: vtx = drawText(staging, vtx, shown, bx + 10, ty, 2, fbW, fbH, cap);
-        if (this.focused == true) {
-            if (this.enabled() == true) {
-                int n = cur.length;
-                int mut c = this.caretPos;
-                if (c < 0) {
-                    c = 0;
-                }
-                if (c > n) {
-                    c = n;
-                }
-                int cx = bx + this.padX() + c * 8;
-                double dx = cx;
-                double dy = ty;
-                double ex = cx;
-                double ey = ty + 14;
-                vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, dx, dy, ex, ey);
-            }
-        }
+        // Caret is paintCaretOn()'s job (atlas-measured mate to
+        // paintMaskOn()): this stroke path draws chrome only, never a
+        // fixed-estimate bar, so measure and draw cannot diverge.
         return vtx;
     }
     int paintMaskOn(int[] staging, int vtx, FontAtlas atlas, int fbW, int fbH) {
@@ -452,12 +1025,53 @@ class TextBox : Control {
         if (fbH <= 0) {
             return vtx;
         }
-        int ty = this.y() + this.height() / 2 - 7;
-        if (ty < this.y()) {
-            ty = this.y();
-        }
-        vtx = drawAtlasText(staging, vtx, atlas, this.displayText(), this.x() + this.padX(), ty, fbW, fbH, cap);
+        int ty = this.caretTop();
+        vtx = drawAtlasText(staging, vtx, atlas, this.displayText(), this.fieldTextX(), ty, fbW, fbH, cap);
         return vtx;
+    }
+    // Measured caret for the atlas pipeline (mate to paintMaskOn()): the
+    // 1px bar sits at caretX() over the atlas advance of the visible
+    // displayText() prefix (mask glyphs when password, plain otherwise --
+    // the same string paintMaskOn() draws, the same integer advances its
+    // draw walks), plus the 1px native gap, clamped inside the field.
+    // Feed it the line-staging buffer with the same cap/fbW/fbH as
+    // paintOn(), and the same atlas instance paintMaskOn() draws with, so
+    // measure and draw never diverge. The prefix walks by (offset, length)
+    // with no substring and no new array per frame.
+    int paintCaretOn(int[] staging, int vtx, FontAtlas atlas, int fbW, int fbH) {
+        if (this.visible() == false) {
+            return vtx;
+        }
+        if (this.isFocused() == false) {
+            return vtx;
+        }
+        if (this.enabled() == false) {
+            return vtx;
+        }
+        int cap = staging.length;
+        if (fbW <= 0) {
+            return vtx;
+        }
+        if (fbH <= 0) {
+            return vtx;
+        }
+        string shown = this.displayText();
+        int sn = shown.length;
+        int mut c = this.caretPos;
+        if (c < 0) {
+            c = 0;
+        }
+        if (c > sn) {
+            c = sn;
+        }
+        int prefixW = atlasTextWidthRange(atlas, shown, 0, c);
+        int cx = this.caretX(prefixW);
+        int ty = this.caretTop();
+        double dx = cx;
+        double dy = ty;
+        double ex = cx;
+        double ey = ty + 14;
+        return this.pushSeg(staging, vtx, cap, fbW, fbH, dx, dy, ex, ey);
     }
     void destroy() {
         this.value = "";
@@ -466,8 +1080,14 @@ class TextBox : Control {
         this.hasChange = false;
         this.submitCb = (void () { });
         this.hasSubmit = false;
+        this.backspaceStartCb = (void () { });
+        this.hasBackspaceStart = false;
         this.focused = false;
+        this.hovered = false;
         this.caretPos = 0;
+        this.selAnchor = 0;
+        this.selHeld = false;
+        this.invalidFlag = false;
         this.draw();
     }
 }
@@ -477,20 +1097,50 @@ class TextArea : Control {
     void () changeCb;
     bool hasChange;
     bool focused;
+    bool hovered;
+    int caretPos;
+    int selAnchor;
+    bool selHeld;
+    bool seamlessFlag;
+    void () backspaceStartCb;
+    bool hasBackspaceStart;
     int topLine;
-    GuiColor bg;
-    GuiColor fg;
-    GuiColor line;
-    GuiColor focus;
-    construct(int x, int y, int w, int h) {
-        super(x, y, w, h);
+    private int leftCol;
+    private ScrollBar vBar;
+    private ScrollBar hBar;
+    private string scrollRule;
+    private string[] cacheLines;
+    Color bg;
+    Color fg;
+    Color line;
+    Color focus;
+    Color selBg;
+    Color selInk;
+    construct(int x, int y, int width, int height) {
+        super(x, y, width, height);
         this.setPosition(x, y);
-        this.setSize(w, h);
+        this.setSize(width, height);
         this.value = "";
         this.changeCb = (void () { });
         this.hasChange = false;
         this.focused = false;
+        this.hovered = false;
+        this.caretPos = 0;
+        this.selAnchor = 0;
+        this.selHeld = false;
+        this.seamlessFlag = false;
+        this.backspaceStartCb = (void () { });
+        this.hasBackspaceStart = false;
         this.topLine = 0;
+        this.leftCol = 0;
+        this.scrollRule = "auto";
+        this.resplit();
+        this.vBar = new ScrollBar("vertical");
+        this.vBar.setAutoHide(true);
+        this.hBar = new ScrollBar("horizontal");
+        this.hBar.setAutoHide(true);
+        this.syncScrollBar();
+        this.setControlKind(kindTextArea);
         this.draw();
     }
     // Gallery metrics (styles.css .area): same 10/7 padding and radius-8
@@ -499,6 +1149,10 @@ class TextArea : Control {
     // caret weight; TextArea itself draws no caret (scroll view).
     int padX() {
         return 10;
+    }
+    public void onBackspaceAtStart(void () handler) {
+        this.backspaceStartCb = handler;
+        this.hasBackspaceStart = true;
     }
     int padY() {
         return 7;
@@ -515,14 +1169,22 @@ class TextArea : Control {
     string text() {
         return this.value;
     }
-    void setText(string t) {
-        if (this.value == t) {
+    // Re-split the cached lines after any content mutation. Paint, the
+    // scroll metrics and the staging emitter read the cache, so per-frame
+    // work allocates nothing (no per-frame split/new).
+    void resplit() {
+        this.cacheLines = this.value.split("\n");
+    }
+    void setText(string newText) {
+        if (this.value == newText) {
             return;
         }
-        this.value = t;
-        string cur = this.value;
-        string[] lines = cur.split("\n");
-        int n = lines.length;
+        this.value = newText;
+        int nn = newText.length;
+        this.caretPos = nn;
+        this.selAnchor = nn;
+        this.resplit();
+        int n = this.cacheLines.length;
         int mut off = this.topLine;
         if (off < 0) {
             off = 0;
@@ -536,7 +1198,14 @@ class TextArea : Control {
             off = m;
         }
         this.topLine = off;
+        this.revealCaret();
+        this.syncScrollBar();
+        this.draw();
+        this.markDirty();
         if (this.enabled() == false) {
+            return;
+        }
+        if (this.visible() == false) {
             return;
         }
         if (this.hasChange == false) {
@@ -553,16 +1222,30 @@ class TextArea : Control {
     bool isFocused() {
         return this.focused;
     }
+    // Seamless text areas draw without their own frame (the frame is owned
+    // by the surrounding editor); mirror the TextBox accessor so the scene
+    // emitter can query either control the same way.
+    public bool isSeamless() {
+        return this.seamlessFlag;
+    }
     void setFocused(bool v) {
         this.focused = v;
+        this.draw();
+        this.markDirty();
+    }
+    bool isHovered() {
+        return this.hovered;
+    }
+    void setHovered(bool v) {
+        this.hovered = v;
+        this.draw();
+        this.markDirty();
     }
     int lineOffset() {
         return this.topLine;
     }
     void setLineOffset(int i) {
-        string cur = this.value;
-        string[] lines = cur.split("\n");
-        int n = lines.length;
+        int n = this.lineCount();
         if (i < 0) {
             i = 0;
         }
@@ -575,12 +1258,293 @@ class TextArea : Control {
             i = m;
         }
         this.topLine = i;
+        this.syncScrollBar();
+        this.draw();
+        this.markDirty();
     }
-    int lineCount() {
+    int caretIndex() {
+        return this.caretPos;
+    }
+    // Caret store (linear offset over value, "\n" included): clamps,
+    // collapses the selection, reveals the caret line. DIRTY, no event.
+    void setCaretIndex(int i) {
         string cur = this.value;
-        string[] lines = cur.split("\n");
-        int n = lines.length;
-        return n;
+        int n = cur.length;
+        if (i < 0) {
+            i = 0;
+        }
+        if (i > n) {
+            i = n;
+        }
+        this.caretPos = i;
+        this.selAnchor = i;
+        this.revealCaret();
+        this.draw();
+        this.markDirty();
+    }
+    // Caret move that keeps the anchor (Shift+arrows, mouse drag extend).
+    // DIRTY, no event.
+    void extendSelect(int i) {
+        string cur = this.value;
+        int n = cur.length;
+        if (i < 0) {
+            i = 0;
+        }
+        if (i > n) {
+            i = n;
+        }
+        this.caretPos = i;
+        this.revealCaret();
+        this.draw();
+        this.markDirty();
+    }
+    // Press entry: collapse both ends onto the mapped offset and open the
+    // drag session the pump extends and releases. DIRTY, no event.
+    void beginSelect(int i) {
+        string cur = this.value;
+        int n = cur.length;
+        if (i < 0) {
+            i = 0;
+        }
+        if (i > n) {
+            i = n;
+        }
+        this.caretPos = i;
+        this.selAnchor = i;
+        this.selHeld = true;
+        this.revealCaret();
+        this.draw();
+        this.markDirty();
+    }
+    // Release entry: close the drag session. DIRTY, no event.
+    void endSelect() {
+        this.selHeld = false;
+        this.draw();
+        this.markDirty();
+    }
+    bool selecting() {
+        return this.selHeld;
+    }
+    // True while a range is open (anchor != caret, clamped).
+    bool hasSelection() {
+        string cur = this.value;
+        int n = cur.length;
+        int mut a = this.selAnchor;
+        int mut c = this.caretPos;
+        if (a < 0) {
+            a = 0;
+        }
+        if (a > n) {
+            a = n;
+        }
+        if (c < 0) {
+            c = 0;
+        }
+        if (c > n) {
+            c = n;
+        }
+        if (a == c) {
+            return false;
+        }
+        return true;
+    }
+    int selectionStart() {
+        string cur = this.value;
+        int n = cur.length;
+        int mut a = this.selAnchor;
+        int mut c = this.caretPos;
+        if (a < 0) {
+            a = 0;
+        }
+        if (a > n) {
+            a = n;
+        }
+        if (c < 0) {
+            c = 0;
+        }
+        if (c > n) {
+            c = n;
+        }
+        if (a < c) {
+            return a;
+        }
+        return c;
+    }
+    int selectionEnd() {
+        string cur = this.value;
+        int n = cur.length;
+        int mut a = this.selAnchor;
+        int mut c = this.caretPos;
+        if (a < 0) {
+            a = 0;
+        }
+        if (a > n) {
+            a = n;
+        }
+        if (c < 0) {
+            c = 0;
+        }
+        if (c > n) {
+            c = n;
+        }
+        if (a > c) {
+            return a;
+        }
+        return c;
+    }
+    string selectedText() {
+        int ss = this.selectionStart();
+        int se = this.selectionEnd();
+        if (ss >= se) {
+            return "";
+        }
+        string cur = this.value;
+        return cur.substring(ss, se - ss);
+    }
+    // Select-all (Ctrl+A): anchor parks at 0, caret at the text end.
+    // DIRTY, no event.
+    void selectAll() {
+        string cur = this.value;
+        int n = cur.length;
+        this.caretPos = n;
+        this.selAnchor = 0;
+        this.revealCaret();
+        this.draw();
+        this.markDirty();
+    }
+    void clearSelection() {
+        this.selAnchor = this.caretPos;
+        this.draw();
+        this.markDirty();
+    }
+    // Linear offset of the line start (walk of cached lengths, no split,
+    // no new array). Past-the-end lines clamp to the text end.
+    int lineStartAt(int index) {
+        if (index <= 0) {
+            return 0;
+        }
+        int n = this.lineCount();
+        if (index >= n) {
+            string cur = this.value;
+            return cur.length;
+        }
+        int mut off = 0;
+        for (int i = 0; i < index; i++) {
+            string ln = this.lineAt(i);
+            int L = ln.length;
+            off = off + L + 1;
+        }
+        return off;
+    }
+    // Visual line holding the caret (offsets past a line end belong to
+    // that line, like a click past its last glyph).
+    int caretLine() {
+        string cur = this.value;
+        int n = cur.length;
+        int mut c = this.caretPos;
+        if (c < 0) {
+            c = 0;
+        }
+        if (c > n) {
+            c = n;
+        }
+        int total = this.lineCount();
+        int mut off = 0;
+        for (int i = 0; i < total; i++) {
+            string ln = this.lineAt(i);
+            int L = ln.length;
+            int e = off + L;
+            if (c <= e) {
+                return i;
+            }
+            off = e + 1;
+        }
+        int mut last = total;
+        last--;
+        if (last < 0) {
+            last = 0;
+        }
+        return last;
+    }
+    int caretCol() {
+        int line = this.caretLine();
+        int start = this.lineStartAt(line);
+        string cur = this.value;
+        int n = cur.length;
+        int mut c = this.caretPos;
+        if (c < 0) {
+            c = 0;
+        }
+        if (c > n) {
+            c = n;
+        }
+        int mut col = c - start;
+        if (col < 0) {
+            col = 0;
+        }
+        return col;
+    }
+    // Linear offset for a (line, col) pair, both clamped to the text.
+    int offsetAt(int line, int col) {
+        int total = this.lineCount();
+        if (line < 0) {
+            line = 0;
+        }
+        if (line >= total) {
+            string cur = this.value;
+            return cur.length;
+        }
+        if (col < 0) {
+            col = 0;
+        }
+        string ln = this.lineAt(line);
+        int L = ln.length;
+        if (col > L) {
+            col = L;
+        }
+        int start = this.lineStartAt(line);
+        return start + col;
+    }
+    // Keep the caret line inside the topLine window after any caret move
+    // (keys, press, drag, paste); bars follow through syncScrollBar.
+    void revealCaret() {
+        int line = this.caretLine();
+        int fit = this.lineFit();
+        int mut top = this.topLine;
+        if (top < 0) {
+            top = 0;
+        }
+        if (line < top) {
+            top = line;
+        }
+        if (line >= top + fit) {
+            top = line - fit + 1;
+        }
+        if (top < 0) {
+            top = 0;
+        }
+        this.topLine = top;
+        this.syncScrollBar();
+    }
+    // Cached line count (no split; the cache refreshes on every content
+    // mutation through resplit()). Null-safe across partial setup.
+    int lineCount() {
+        if (this.cacheLines == null) {
+            return 1;
+        }
+        return this.cacheLines.length;
+    }
+    // Cached line read for paint and the staging emitter (no split, no
+    // new array per frame). Past-the-end reads return "" like childAt()
+    // returns null: callers need no extra guard.
+    string lineAt(int index) {
+        if (this.cacheLines == null) {
+            return "";
+        }
+        if (index < 0 || index >= this.cacheLines.length) {
+            return "";
+        }
+        return this.cacheLines[index];
     }
     int lineFit() {
         int fit = this.height() / 18;
@@ -589,17 +1553,307 @@ class TextArea : Control {
         }
         return fit;
     }
+    // Scroll-bar ownership (see the ownership table in scrollbar.sr):
+    // private vertical plus horizontal bars, member-held and autoHide ON.
+    // syncScrollBar() maps lines onto the vertical bar (range 0..maxTop,
+    // pageStep lineFit(), value the top line) and wide lines onto the
+    // horizontal bar (range 0..maxLineLen() - visibleCols(), pageStep
+    // visibleCols(), value the left column), both docked as 14px overlay
+    // chrome. Additive surface only; every verb above keeps its signature.
+    ScrollBar vScrollBar() {
+        return this.vBar;
+    }
+    ScrollBar hScrollBar() {
+        return this.hBar;
+    }
+    ScrollBar scrollBar() {
+        return this.vBar;
+    }
+    int scrollBarWidth() {
+        return 14;
+    }
+    // Longest line in chars; the horizontal content extent (cache read).
+    int maxLineLen() {
+        if (this.cacheLines == null) {
+            return 0;
+        }
+        int n = this.cacheLines.length;
+        int mut best = 0;
+        for (int i = 0; i < n; i++) {
+            string ln = this.cacheLines[i];
+            int L = ln.length;
+            if (L > best) {
+                best = L;
+            }
+        }
+        return best;
+    }
+    // Visible columns at 8px per char inside the horizontal padding (the
+    // TextBox caret advance precedent); at least 1 so the page never
+    // collapses.
+    int visibleCols() {
+        int inner = this.width() - this.padX() * 2;
+        int fit = inner / 8;
+        if (fit < 1) {
+            fit = 1;
+        }
+        return fit;
+    }
+    bool needsScroll() {
+        return this.lineCount() > this.lineFit();
+    }
+    bool needsHScroll() {
+        return this.maxLineLen() > this.visibleCols();
+    }
+    bool scrollVisible() {
+        if (this.vBar == null) {
+            return false;
+        }
+        return this.vBar.thumbVisible();
+    }
+    bool hScrollVisible() {
+        if (this.hBar == null) {
+            return false;
+        }
+        return this.hBar.thumbVisible();
+    }
+    string scrollPolicy() {
+        return this.scrollRule;
+    }
+    void setScrollPolicy(string p) {
+        if (p == "auto") {
+            this.scrollRule = p;
+            if (this.vBar != null) {
+                this.vBar.setAutoHide(true);
+                this.vBar.setVisible(true);
+            }
+            if (this.hBar != null) {
+                this.hBar.setAutoHide(true);
+                this.hBar.setVisible(true);
+            }
+        }
+        if (p == "always") {
+            this.scrollRule = p;
+            if (this.vBar != null) {
+                this.vBar.setAutoHide(false);
+                this.vBar.setVisible(true);
+            }
+            if (this.hBar != null) {
+                this.hBar.setAutoHide(false);
+                this.hBar.setVisible(true);
+            }
+        }
+        if (p == "never") {
+            this.scrollRule = p;
+            if (this.vBar != null) {
+                this.vBar.setVisible(false);
+            }
+            if (this.hBar != null) {
+                this.hBar.setVisible(false);
+            }
+        }
+        this.draw();
+        this.markDirty();
+    }
+    void showScrollBar() {
+        if (this.vBar != null) {
+            this.vBar.setVisible(true);
+        }
+        if (this.hBar != null) {
+            this.hBar.setVisible(true);
+        }
+        this.draw();
+        this.markDirty();
+    }
+    void hideScrollBar() {
+        if (this.vBar != null) {
+            this.vBar.setVisible(false);
+        }
+        if (this.hBar != null) {
+            this.hBar.setVisible(false);
+        }
+        this.draw();
+        this.markDirty();
+    }
+    // Horizontal char offset into wide lines. Paint ignores it until the M5
+    // scroll-container milestone; the bar value already tracks it headless.
+    int scrollLeft() {
+        return this.leftCol;
+    }
+    void setScrollLeft(int c) {
+        int maxLeft = this.maxLineLen() - this.visibleCols();
+        if (maxLeft < 0) {
+            maxLeft = 0;
+        }
+        if (c < 0) {
+            c = 0;
+        }
+        if (c > maxLeft) {
+            c = maxLeft;
+        }
+        this.leftCol = c;
+        this.syncScrollBar();
+        this.draw();
+        this.markDirty();
+    }
+    // Scroll-to-line for scrollbar drags (the pump maps the dragged bar
+    // value back here): clamps into the line window, re-syncs, repaints.
+    // Mirrors setScrollLeft above; caret is untouched (dragging is not
+    // caret motion, and the keep-caret-visible pass re-anchors on edits).
+    void scrollToLine(int v) {
+        int maxTop = this.lineCount() - this.lineFit();
+        if (maxTop < 0) {
+            maxTop = 0;
+        }
+        if (v < 0) {
+            v = 0;
+        }
+        if (v > maxTop) {
+            v = maxTop;
+        }
+        this.topLine = v;
+        this.syncScrollBar();
+        this.draw();
+        this.markDirty();
+    }
+    // Maps the line and wide-line windows onto the owned bars
+    // (range/page/value above) and docks them as overlay chrome: vertical
+    // on the trailing edge, horizontal on the bottom edge. Callers invoke
+    // this after geometry changes (content mutators already do); null-safe
+    // across partial setup (lazily creates the bars) and clamps stranded
+    // offsets.
+    void syncScrollBar() {
+        if (this.vBar == null) {
+            this.vBar = new ScrollBar("vertical");
+            this.vBar.setAutoHide(true);
+        }
+        if (this.hBar == null) {
+            this.hBar = new ScrollBar("horizontal");
+            this.hBar.setAutoHide(true);
+        }
+        int total = this.lineCount();
+        int vis = this.lineFit();
+        int maxTop = total - vis;
+        if (maxTop < 0) {
+            maxTop = 0;
+        }
+        int pos = this.topLine;
+        if (pos < 0) {
+            pos = 0;
+        }
+        if (pos > maxTop) {
+            pos = maxTop;
+        }
+        this.topLine = pos;
+        this.vBar.setRange(0, maxTop);
+        this.vBar.setPageStep(vis);
+        this.vBar.setValue(pos);
+        int maxLen = this.maxLineLen();
+        int visC = this.visibleCols();
+        int maxLeft = maxLen - visC;
+        if (maxLeft < 0) {
+            maxLeft = 0;
+        }
+        int side = this.leftCol;
+        if (side < 0) {
+            side = 0;
+        }
+        if (side > maxLeft) {
+            side = maxLeft;
+        }
+        this.leftCol = side;
+        this.hBar.setRange(0, maxLeft);
+        this.hBar.setPageStep(visC);
+        this.hBar.setValue(side);
+        int bw = this.scrollBarWidth();
+        int bx = this.x() + this.width() - bw;
+        if (bx < this.x()) {
+            bx = this.x();
+        }
+        this.vBar.setPosition(bx, this.y());
+        this.vBar.setSize(bw, this.height());
+        int bh = this.scrollBarWidth();
+        int hy = this.y() + this.height() - bh;
+        if (hy < this.y()) {
+            hy = this.y();
+        }
+        this.hBar.setPosition(this.x(), hy);
+        this.hBar.setSize(this.width(), bh);
+    }
     void appendText(string s) {
         if (s == "") {
             return;
         }
         string cur = this.value;
-        string next = cur + s;
+        int n = cur.length;
+        int mut c = this.caretPos;
+        if (c < 0) {
+            c = 0;
+        }
+        if (c > n) {
+            c = n;
+        }
+        // Typing over a selection replaces it: drop the range silently
+        // (one onChange for the whole keystroke below, never two). The
+        // caret parks at the end by default (setText parks there, every
+        // insert leaves it after the insert), so untouched fields keep
+        // the old tail-append behaviour exactly.
+        if (this.hasSelection() == true) {
+            int mut ss = this.selectionStart();
+            int mut se = this.selectionEnd();
+            if (ss < 0) {
+                ss = 0;
+            }
+            if (se > n) {
+                se = n;
+            }
+            if (ss < se) {
+                string sleft = cur.substring(0, ss);
+                string sright = cur.substring(se, n - se);
+                cur = sleft + sright;
+                n = cur.length;
+                c = ss;
+            }
+        }
+        if (c < 0) {
+            c = 0;
+        }
+        if (c > n) {
+            c = n;
+        }
+        string left = cur.substring(0, c);
+        string right = cur.substring(c, n - c);
+        string mut next = left + s;
+        next = next + right;
         if (cur == next) {
+            this.caretPos = c;
+            this.selAnchor = c;
             return;
         }
         this.value = next;
+        int slen = s.length;
+        int mut nc = c;
+        for (int k = 0; k < slen; k++) {
+            nc++;
+        }
+        string cur2 = this.value;
+        int n2 = cur2.length;
+        if (nc > n2) {
+            nc = n2;
+        }
+        if (nc < 0) {
+            nc = 0;
+        }
+        this.caretPos = nc;
+        this.selAnchor = nc;
+        this.resplit();
+        this.revealCaret();
+        this.draw();
+        this.markDirty();
         if (this.enabled() == false) {
+            return;
+        }
+        if (this.visible() == false) {
             return;
         }
         if (this.hasChange == false) {
@@ -610,35 +1864,46 @@ class TextArea : Control {
         }
     }
     void backspace() {
+        if (this.hasSelection() == true) {
+            this.deleteSelection();
+            return;
+        }
         string cur = this.value;
         int n = cur.length;
+        int mut c = this.caretPos;
+        if (c < 0) {
+            c = 0;
+        }
+        if (c > n) {
+            c = n;
+        }
+        this.caretPos = c;
+        this.selAnchor = c;
+        if (c <= 0) {
+            if (this.enabled() == true && this.visible() == true && this.hasBackspaceStart == true && this.backspaceStartCb != null) {
+                this.backspaceStartCb();
+            }
+            return;
+        }
         if (n <= 0) {
             return;
         }
-        int mut last = n;
-        last--;
-        string next = cur.slice(0, last);
-        if (cur == next) {
+        int mut m = c;
+        m--;
+        string left = cur.substring(0, m);
+        string right = cur.substring(c, n - c);
+        string next = left + right;
+        this.value = next;
+        this.caretPos = m;
+        this.selAnchor = m;
+        this.resplit();
+        this.revealCaret();
+        this.draw();
+        this.markDirty();
+        if (this.enabled() == false) {
             return;
         }
-        this.value = next;
-        string cur2 = this.value;
-        string[] lines = cur2.split("\n");
-        int nl = lines.length;
-        int mut off = this.topLine;
-        if (off < 0) {
-            off = 0;
-        }
-        if (off >= nl) {
-            int mut m = nl;
-            m--;
-            if (m < 0) {
-                m = 0;
-            }
-            off = m;
-        }
-        this.topLine = off;
-        if (this.enabled() == false) {
+        if (this.visible() == false) {
             return;
         }
         if (this.hasChange == false) {
@@ -648,14 +1913,146 @@ class TextArea : Control {
             this.changeCb();
         }
     }
+    // Forward delete (Delete key): drops the selection first, else the
+    // char under the caret (the "\n" included). Fires onChange only on
+    // real change.
+    void deleteForward() {
+        if (this.hasSelection() == true) {
+            this.deleteSelection();
+            return;
+        }
+        string cur = this.value;
+        int n = cur.length;
+        int mut c = this.caretPos;
+        if (c < 0) {
+            c = 0;
+        }
+        if (c > n) {
+            c = n;
+        }
+        this.caretPos = c;
+        this.selAnchor = c;
+        if (c >= n) {
+            return;
+        }
+        if (n <= 0) {
+            return;
+        }
+        int mut e = c;
+        e++;
+        string left = cur.substring(0, c);
+        string right = cur.substring(e, n - e);
+        string next = left + right;
+        this.value = next;
+        this.resplit();
+        this.revealCaret();
+        this.draw();
+        this.markDirty();
+        if (this.enabled() == false) {
+            return;
+        }
+        if (this.visible() == false) {
+            return;
+        }
+        if (this.hasChange == false) {
+            return;
+        }
+        if (this.changeCb != null) {
+            this.changeCb();
+        }
+    }
+    // Drop the selected range (the shared remover behind backspace,
+    // deleteForward, cut and typing-replace): caret parks at the range
+    // start, anchor collapses with it. Fires onChange (content changed).
+    void deleteSelection() {
+        int mut ss = this.selectionStart();
+        int mut se = this.selectionEnd();
+        string cur = this.value;
+        int n = cur.length;
+        if (ss < 0) {
+            ss = 0;
+        }
+        if (se > n) {
+            se = n;
+        }
+        if (ss >= se) {
+            return;
+        }
+        string left = cur.substring(0, ss);
+        string right = cur.substring(se, n - se);
+        string next = left + right;
+        this.value = next;
+        this.caretPos = ss;
+        this.selAnchor = ss;
+        this.resplit();
+        this.revealCaret();
+        this.draw();
+        this.markDirty();
+        if (this.enabled() == false) {
+            return;
+        }
+        if (this.visible() == false) {
+            return;
+        }
+        if (this.hasChange == false) {
+            return;
+        }
+        if (this.changeCb != null) {
+            this.changeCb();
+        }
+    }
+    // Stage the range into the INTERNAL slot (Ctrl+C). No event, no dirty:
+    // nothing stored on the field changed. No selection: no-op.
+    void copySelection() {
+        if (this.hasSelection() == false) {
+            return;
+        }
+        textClipStore(this.selectedText());
+    }
+    // Copy then drop the range (Ctrl+X, fires onChange through
+    // deleteSelection). No selection: no-op.
+    void cutSelection() {
+        if (this.hasSelection() == false) {
+            return;
+        }
+        textClipStore(this.selectedText());
+        this.deleteSelection();
+    }
+    // Insert the INTERNAL slot at the caret over the range (Ctrl+V;
+    // empty slot is a no-op). Fires onChange on real change through
+    // appendText.
+    void pasteSelection() {
+        string clip = textClipGet();
+        if (clip == "") {
+            return;
+        }
+        this.appendText(clip);
+    }
     void clearInput() {
         if (this.value == "") {
+            this.caretPos = 0;
+            this.selAnchor = 0;
             this.topLine = 0;
+            this.leftCol = 0;
+            this.resplit();
+            this.syncScrollBar();
+            this.draw();
+            this.markDirty();
             return;
         }
         this.value = "";
+        this.caretPos = 0;
+        this.selAnchor = 0;
         this.topLine = 0;
+        this.leftCol = 0;
+        this.resplit();
+        this.syncScrollBar();
+        this.draw();
+        this.markDirty();
         if (this.enabled() == false) {
+            return;
+        }
+        if (this.visible() == false) {
             return;
         }
         if (this.hasChange == false) {
@@ -666,7 +2063,7 @@ class TextArea : Control {
         }
     }
     void draw() {
-        GuiTheme th = currentTheme();
+        Theme th = currentTheme();
         this.bg = th.surface();
         if (this.enabled() == false) {
             this.fg = th.textDim();
@@ -682,27 +2079,40 @@ class TextArea : Control {
                 this.focus = th.accent();
             }
         } else {
-            this.line = th.border();
+            if (this.hovered == true && this.enabled() == true) {
+                this.bg = buttonShade(th.surface(), 10);
+                this.line = buttonShade(th.border(), 30);
+            } else {
+                this.line = th.border();
+            }
             this.focus = th.accent();
         }
+        this.selBg = th.accent();
+        this.selInk = th.accentInk();
     }
-    GuiColor drawBg() {
-        return this.bg;
+    Color drawBg() {
+        return this.styleBg(this.bg);
     }
-    GuiColor drawFg() {
-        return this.fg;
+    Color drawFg() {
+        return this.styleFg(this.fg);
     }
-    GuiColor drawLine() {
-        return this.line;
+    Color drawLine() {
+        return this.styleLine(this.line);
     }
-    GuiColor drawFocus() {
+    Color drawFocus() {
         return this.focus;
+    }
+    Color drawAccent() {
+        return this.selBg;
+    }
+    Color drawInk() {
+        return this.selInk;
     }
 
     // Solid body of this control for the fill pass: the same watertight
     // perimeter strokeRect outlines, emitted as triangle-list vertices.
     int fillOn(int[] staging, int vtx, int fbW, int fbH) {
-        if (this.visible() == false) {
+        if (this.visible() == false || this.seamlessFlag == true) {
             return vtx;
         }
         return drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
@@ -730,19 +2140,21 @@ class TextArea : Control {
         }
         int bx = this.x();
         int by = this.y();
+        if (this.seamlessFlag == true) {
+            return vtx;
+        }
         vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, this.width(), this.height(), this.cornerRadius());
         if (this.focused == true) {
             if (this.enabled() == true) {
-                int fx = bx - GUI_FOCUS_WIDTH;
-                int fy = by - GUI_FOCUS_WIDTH;
-                int fw = this.width() + GUI_FOCUS_WIDTH * 2;
-                int fh = this.height() + GUI_FOCUS_WIDTH * 2;
+                int fx = bx - FOCUS_WIDTH;
+                int fy = by - FOCUS_WIDTH;
+                int fw = this.width() + FOCUS_WIDTH * 2;
+                int fh = this.height() + FOCUS_WIDTH * 2;
                 vtx = this.cornerSeg(staging, vtx, cap, fbW, fbH, fx, fy, fw, fh, this.cornerRadius());
             }
         }
-        string cur = this.value;
-        string[] lines = cur.split("\n");
-        int n = lines.length;
+        // Cache read: no per-frame split/new; the window follows topLine.
+        int n = this.lineCount();
         int mut off = this.topLine;
         if (off < 0) {
             off = 0;
@@ -764,7 +2176,7 @@ class TextArea : Control {
             int idx = off + i;
             if (idx >= n) {
             } else {
-                string ln = lines[idx];
+                string ln = this.lineAt(idx);
                 // NOTEXT: vtx = drawText(staging, vtx, ln, bx + 10, by + 7 + i * 18, 2, fbW, fbH, cap);
             }
         }
@@ -775,7 +2187,28 @@ class TextArea : Control {
         this.changeCb = (void () { });
         this.hasChange = false;
         this.focused = false;
+        this.hovered = false;
+        this.caretPos = 0;
+        this.selAnchor = 0;
+        this.selHeld = false;
+        this.seamlessFlag = false;
+        this.backspaceStartCb = (void () { });
+        this.hasBackspaceStart = false;
         this.topLine = 0;
+        this.leftCol = 0;
+        this.scrollRule = "auto";
+        this.resplit();
+        if (this.vBar != null) {
+            this.vBar.destroy();
+            this.vBar.setAutoHide(true);
+            this.vBar.setVisible(true);
+        }
+        if (this.hBar != null) {
+            this.hBar.destroy();
+            this.hBar.setAutoHide(true);
+            this.hBar.setVisible(true);
+        }
+        this.syncScrollBar();
         this.draw();
     }
 }

@@ -1,0 +1,21 @@
+$accent: #0078d7;
+
+Window { padding: 20; gap: 6; }
+
+.status { color: gray; font-weight: bold; }
+
+.row {
+    layout: row;
+    gap: 10;
+    padding: 4;
+    size: 100%, 48;
+    Button { height: 40; }
+    & > CheckBox:checked { color: $accent; }
+}
+
+Button:disabled { border-color: red; }
+
+#Bar { size: 100%, 10; }
+
+// the Value attribute (inline weight) beats this rule
+ProgressBar { value: 50; }

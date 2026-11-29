@@ -1,0 +1,3998 @@
+mod export gui;
+
+// stage.sr -- retained staging + *Col/atlas/shadow emitters (internal).
+//
+// Core retained staging and fill/text emitters:
+// so demos hold no staging buffers, no vertex math, no palette arrays. All
+// pixels flow through the vulkan.qs public API only (drawRoundRectFillCol,
+// drawRoundRectBorderCol, drawRectQuadCol, drawHueRampCol, drawShadowCol,
+// drawTriCol, drawAtlasTextColRange,
+// atlasTextWidth/atlasTextWidthRange, rgb8): no new vk grants, no natives,
+// no regions. Every top-level name carries the stage prefix
+// (flat-bundle uniqueness).
+//
+// Model: staged emitters, one fill buffer plus one text buffer per
+// font face. stageAllocStaging() sizes them once; emitters stop at
+// their caps (never overrun) and stageCheckDrops() counts saturated
+// frames. The scroll bias (stageScrollY/stageScrollOn) offsets
+// content draws while chrome draws raw -- the host sets it around phases.
+// Atlas slots are filled by the host through the vulkan.qs system-font path;
+// emitters guard missing faces and emit nothing (memory-safe by
+// construction). Z-ordering is two-phase per scene (see the emission-phase
+// block): fills walk forward, texts walk the exact reverse with the z-clip
+// culling runs beneath higher fills. Overlay culling uses the fixed 7-rect
+// clip cache (seeded into the z-clip) plus the 512-rect z-clip itself.
+
+// ---- font faces: one atlas per (weight, size) at its true pixel height ----
+int stageFaceR12 = 0;
+int stageFaceR13 = 1;
+int stageFaceR14 = 2;
+int stageFaceB11 = 3;
+int stageFaceB13 = 4;
+int stageFaceB14 = 5;
+int stageFaceM12 = 6;
+int stageFaceR19 = 7;
+// Monospace code faces (2026-10-27, for Dynamo's code editor): rasterized
+// from a real fixed-pitch typeface (Consolas / Cascadia Mono / DejaVu Sans
+// Mono), not the UI family the eight faces above share.
+int stageFaceCode14 = 8;
+int stageFaceCode12 = 9;
+
+public int STAGE_FACE_R12() { return stageFaceR12; }
+public int STAGE_FACE_R13() { return stageFaceR13; }
+public int STAGE_FACE_R14() { return stageFaceR14; }
+public int STAGE_FACE_B11() { return stageFaceB11; }
+public int STAGE_FACE_B13() { return stageFaceB13; }
+public int STAGE_FACE_B14() { return stageFaceB14; }
+public int STAGE_FACE_M12() { return stageFaceM12; }
+public int STAGE_FACE_R19() { return stageFaceR19; }
+public int STAGE_FACE_CODE_14() { return stageFaceCode14; }
+public int STAGE_FACE_CODE_12() { return stageFaceCode12; }
+
+public int stageFaceCount() { return 10; }
+
+int[] stageFacePx = [12, 13, 14, 11, 13, 14, 12, 19, 14, 12];
+
+// DPI font scale, per-mille (1000 = 1.0, 100% displays byte-identical).
+// Module globals are read-only, so the live value sits in this one-slot
+// array like stageFb/stageFacePath. Set once at startup from the real
+// display DPI; stageFaceSize() scales through it so atlas rasterization
+// (rendering) and atlas advances (measurement) agree by construction.
+int[] stageFontScalePmSlot = [1000];
+
+public int stageFontScalePm() { return stageFontScalePmSlot[0]; }
+
+public int stageFaceSize(int face) {
+    int base = 14;
+    if (face >= 0 && face < stageFacePx.length) { base = stageFacePx[face]; }
+    int pm = stageFontScalePmSlot[0];
+    if (pm <= 1000) { return base; }
+    return (base * pm + 500) / 1000;
+}
+
+// ---- staging caps (fills keep headroom, text generous; emitters clamp) ----
+// Sized for dense UI pages: hundreds of bordered controls
+// plus per-card shadows on the fill side, thousands of atlas glyph runs
+// across 10 faces on the text side. Emitters stop at their caps (never
+// overrun) and stageCheckDrops() counts saturated frames. Fill headroom
+// covers the premium edge: 32-step large arcs plus the 3-fill feathered
+// border (fringe + rim + body) stay well under cap with zero drops.
+int stageFillSlots = 393216;
+int stageFillCap = 131072;
+int stageTextSlots = 65536;
+int stageTextCap = 16384;
+
+// stageBuf[0] is the fill staging (3 slots/vertex); [1 + face] is that
+// face's text staging (4 slots/vertex). stageLen mirrors live counts.
+// Pre-sized with 11 slots and ASSIGNED in alloc: a 9th push on a global array
+// silently fails to grow past capacity 8, so slots are assigned, never pushed.
+int[][] stageBuf = [[], [], [], [], [], [], [], [], [], [], []];
+int[] stageLen = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+int[] stageFb = [1280, 900];
+int[] stageDirty = [1];
+
+// Saturation counters: fill drops, then one text-drop slot per face.
+int[] stageFillDrops = [0];
+int[] stageTextDrops = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+// Atlas slots, one FontAtlas per face, filled by the host; null until then.
+// Pre-sized (10 > the 8-push cap of global arrays) and only ever assigned.
+FontAtlas[] stageAtlas = [null, null, null, null, null, null, null, null, null, null];
+
+// Path the live faces were built from ("" while no faces are valid): lets
+// a second load find valid faces and keep them instead of re-rasterizing.
+string[] stageFacePath = [""];
+
+// Per-mille scale the live atlas faces were rasterized at. The pump queries
+// the real DPI after its window exists (after stageLoadFacesEarly already
+// rasterized at 1.0) and records it via stageSetFontScalePm; the next
+// stageLoadSystemFaces() then rebuilds at the scaled heights. Layout
+// boxes stay fixed, only type re-rasterizes.
+int[] stageFaceBuiltPm = [1000];
+
+// Set the DPI font scale (per-mille, clamped to [1000, 2000]). Drain-free:
+// array outlast() is a runtime no-op in silverc-rs builds, so a
+// while-drain here would never terminate; invalidation is lazy through
+// stageFaceBuiltPm in stageLoadSystemFaces() instead.
+public void stageSetFontScalePm(int pm) {
+    if (pm < 1000) { pm = 1000; }
+    if (pm > 2000) { pm = 2000; }
+    stageFontScalePmSlot[0] = pm;
+}
+
+// Single-pass width accumulator for the chunked draw walk. Zeroed once per
+// text emit; the range emitter adds each chunk's advance, so the pen derives
+// from the draw walk itself. Never live across calls (no re-entry).
+int[] stageTextPen = [0];
+
+// ---- scroll bias (content scrolls, chrome stays fixed) ----
+int[] stageScrollY = [0];
+int[] stageScrollOn = [0];
+
+public int stageScrolledY(int y) {
+    if (stageScrollOn[0] == 1) {
+        return y - stageScrollY[0];
+    }
+    return y;
+}
+
+public void stageSetScroll(int y) {
+    if (y < 0) { y = 0; }
+    stageScrollY[0] = y;
+}
+
+public void stageSetScrollActive(bool on) {
+    if (on) {
+        stageScrollOn[0] = 1;
+    } else {
+        stageScrollOn[0] = 0;
+    }
+}
+
+// ---- view clip (scrolled children culled to the view rect) ----
+//
+// One fixed view slot (no per-frame allocs): EmitViewKids parks the active
+// view rect here while its children emit, then clears it before the owned
+// bar emits fixed. Fill/text helpers cull wholly-outside scrolled rects to
+// zero verts; partials still emit full and rely on the window viewport for
+// window-sized views (nested partials overdraw at most to the window).
+// Separate from the 7-rect overlay clip cache below (transient popups),
+// which culls the opposite way (skip while hitting an occluder).
+int[] stageViewX = [0];
+int[] stageViewY = [0];
+int[] stageViewW = [0];
+int[] stageViewH = [0];
+int[] stageViewOn = [0];
+// Hard clip (extension child clips): fills are cut exactly to the view
+// rect, triangles and text runs that are not wholly inside are culled.
+// The plain view clip only culls what is wholly outside.
+int[] stageViewHard = [0];
+
+public void stageViewClipSet(int x, int y, int w, int h) {
+    if (w < 0) { w = 0; }
+    if (h < 0) { h = 0; }
+    stageViewX[0] = x;
+    stageViewY[0] = y;
+    stageViewW[0] = w;
+    stageViewH[0] = h;
+    stageViewOn[0] = 1;
+}
+
+public void stageViewClipClear() {
+    stageViewOn[0] = 0;
+    stageViewHard[0] = 0;
+}
+
+// Saved clip state for nesting (x, y, w, h, on, hard), one slot of six
+// ints per open level; extension clips push/pop around their children.
+// Pre-sized (16 levels): push onto a global array caps at 8 elements.
+int[] stageClipStack = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+int[] stageClipDepth = [0];
+
+public void stageClipSave() {
+    int d = stageClipDepth[0];
+    if (d >= 16) {
+        stageClipDepth[0] = d + 1;
+        return;
+    }
+    stageClipStack[d * 6] = stageViewX[0];
+    stageClipStack[d * 6 + 1] = stageViewY[0];
+    stageClipStack[d * 6 + 2] = stageViewW[0];
+    stageClipStack[d * 6 + 3] = stageViewH[0];
+    stageClipStack[d * 6 + 4] = stageViewOn[0];
+    stageClipStack[d * 6 + 5] = stageViewHard[0];
+    stageClipDepth[0] = d + 1;
+}
+
+public void stageClipRestore() {
+    int d = stageClipDepth[0] - 1;
+    if (d < 0) { return; }
+    stageClipDepth[0] = d;
+    if (d >= 16) { return; }
+    stageViewX[0] = stageClipStack[d * 6];
+    stageViewY[0] = stageClipStack[d * 6 + 1];
+    stageViewW[0] = stageClipStack[d * 6 + 2];
+    stageViewH[0] = stageClipStack[d * 6 + 3];
+    stageViewOn[0] = stageClipStack[d * 6 + 4];
+    stageViewHard[0] = stageClipStack[d * 6 + 5];
+}
+
+// Narrows the clip to (x, y, w, h) in screen space, intersected with any
+// clip already on, and turns hard clipping on.
+public void stageClipNarrow(int x, int y, int w, int h) {
+    int x0 = x;
+    int y0 = y;
+    int x1 = x + w;
+    int y1 = y + h;
+    if (stageViewOn[0] == 1) {
+        if (stageViewX[0] > x0) { x0 = stageViewX[0]; }
+        if (stageViewY[0] > y0) { y0 = stageViewY[0]; }
+        if (stageViewX[0] + stageViewW[0] < x1) { x1 = stageViewX[0] + stageViewW[0]; }
+        if (stageViewY[0] + stageViewH[0] < y1) { y1 = stageViewY[0] + stageViewH[0]; }
+    }
+    if (x1 < x0) { x1 = x0; }
+    if (y1 < y0) { y1 = y0; }
+    stageViewX[0] = x0;
+    stageViewY[0] = y0;
+    stageViewW[0] = x1 - x0;
+    stageViewH[0] = y1 - y0;
+    stageViewOn[0] = 1;
+    stageViewHard[0] = 1;
+}
+
+// Hard mode: true while (x, sy, w, h) is not wholly inside the clip.
+bool stageHardCuts(int x, int sy, int w, int h) {
+    if (stageViewHard[0] == 0) { return false; }
+    if (stageViewOn[0] == 0) { return false; }
+    if (x < stageViewX[0]) { return true; }
+    if (sy < stageViewY[0]) { return true; }
+    if (x + w > stageViewX[0] + stageViewW[0]) { return true; }
+    if (sy + h > stageViewY[0] + stageViewH[0]) { return true; }
+    return false;
+}
+
+// True while the scrolled (x, sy, w, h) rect sits wholly outside the view.
+bool stageViewCulls(int x, int sy, int w, int h) {
+    if (stageViewOn[0] == 0) { return false; }
+    if (w <= 0) { return true; }
+    if (h <= 0) { return true; }
+    int vx = stageViewX[0];
+    int vy = stageViewY[0];
+    int vw = stageViewW[0];
+    int vh = stageViewH[0];
+    if (x + w <= vx) { return true; }
+    if (x >= vx + vw) { return true; }
+    if (sy + h <= vy) { return true; }
+    if (sy >= vy + vh) { return true; }
+    return false;
+}
+
+// ---- framebuffer + dirty ----
+public void stageSetFb(int w, int h) {
+    if (w < 1) { w = 1; }
+    if (h < 1) { h = 1; }
+    stageFb[0] = w;
+    stageFb[1] = h;
+}
+
+public bool stageNeedsBuild() { return stageDirty[0] == 1; }
+
+public void stageMarkDirty() { stageDirty[0] = 1; }
+
+public void stageMarkClean() { stageDirty[0] = 0; }
+
+public void stageAllocStaging() {
+    stageBuf[0] = new int[stageFillSlots];
+    for (int i = 0; i < stageFaceCount(); i++) {
+        stageBuf[i + 1] = new int[stageTextSlots];
+    }
+}
+
+public void stageResetScene() {
+    for (int i = 0; i < stageLen.length; i++) {
+        stageLen[i] = 0;
+    }
+}
+
+public void stageCheckDrops() {
+    if (stageLen[0] >= stageFillCap) {
+        stageFillDrops[0]++;
+    }
+    for (int i = 0; i < stageFaceCount(); i++) {
+        if (stageLen[i + 1] >= stageTextCap) {
+            stageTextDrops[i]++;
+        }
+    }
+}
+
+// ---- fill emitters (*Col: per-vertex color fills, one buffer, one draw) ----
+// Fill-phase gated (see the emission-phase block below): the fill walk runs
+// with the flag on, the text walk with it off, so one shared walk order
+// stages fills first and texts last.
+public void stageFill(int x, int y, int w, int h, int rad, int col) {
+    if (stageEmitFills() == false) { return; }
+    int sy = stageScrolledY(y);
+    if (stageViewCulls(x, sy, w, h)) { return; }
+    if (stageHardCuts(x, sy, w, h)) {
+        // cut to the clip rect (square corners where it cuts)
+        int cx0 = x;
+        int cy0 = sy;
+        int cx1 = x + w;
+        int cy1 = sy + h;
+        if (stageViewX[0] > cx0) { cx0 = stageViewX[0]; }
+        if (stageViewY[0] > cy0) { cy0 = stageViewY[0]; }
+        if (stageViewX[0] + stageViewW[0] < cx1) { cx1 = stageViewX[0] + stageViewW[0]; }
+        if (stageViewY[0] + stageViewH[0] < cy1) { cy1 = stageViewY[0] + stageViewH[0]; }
+        if (cx1 <= cx0 || cy1 <= cy0) { return; }
+        stageLen[0] = drawRoundRectFillCol(stageBuf[0], stageLen[0], stageFillCap, stageFb[0], stageFb[1], cx0, cy0, cx1 - cx0, cy1 - cy0, 0, col);
+        return;
+    }
+    stageLen[0] = drawRoundRectFillCol(stageBuf[0], stageLen[0], stageFillCap, stageFb[0], stageFb[1], x, sy, w, h, rad, col);
+}
+
+// Border rule in one call: the ring (bcol) over its own fill family (body).
+public void stageBorder(int x, int y, int w, int h, int rad, int bcol, int body) {
+    if (stageEmitFills() == false) { return; }
+    int sy = stageScrolledY(y);
+    if (stageViewCulls(x, sy, w, h)) { return; }
+    if (stageHardCuts(x, sy, w, h)) {
+        // ring then body, both cut by stageFill (y stays unscrolled here)
+        stageFill(x, y, w, h, 0, bcol);
+        if (w > 2 && h > 2) { stageFill(x + 1, y + 1, w - 2, h - 2, 0, body); }
+        return;
+    }
+    stageLen[0] = drawRoundRectBorderCol(stageBuf[0], stageLen[0], stageFillCap, stageFb[0], stageFb[1], x, sy, w, h, rad, bcol, body);
+}
+
+// SV square: one bilinear quad (top-left white, top-right the live hue
+// base, bottom edge black) -- the reference crossed ramps (.sv-sat over
+// .sv-val on the pure hue) as a single 6-vert gradient. Same phase,
+// scroll and view gates as the fill above; colors arrive packed from the
+// picker's own pure color-math methods, never as literals here.
+public void stageSVQuad(int x, int y, int w, int h, int colTL, int colTR, int colBR, int colBL) {
+    if (stageEmitFills() == false) { return; }
+    int sy = stageScrolledY(y);
+    if (stageViewCulls(x, sy, w, h)) { return; }
+    if (stageHardCuts(x, sy, w, h)) { return; }
+    stageLen[0] = drawRectQuadCol(stageBuf[0], stageLen[0], stageFillCap, stageFb[0], stageFb[1], x, sy, w, h, colTL, colTR, colBR, colBL);
+}
+
+// Hue track: the six-stop rainbow ramp (the .hueslider stops) as six
+// smooth horizontal gradients, 36 verts total. Same gates as above; the
+// stops live in vulkan.qs, so no channel literals appear here either.
+void stageHueRamp(int x, int y, int w, int h) {
+    if (stageEmitFills() == false) { return; }
+    int sy = stageScrolledY(y);
+    if (stageViewCulls(x, sy, w, h)) { return; }
+    if (stageHardCuts(x, sy, w, h)) { return; }
+    stageLen[0] = drawHueRampCol(stageBuf[0], stageLen[0], stageFillCap, stageFb[0], stageFb[1], x, sy, w, h);
+}
+
+// Soft drop shadow behind floating surfaces (dy 12, blur 32).
+public void stageShadow(int x, int y, int w, int h, int rad) {
+    if (stageEmitFills() == false) { return; }
+    int sy = stageScrolledY(y);
+    if (stageViewCulls(x, sy, w, h)) { return; }
+    if (stageHardCuts(x, sy, w, h)) { return; }
+    stageLen[0] = drawShadowCol(stageBuf[0], stageLen[0], stageFillCap, stageFb[0], stageFb[1], x, sy, w, h, rad, 12, 32, themeShadowAlpha(), 10);
+}
+
+public void stageDiagBar(double ax, double ay, double bx, double by, double ox, double oy, int col) {
+    // CALLER RULE: pass true doubles here. The compiler reinterprets int
+    // bits at double-param call boundaries (int 6 arrives as ~3e-323, not
+    // 6.0), collapsing every bar to pixel (0,0); convert ints first with
+    // `double t = intExpr;` (assignment converts correctly) and pass 0.0 /
+    // 1.0 for the offsets, never bare 0 / 1.
+    if (stageEmitFills() == false) { return; }
+    double say = ay;
+    double sby = by;
+    if (stageScrollOn[0] == 1) {
+        say = ay - stageScrollY[0];
+        sby = by - stageScrollY[0];
+    }
+    if (stageViewOn[0] == 1) {
+        double dtop = say;
+        if (sby < dtop) { dtop = sby; }
+        double dbot = say;
+        if (sby > dbot) { dbot = sby; }
+        double dax0 = ax - 2.0;
+        double dax1 = ax + 2.0;
+        double bdx0 = bx - 2.0;
+        double bdx1 = bx + 2.0;
+        if (bdx0 < dax0) { dax0 = bdx0; }
+        if (bdx1 > dax1) { dax1 = bdx1; }
+        double ddy = dtop - 2.0;
+        double ddh = (dbot + 2.0) - (dtop - 2.0);
+        double ddw = dax1 - dax0;
+        double vvx = stageViewX[0];
+        double vvy = stageViewY[0];
+        double vvw = stageViewW[0];
+        double vvh = stageViewH[0];
+        if (ddw <= 0.0) { return; }
+        if (ddh <= 0.0) { return; }
+        if (dax0 + ddw <= vvx) { return; }
+        if (dax0 >= vvx + vvw) { return; }
+        if (ddy + ddh <= vvy) { return; }
+        if (ddy >= vvy + vvh) { return; }
+    }
+    stageLen[0] = drawTriCol(stageBuf[0], stageLen[0], stageFillCap, stageFb[0], stageFb[1], ax + ox, say + oy, bx + ox, sby + oy, bx - ox, sby - oy, col);
+    stageLen[0] = drawTriCol(stageBuf[0], stageLen[0], stageFillCap, stageFb[0], stageFb[1], ax + ox, say + oy, bx - ox, sby - oy, ax - ox, say - oy, col);
+}
+
+// ---- atlas guard: faces emit nothing until the host fills them ----
+// A face counts as ready only while its slot holds a valid atlas: the
+// consumer loads faces through stageLoadSystemFaces() once its
+// swapchain extent is known, and headless ticks (no faces, no staging)
+// degrade to fills only, never to garbage verts.
+bool stageFaceReady(int face) {
+    if (face < 0 || face >= stageFaceCount()) { return false; }
+    if (face >= stageAtlas.length) { return false; }
+    if (stageAtlas[face] == null) { return false; }
+    if (stageAtlas[face].valid() == false) { return false; }
+    return true;
+}
+
+// ---- text emitters (atlas: tinted runs, one buffer + one draw per face) ----
+public int stageTextWidth(int face, string s) {
+    if (stageFaceReady(face) == false) { return 0; }
+    return atlasTextWidth(stageAtlas[face], s);
+}
+
+public int stageTextEmit(int face, string s, int off, int len, int x, int top, int col) {
+    if (stageEmitFills()) { return 0; }
+    if (stageFaceReady(face) == false) { return 0; }
+    stageTextPen[0] = 0;
+    int i = 0;
+    while (i < len) {
+        int cl = 48;
+        if (i + cl > len) { cl = len - i; }
+        stageLen[face + 1] = drawAtlasTextColRange(stageBuf[face + 1], stageLen[face + 1], stageAtlas[face], s, off + i, cl, x + stageTextPen[0], top, stageFb[0], stageFb[1], stageTextCap, col, stageTextPen);
+        i += cl;
+    }
+    return stageTextPen[0];
+}
+
+public int stageTextKnown(int face, string s, int x, int base, int col, int knownW) { return stageTextKnownRange(face, s, 0, s.length, x, base, col, knownW); }
+
+// True while a higher overlay / opaque rect covers [x0, x1) x [y0, y1).
+bool stageTextCovered(int x0, int y0, int x1, int y1) {
+    if (stageClipOn[0] == 1 && stageClipN[0] > 0) {
+        if (stageClipHits(x0, y0, x1, y1)) { return true; }
+    }
+    if (stageZClipOn[0] == 1 && stageZClipN[0] > 0) {
+        if (stageZHits(x0, y0, x1, y1)) { return true; }
+    }
+    return false;
+}
+
+// A run that a higher rect covers only in part: each glyph emits unless
+// its own cell is covered (a menu hides exactly the text beneath it, not
+// whole lines that merely touch it).
+int stageTextPartial(int face, string s, int off, int len, int x, int top, int bot, int col) {
+    int pen = 0;
+    for (int i = 0; i < len; i++) {
+        int w = atlasTextWidthRange(stageAtlas[face], s, off + i, 1);
+        int gx = x + pen;
+        if (w > 0 && stageTextCovered(gx, top, gx + w, bot) == false) { stageTextEmit(face, s, off + i, 1, gx, top, col); }
+        pen = pen + w;
+    }
+    return pen;
+}
+
+public int stageTextKnownRange(int face, string s, int off, int len, int x, int base, int col, int knownW) {
+    int sbase = stageScrolledY(base);
+    if (stageFaceReady(face) == false) { return knownW; }
+    int top = sbase - stageAtlas[face].ascent();
+    if (stageHardCuts(x, top, knownW, stageFaceSize(face))) {
+        // a run the hard clip cuts: wholly outside -> nothing, else every
+        // glyph is cropped to the clip (smooth-scrolled rows show their
+        // visible part instead of vanishing)
+        if (stageViewCulls(x, top, knownW, stageFaceSize(face))) { return knownW; }
+        stageTextCropped(face, s, off, len, x, top, col);
+        return knownW;
+    }
+    int bot = sbase + (stageFaceSize(face) - stageAtlas[face].ascent()) + 2;
+    if (stageViewOn[0] == 1) {
+        if (stageViewCulls(x, top, knownW, bot - top)) { return knownW; }
+    }
+    if (stageTextCovered(x, top, x + knownW, bot)) {
+        // fully covered: nothing; partly covered: glyph by glyph
+        bool whole = stageTextCovered(x, top, x + 1, bot) && stageTextCovered(x + knownW - 1, top, x + knownW, bot) && stageRunInsideOne(x, top, x + knownW, bot);
+        if (whole) { return knownW; }
+        return stageTextPartial(face, s, off, len, x, top, bot, col);
+    }
+    return stageTextEmit(face, s, off, len, x, top, col);
+}
+
+// Hard-clipped run: each glyph quad is cut to the clip rect and its atlas
+// UVs follow the cut, so a partly visible line keeps the visible part of
+// every glyph. Glyphs under a higher opaque rect still drop (z cover).
+// Same quad math as vulkan.qs drawAtlasTextColRange.
+int stageTextCropped(int face, string s, int off, int len, int x, int top, int col) {
+    if (stageEmitFills()) { return 0; }
+    FontAtlas at = stageAtlas[face];
+    int cx0 = stageViewX[0];
+    int cy0 = stageViewY[0];
+    int cx1 = cx0 + stageViewW[0];
+    int cy1 = cy0 + stageViewH[0];
+    int cr = col & 0xFF;
+    int cg = (col >> 8) & 0xFF;
+    int cb = (col >> 16) & 0xFF;
+    int ca = (col >> 24) & 0xFF;
+    double cad = ca;
+    int rgBits = srgbChannelBits(cr) | (srgbChannelBits(cg) << 32);
+    int baBits = srgbChannelBits(cb) | (floatBits(cad / 255.0) << 32);
+    int baseY = top + at.ascent();
+    int bot = top + stageFaceSize(face) + 2;
+    int pen = x;
+    int n = s.length;
+    int end = off + len;
+    if (end > n) { end = n; }
+    int i = off;
+    if (i < 0) { i = 0; }
+    while (i < end) {
+        int c = s[i];
+        int g = 0;
+        if (c >= 32 && c <= 126) { g = c - 32; }
+        int adv = at.advanceAt(g);
+        int gw = at.wAt(g);
+        int gh = at.hAt(g);
+        if (gw > 0 && gh > 0 && stageTextCovered(pen, top, pen + adv, bot) == false) {
+            int qx0 = pen + at.bxAt(g);
+            int qy0 = baseY + at.byAt(g);
+            int sx0 = qx0;
+            int sy0 = qy0;
+            int sx1 = qx0 + gw;
+            int sy1 = qy0 + gh;
+            if (sx0 < cx0) { sx0 = cx0; }
+            if (sy0 < cy0) { sy0 = cy0; }
+            if (sx1 > cx1) { sx1 = cx1; }
+            if (sy1 > cy1) { sy1 = cy1; }
+            if (sx0 < sx1 && sy0 < sy1) {
+                int vtx = stageLen[face + 1];
+                if (vtx + 6 <= stageTextCap) {
+                    stageLen[face + 1] = stageCropQuad(stageBuf[face + 1], vtx, at, g, qx0, qy0, sx0, sy0, sx1, sy1, rgBits, baBits);
+                }
+            }
+        }
+        pen = pen + adv;
+        i++;
+    }
+    return pen - x;
+}
+
+// Six vertices of glyph g's quad cut to [sx0, sx1) x [sy0, sy1) (pixels);
+// the quad's uncut top-left is (qx0, qy0).
+int stageCropQuad(int[] st, int vtx, FontAtlas at, int g, int qx0, int qy0, int sx0, int sy0, int sx1, int sy1, int rgBits, int baBits) {
+    double fdW = stageFb[0];
+    double fdH = stageFb[1];
+    double awd = at.width();
+    double ahd = at.height();
+    double ua = at.axAt(g) + (sx0 - qx0);
+    double ub = at.axAt(g) + (sx1 - qx0);
+    double va = at.ayAt(g) + (sy0 - qy0);
+    double vb = at.ayAt(g) + (sy1 - qy0);
+    double px0 = sx0;
+    double py0 = sy0;
+    double px1 = sx1;
+    double py1 = sy1;
+    int p00 = floatBits((px0 / fdW) * 2.0 - 1.0) | (floatBits((py0 / fdH) * 2.0 - 1.0) << 32);
+    int p10 = floatBits((px1 / fdW) * 2.0 - 1.0) | (floatBits((py0 / fdH) * 2.0 - 1.0) << 32);
+    int p11 = floatBits((px1 / fdW) * 2.0 - 1.0) | (floatBits((py1 / fdH) * 2.0 - 1.0) << 32);
+    int p01 = floatBits((px0 / fdW) * 2.0 - 1.0) | (floatBits((py1 / fdH) * 2.0 - 1.0) << 32);
+    int t00 = floatBits(ua / awd) | (floatBits(va / ahd) << 32);
+    int t10 = floatBits(ub / awd) | (floatBits(va / ahd) << 32);
+    int t11 = floatBits(ub / awd) | (floatBits(vb / ahd) << 32);
+    int t01 = floatBits(ua / awd) | (floatBits(vb / ahd) << 32);
+    stageCropVtx(st, vtx, p00, t00, rgBits, baBits);
+    stageCropVtx(st, vtx + 1, p10, t10, rgBits, baBits);
+    stageCropVtx(st, vtx + 2, p11, t11, rgBits, baBits);
+    stageCropVtx(st, vtx + 3, p00, t00, rgBits, baBits);
+    stageCropVtx(st, vtx + 4, p11, t11, rgBits, baBits);
+    stageCropVtx(st, vtx + 5, p01, t01, rgBits, baBits);
+    return vtx + 6;
+}
+
+void stageCropVtx(int[] st, int v, int pos, int uv, int rgBits, int baBits) {
+    st[v * 4] = pos;
+    st[v * 4 + 1] = uv;
+    st[v * 4 + 2] = rgBits;
+    st[v * 4 + 3] = baBits;
+}
+
+// True when one single clip rect contains the whole run (fast skip).
+bool stageRunInsideOne(int x0, int y0, int x1, int y1) {
+    if (stageClipOn[0] == 1) {
+        for (int i = 0; i < stageClipN[0]; i++) {
+            if (x0 >= stageClipX[i] && x1 <= stageClipX[i] + stageClipW[i] && y0 >= stageClipY[i] && y1 <= stageClipY[i] + stageClipH[i]) { return true; }
+        }
+    }
+    if (stageZClipOn[0] == 1) {
+        for (int i = 0; i < stageZClipN[0]; i++) {
+            if (x0 >= stageZClipX[i] && x1 <= stageZClipX[i] + stageZClipW[i] && y0 >= stageZClipY[i] && y1 <= stageZClipY[i] + stageZClipH[i]) { return true; }
+        }
+    }
+    return false;
+}
+
+public int stageText(int face, string s, int x, int base, int col) {
+    if (stageZClipOn[0] == 1 && stageZClipN[0] > 0) {
+        int zw = stageTextWidth(face, s);
+        return stageTextKnown(face, s, x, base, col, zw);
+    }
+    if (stageClipOn[0] == 1 && stageClipN[0] > 0) {
+        int cw = stageTextWidth(face, s);
+        return stageTextKnown(face, s, x, base, col, cw);
+    }
+    if (stageViewOn[0] == 1) {
+        int vw = stageTextWidth(face, s);
+        return stageTextKnown(face, s, x, base, col, vw);
+    }
+    int sbase = stageScrolledY(base);
+    if (stageFaceReady(face) == false) { return 0; }
+    int top = sbase - stageAtlas[face].ascent();
+    return stageTextEmit(face, s, 0, s.length, x, top, col);
+}
+
+public int stageTextRange(int face, string s, int off, int len, int x, int base, int col) {
+    if (stageZClipOn[0] == 1 && stageZClipN[0] > 0) {
+        int zw = 0;
+        if (stageFaceReady(face)) {
+            zw = atlasTextWidthRange(stageAtlas[face], s, off, len);
+        }
+        return stageTextKnownRange(face, s, off, len, x, base, col, zw);
+    }
+    if (stageClipOn[0] == 1 && stageClipN[0] > 0) {
+        int cw = 0;
+        if (stageFaceReady(face)) {
+            cw = atlasTextWidthRange(stageAtlas[face], s, off, len);
+        }
+        return stageTextKnownRange(face, s, off, len, x, base, col, cw);
+    }
+    if (stageViewOn[0] == 1) {
+        int vw2 = 0;
+        if (stageFaceReady(face)) {
+            vw2 = atlasTextWidthRange(stageAtlas[face], s, off, len);
+        }
+        return stageTextKnownRange(face, s, off, len, x, base, col, vw2);
+    }
+    int sbase = stageScrolledY(base);
+    if (stageFaceReady(face) == false) { return 0; }
+    int top = sbase - stageAtlas[face].ascent();
+    return stageTextEmit(face, s, off, len, x, top, col);
+}
+
+public int stageTextCentered(int face, string s, int cx, int base, int col) {
+    int w = stageTextWidth(face, s);
+    return stageTextKnown(face, s, cx - w / 2, base, col, w);
+}
+
+public int stageTextRight(int face, string s, int rx, int base, int col) {
+    int w = stageTextWidth(face, s);
+    return stageTextKnown(face, s, rx - w, base, col, w);
+}
+
+// ---- fitted text (dump demoFitText/demoTextWidth semantics, atlas-based) ----
+//
+// Every run stays inside its rect: the full string when its atlas advance
+// fits maxW, else the longest prefix that fits with the "..." reserve plus
+// "..." (dump demoFitText, three ASCII dots measured in the same face).
+// maxW <= 0 yields "" (dump guard); faces that are not ready yet yield the
+// input unchanged and the emitter's ready-guard still emits nothing.
+// Unknown glyphs advance 0 (dump demoTextWidth skips them), so they never
+// force a cut. Callers fit before centering/measuring, so fitted runs keep
+// auditPaint semantics: text never overpaints its neighbour.
+public string stageFitText(int face, string s, int maxW) {
+    if (maxW <= 0) { return ""; }
+    if (stageFaceReady(face) == false) { return s; }
+    if (atlasTextWidth(stageAtlas[face], s) <= maxW) { return s; }
+    string dots = "...";
+    int dotW = atlasTextWidth(stageAtlas[face], dots);
+    int w = 0;
+    int cutLen = 0;
+    int n = s.length;
+    for (int i = 0; i < n; i++) {
+        int cw = atlasTextWidthRange(stageAtlas[face], s, i, 1);
+        if (w + cw + dotW > maxW) { break; }
+        cutLen = i + 1;
+        w = w + cw;
+    }
+    if (cutLen <= 0) { return ""; }
+    return s.substring(0, cutLen) + dots;
+}
+
+// Measured advance of the s[off .. off+len) run in a ready face (0 while the
+// face is missing or the range is empty): the dump's per-glyph advance sum
+// (demoTextScaled penX walk at scale 1) through the live atlas, so caret and
+// right-edge math ride true glyph widths instead of fixed char estimates.
+public int stageRangeWidth(int face, string s, int off, int len) {
+    if (stageFaceReady(face) == false) { return 0; }
+    if (off < 0) { off = 0; }
+    if (len <= 0) { return 0; }
+    int n = s.length;
+    if (off >= n) { return 0; }
+    if (off + len > n) { len = n - off; }
+    return atlasTextWidthRange(stageAtlas[face], s, off, len);
+}
+
+// Baseline of a line-height-1.45 line box centered on cy.
+public int stageBaselineIn(int cy, int sizePx) {
+    return cy + (sizePx * 3465 + 5000) / 10000;
+}
+
+public int stageAscent(int face) {
+    if (stageFaceReady(face) == false) { return stageFaceSize(face); }
+    return stageAtlas[face].ascent();
+}
+
+// Pre-allocated glyph sample tables (zero per-call heap allocations).
+int[] STAGE_DESC_CODES = [103, 106, 112, 113, 121];
+int[] STAGE_CAP_CODES = [72, 88, 79];
+
+// Deepest descender below the baseline, in px, sampled from the face's own
+// rasterized g/j/p/q/y glyphs (same approach as the cap sample below).
+// Pre-font falls back to a quarter of the size.
+public int stageDescent(int face) {
+    if (stageFaceReady(face) == false) { return stageFaceSize(face) / 4; }
+    int desc = 0;
+    for (int k = 0; k < STAGE_DESC_CODES.length; k++) {
+        int ci = STAGE_DESC_CODES[k] - 32;
+        if (ci < 0) { continue; }
+        if (ci >= 95) { continue; }
+        int gh = stageAtlas[face].hAt(ci);
+        if (gh <= 0) { continue; }
+        int bottom = stageAtlas[face].byAt(ci) + gh;
+        if (bottom > desc) { desc = bottom; }
+    }
+    if (desc <= 0) { return stageFaceSize(face) / 4; }
+    return desc;
+}
+
+// Text line box height (ascender to deepest descender): the native span of
+// a selection highlight or caret for a run whose top sits at baseline - ascent.
+public int stageLineBoxH(int face) {
+    return stageAscent(face) + stageDescent(face);
+}
+
+// Baseline offset from a box center for optically centered type, in px.
+public int stageBaseOffset(int face) {
+    if (stageFaceReady(face) == false) {
+        return stageFaceSize(face) / 2 - 2;
+    }
+    int cap = 0;
+    bool have = false;
+    for (int k = 0; k < STAGE_CAP_CODES.length; k++) {
+        int ci = STAGE_CAP_CODES[k] - 32;
+        if (ci < 0) { continue; }
+        if (ci >= 95) { continue; }
+        int gy = stageAtlas[face].byAt(ci);
+        int gh = stageAtlas[face].hAt(ci);
+        if (gh <= 0) { continue; }
+        int ch = 0 - gy;
+        if (have == false) {
+            cap = ch;
+            have = true;
+        }
+        if (ch > cap) { cap = ch; }
+    }
+    if (have == false) { return stageFaceSize(face) / 2 - 2; }
+    if (cap < 2) { return stageFaceSize(face) / 2 - 2; }
+    return cap / 2;
+}
+
+// Baseline for a run centered in the (y, h) box: box center plus the cap
+// offset. Every centered run stages through here, so type
+// centers optically whatever the loaded face is.
+public int stageCenterBase(int face, int y, int h) {
+    return y + h / 2 + stageBaseOffset(face);
+}
+
+// Non-atlas punctuation drawn as geometry (atlas covers ASCII 32..126).
+public int stageEmDash(int x, int base, int size, int col) {
+    int w = (size * 94) / 100;
+    int t = (size * 5 + 50) / 100;
+    if (t < 1) { t = 1; }
+    stageFill(x + (size - w) / 2, base - (size * 28) / 100, w, t, 0, col);
+    return size;
+}
+
+public int stageEnDash(int x, int base, int size, int col) {
+    int adv = (size * 556 + 500) / 1000;
+    int w = (size * 50) / 100;
+    int t = (size * 5 + 50) / 100;
+    if (t < 1) { t = 1; }
+    stageFill(x + (adv - w) / 2, base - (size * 28) / 100, w, t, 0, col);
+    return adv;
+}
+
+// ---- overlay clip cache: 7 fixed rects, reset per scene, never grown ----
+int[] stageClipN = [0];
+int[] stageClipX = [0, 0, 0, 0, 0, 0, 0];
+int[] stageClipY = [0, 0, 0, 0, 0, 0, 0];
+int[] stageClipW = [0, 0, 0, 0, 0, 0, 0];
+int[] stageClipH = [0, 0, 0, 0, 0, 0, 0];
+int[] stageClipOn = [0];
+
+public void stageClipClear() { stageClipN[0] = 0; }
+
+public void stageClipPush(int x, int y, int w, int h) {
+    int n = stageClipN[0];
+    if (n >= 0 && n < 7) {
+        stageClipX[n] = x;
+        stageClipY[n] = y;
+        stageClipW[n] = w;
+        stageClipH[n] = h;
+        stageClipN[0] = n + 1;
+    }
+}
+
+public bool stageClipHits(int x0, int y0, int x1, int y1) {
+    for (int i = 0; i < stageClipN[0]; i++) {
+        int rx = stageClipX[i];
+        int ry = stageClipY[i];
+        if (x0 < rx + stageClipW[i] && x1 > rx && y0 < ry + stageClipH[i] && y1 > ry) { return true; }
+    }
+    return false;
+}
+
+public void stageSetClipOn(bool on) {
+    if (on) {
+        stageClipOn[0] = 1;
+    } else {
+        stageClipOn[0] = 0;
+    }
+}
+
+// ---- emission phase + z-order clip (text vs fills, tree order) ----
+//
+// The pump records one fill draw plus one text draw per face, so ALL text
+// draws after ALL fills whatever the emission order. Tree order still owns
+// z: a later control's fills must cover an earlier control's text. Each
+// scene therefore stages in two phases: fills walk forward (painter order
+// in the shared fill buffer), texts walk the exact reverse while the
+// z-clip accumulates every opaque rect the forward walk emits LATER, so
+// a run drops whole only while ONE higher rect contains it; a run that a
+// higher fill covers in part emits glyph by glyph (stageTextPartial), so
+// menus and popups hide exactly the text beneath them. Fill helpers gate on the flag,
+// the text chunk writer on its inverse; measurement (width/fit/ascent)
+// runs in both phases, and draw() resolves once per frame in the fill
+// phase while the text phase reuses the cached roles (no state or theme
+// change happens mid-scene).
+//
+// The z storage is fixed 512 rects, sized once (never per frame); pushes
+// past capacity drop silently like the staging-cap emitters. The clip is
+// seeded per scene with the open overlay rects (topmost by construction),
+// then grows in reverse emission order: overlay panels, member and view
+// scroll bars (fixed chrome the forward walk emits after its content),
+// later siblings, opaque children before their parents. Transparent kinds
+// push nothing (Label draws text only, View is a transparent container,
+// Popup/Tooltip never emit in the base walk); TreeView pushes only its
+// selection pills (it draws no panel); partial-fill kinds push only their
+// opaque parts. Shadow fringes and 2px focus rings extend past the
+// pushed rects by construction; text beneath those translucent slivers
+// keeps drawing over them (alpha cannot cull), which only shows where two
+// controls already overlap.
+int[] stagePhaseFill = [1];
+int[] stageZClipN = [0];
+int[] stageZClipX = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+int[] stageZClipY = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+int[] stageZClipW = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+int[] stageZClipH = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+int[] stageZClipOn = [0];
+
+bool stageEmitFills() { return stagePhaseFill[0] == 1; }
+
+void stageSetPhaseFill(bool fills) {
+    if (fills) {
+        stagePhaseFill[0] = 1;
+    } else {
+        stagePhaseFill[0] = 0;
+    }
+}
+
+void stageZInit() {
+    while (stageZClipX.length < 512) {
+        stageZClipX.push(0);
+        stageZClipY.push(0);
+        stageZClipW.push(0);
+        stageZClipH.push(0);
+    }
+}
+
+void stageZClear() { stageZClipN[0] = 0; }
+
+void stageZPush(int x, int y, int w, int h) {
+    if (w <= 0) { return; }
+    if (h <= 0) { return; }
+    int n = stageZClipN[0];
+    if (n < 0) { return; }
+    if (n >= stageZClipX.length) { return; }
+    stageZClipX[n] = x;
+    stageZClipY[n] = y;
+    stageZClipW[n] = w;
+    stageZClipH[n] = h;
+    stageZClipN[0] = n + 1;
+}
+
+bool stageZHits(int x0, int y0, int x1, int y1) {
+    for (int i = 0; i < stageZClipN[0]; i++) {
+        int rx = stageZClipX[i];
+        int ry = stageZClipY[i];
+        if (x0 < rx + stageZClipW[i] && x1 > rx && y0 < ry + stageZClipH[i] && y1 > ry) { return true; }
+    }
+    return false;
+}
+
+void stageSetZOn(bool on) {
+    if (on) {
+        stageZClipOn[0] = 1;
+    } else {
+        stageZClipOn[0] = 0;
+    }
+}
+
+// Seed the z-clip with the collected overlay rects (topmost by
+// construction) before the reverse base text walk.
+void stageZSeedOverlays() {
+    for (int i = 0; i < stageClipN[0]; i++) {
+        stageZPush(stageClipX[i], stageClipY[i], stageClipW[i], stageClipH[i]);
+    }
+}
+
+// Opaque-rect occluder for one control, in screen space (scroll bias
+// applied, exactly like the fill emission it mirrors). Partial-fill kinds
+// push only their opaque parts, with the same gates the emitters use
+// (hidden bars, closed panels and empty tracks push nothing). Transparent
+// kinds (Label, View, Popup, Tooltip, unknown) push nothing; TreeView
+// pushes only its selection pills.
+void stageZPushKind(Control c, int k) {
+    if (c == null) { return; }
+    if (k >= EXTENSION_FIRST) {
+        if (extensionOpaque(c)) { stageZPush(c.x(), stageScrolledY(c.y()), c.width(), c.height()); }
+        return;
+    }
+    if (k == kindCheckBox) {
+        CheckBox cb = c as CheckBox;
+        stageZPush(cb.boxX(), stageScrolledY(cb.boxY()), cb.boxSize(), cb.boxSize());
+        return;
+    }
+    if (k == kindRadioButton) {
+        RadioButton rb = c as RadioButton;
+        stageZPush(rb.dotX(), stageScrolledY(rb.dotY()), rb.boxSize(), rb.boxSize());
+        return;
+    }
+    if (k == kindToggleSwitch) {
+        ToggleSwitch ts = c as ToggleSwitch;
+        stageZPush(ts.trackX(), stageScrolledY(ts.trackY()), ts.pillWidth(), ts.pillHeight());
+        return;
+    }
+    if (k == kindSlider) {
+        Slider sl = c as Slider;
+        int th = sl.trackHeight();
+        if (th <= 0) { return; }
+        if (sl.width() <= 0) { return; }
+        stageZPush(sl.x(), stageScrolledY(sl.trackY()), sl.width(), th);
+        int ts2 = sl.thumbSize();
+        if (ts2 > 0) {
+            stageZPush(sl.thumbX(), stageScrolledY(sl.thumbY()), ts2, ts2);
+            if (sl.dual()) {
+                stageZPush(sl.thumbX2(), stageScrolledY(sl.thumbY()), ts2, ts2);
+            }
+        }
+        return;
+    }
+    if (k == kindProgressBar) {
+        ProgressBar pb = c as ProgressBar;
+        int bh = pb.barHeight();
+        if (bh <= 0) { return; }
+        if (pb.width() <= 0) { return; }
+        stageZPush(pb.x(), stageScrolledY(pb.barY()), pb.width(), bh);
+        return;
+    }
+    if (k == kindColorPicker) {
+        ColorPicker cp = c as ColorPicker;
+        stageZPush(cp.triggerX(), stageScrolledY(cp.triggerY()), cp.triggerSize(), cp.triggerSize());
+        int npre = cp.paletteCount();
+        if (npre > 4) { npre = 4; }
+        for (int i = 0; i < npre; i++) {
+            stageZPush(cp.presetX(i), stageScrolledY(cp.presetY(i)), cp.presetSize(), cp.presetSize());
+        }
+        return;
+    }
+    if (k == kindTreeView) {
+        TreeView tv = c as TreeView;
+        int top = tv.scrollTop();
+        if (top < 0) { top = 0; }
+        int n = tv.nodeCount();
+        int vis = tv.visibleRows();
+        if (vis <= 0) { vis = n - top; }
+        int sel = tv.selectedIndex();
+        int hov = tv.hoverIndex();
+        for (int r = top; r < n; r++) {
+            if (r >= top + vis) { break; }
+            if (tv.isHiddenByCollapse(r)) { continue; }
+            bool pill = false;
+            if (r == sel) { pill = true; }
+            if (r == hov) { pill = true; }
+            if (pill == false) { continue; }
+            int tx = tv.rowTextX(r);
+            string label = stageFitText(stageFaceR13, tv.nodeAt(r), tv.x() + tv.width() - tx - tv.selPadH());
+            int tw = stageTextWidth(stageFaceR13, label);
+            stageZPush(tx - tv.selPadH(), stageScrolledY(tv.rowY(r) + tv.selPadV()), tw + tv.selPadH() * 2, tv.rowHeight() - tv.selPadV() * 2);
+        }
+        return;
+    }
+    if (k == kindScrollBar) {
+        ScrollBar sb = c as ScrollBar;
+        if (sb.thumbVisible() == false) { return; }
+        stageZPush(sb.x(), stageScrolledY(sb.y()), sb.width(), sb.height());
+        return;
+    }
+    if (k == kindBox) {
+        stageZPush(c.x(), stageScrolledY(c.y()), c.width(), c.height());
+        return;
+    }
+    if (k == kindHLine) {
+        stageZPush(c.x(), stageScrolledY(c.y()), c.width(), c.height());
+        return;
+    }
+    if (k == kindButton) {
+        stageZPush(c.x(), stageScrolledY(c.y()), c.width(), c.height());
+        return;
+    }
+    if (k == kindTextBox) {
+        stageZPush(c.x(), stageScrolledY(c.y()), c.width(), c.height());
+        return;
+    }
+    if (k == kindTextArea) {
+        stageZPush(c.x(), stageScrolledY(c.y()), c.width(), c.height());
+        return;
+    }
+    if (k == kindListView) {
+        stageZPush(c.x(), stageScrolledY(c.y()), c.width(), c.height());
+        return;
+    }
+    if (k == kindCheckListView) {
+        stageZPush(c.x(), stageScrolledY(c.y()), c.width(), c.height());
+        return;
+    }
+    if (k == kindTable) {
+        stageZPush(c.x(), stageScrolledY(c.y()), c.width(), c.height());
+        return;
+    }
+    if (k == kindTabControl) {
+        stageZPush(c.x(), stageScrolledY(c.y()), c.width(), c.height());
+        return;
+    }
+    if (k == kindTabView) {
+        stageZPush(c.x(), stageScrolledY(c.y()), c.width(), c.height());
+        return;
+    }
+    if (k == kindSegmentedStrip) {
+        stageZPush(c.x(), stageScrolledY(c.y()), c.width(), c.height());
+        return;
+    }
+    if (k == kindDropDownMenu) {
+        DropDownMenu dm = c as DropDownMenu;
+        if (dm.flat() == false) {
+            stageZPush(c.x(), stageScrolledY(c.y()), c.width(), c.height());
+            return;
+        }
+        // A flat bar paints no surface of its own -- only the hover / open
+        // pill is opaque -- so the whole bar must not cull the text under it
+        // (the title bar's title runs behind the bar and lost its head).
+        int mm = dm.openDropMenu();
+        if (mm < 0) { mm = dm.hoveredMenu(); }
+        if (mm < 0) { return; }
+        int mshift = stageMenuShift(dm);
+        int mix = dm.topItemX(mm) + mshift;
+        int mby = c.y() + 2;
+        int mbh = c.height() - 4;
+        if (mbh <= 0) { return; }
+        stageZPush(mix - dm.topPadX(), stageScrolledY(mby), dm.topPillW(mm), mbh);
+        return;
+    }
+    if (k == kindDropDownSelector) {
+        stageZPush(c.x(), stageScrolledY(c.y()), c.width(), c.height());
+        return;
+    }
+    if (k == kindDateTimePicker) {
+        stageZPush(c.x(), stageScrolledY(c.y()), c.width(), c.height());
+        return;
+    }
+    if (k == kindImage) {
+        stageZPush(c.x(), stageScrolledY(c.y()), c.width(), c.height());
+        return;
+    }
+    if (k == kindSVGView) {
+        stageZPush(c.x(), stageScrolledY(c.y()), c.width(), c.height());
+        return;
+    }
+    if (k == kindCanvas) {
+        stageZPush(c.x(), stageScrolledY(c.y()), c.width(), c.height());
+        return;
+    }
+    if (k == kindClipboardCopy) {
+        stageZPush(c.x(), stageScrolledY(c.y()), c.width(), c.height());
+        return;
+    }
+    if (k == kindTitleBar) {
+        stageZPush(c.x(), stageScrolledY(c.y()), c.width(), c.height());
+        return;
+    }
+}
+
+// ---- overlay top layer: opaque panels last + underlay text culling ----
+//
+// The pump records one fill draw plus one text draw per face, so ALL text
+// draws after ALL fills whatever the emission order. An open popup panel
+// therefore needs two guarantees: its own surface fill must be opaque and
+// emitted after every base fill (same fill buffer, painter order covers),
+// and every underlay text run intersecting the panel must be culled (else
+// the later text draw lands on top of the panel fill and ghosts through).
+// The fixed 7-rect clip cache holds the open overlay rects for the frame:
+// menu, options, color, calendar, tip, toast, modal. BuildScene collects
+// them first, seeds the z-clip with them for the reverse base text walk,
+// then draws the overlays in their own fill-forward/texts-reverse phases.
+// Overlay fills use theme roles only (surface/panel),
+// never literals. No new vk grants, no natives, no regions.
+void stageOverlayPush(int x, int y, int w, int h) {
+    if (w <= 0) { return; }
+    if (h <= 0) { return; }
+    int sy = stageScrolledY(y);
+    stageClipPush(x, sy, w, h);
+}
+
+void stageCollectOne(Control c) {
+    if (c == null) { return; }
+    if (c.visible() == false) { return; }
+    int k = c.controlKind();
+    if (k == kindDropDownMenu) {
+        DropDownMenu dm = c as DropDownMenu;
+        int open = dm.openDropMenu();
+        int nm = dm.menuCount();
+        if (open < 0) { return; }
+        if (open >= nm) { return; }
+        int x = dm.x();
+        int y = dm.y();
+        int shift = stageMenuShift(dm);
+        int px = dm.panelX(open) + shift;
+        int py = dm.panelY();
+        int pw = dm.panelWidth();
+        int ph = dm.panelHeight(open);
+        stageOverlayPush(px, py, pw, ph);
+        return;
+    }
+    if (k == kindDropDownSelector) {
+        DropDownSelector dd = c as DropDownSelector;
+        if (dd.isOpen() == false) { return; }
+        int no = dd.optionCount();
+        if (no <= 0) { return; }
+        stageOverlayPush(dd.listX(), dd.listY(), dd.listWidth(), dd.listHeight());
+        return;
+    }
+    if (k == kindColorPicker) {
+        ColorPicker cp = c as ColorPicker;
+        if (cp.isOpen() == false) { return; }
+        stageOverlayPush(cp.popupX(), cp.popupY(), cp.popupWidth(), cp.popupHeight());
+        return;
+    }
+    if (k == kindDateTimePicker) {
+        DateTimePicker dt = c as DateTimePicker;
+        if (dt.isOpen() == false) { return; }
+        stageOverlayPush(dt.calX(), dt.calY(), dt.calWidth(), dt.calHeight());
+        return;
+    }
+    if (k == kindPopup) {
+        Popup p = c as Popup;
+        if (p.shown() == false) { return; }
+        stageOverlayPush(p.x(), p.y(), p.width(), p.height());
+        return;
+    }
+    if (k == kindTooltip) {
+        Tooltip t = c as Tooltip;
+        if (t.tipVisible() == false) { return; }
+        stageOverlayPush(t.x(), t.y(), t.width(), t.height());
+        return;
+    }
+}
+
+void stageCollectIn(Control c) {
+    if (c == null) { return; }
+    if (c.visible() == false) { return; }
+    int k = c.controlKind();
+    if (k == kindView) {
+        View vv = c as View;
+        stageCollectViewKids(vv);
+        return;
+    }
+    stageCollectOne(c);
+    for (int i = 0; i < c.childCount(); i++) {
+        Control ch = c.childAt(i);
+        if (ch == null) { continue; }
+        stageCollectIn(ch);
+    }
+}
+
+void stageCollectViewKids(View v) {
+    if (v == null) { return; }
+    int top = v.scrollTop();
+    if (top < 0) { top = 0; }
+    int inset = v.scrollInsetTop();
+    if (inset < 0) { inset = 0; }
+    int vh = v.height() - inset;
+    if (vh < 0) { vh = 0; }
+    // Scrolled body: clipped to the region below the fixed chrome band.
+    stageViewClipSet(v.x(), v.y() + inset, v.width(), vh);
+    stageSetScroll(top);
+    if (top > 0) { stageSetScrollActive(true); }
+    for (int i = 0; i < v.childCount(); i++) {
+        Control ch = v.childAt(i);
+        if (ch == null) { continue; }
+        if (ch.isPinned()) { continue; }
+        stageCollectIn(ch);
+    }
+    stageSetScroll(0);
+    stageSetScrollActive(false);
+    // Fixed chrome band: full-view clip, no scroll bias, painted last (on top).
+    stageViewClipSet(v.x(), v.y(), v.width(), v.height());
+    for (int i = 0; i < v.childCount(); i++) {
+        Control ch = v.childAt(i);
+        if (ch == null) { continue; }
+        if (ch.isPinned() == false) { continue; }
+        stageCollectIn(ch);
+    }
+    stageSetScroll(0);
+    stageSetScrollActive(false);
+    stageViewClipClear();
+}
+
+public void stageCollectOverlays() {
+    stageSetScroll(0);
+    stageSetScrollActive(false);
+    stageViewClipClear();
+    for (int i = 0; i < windowCount(); i++) {
+        Window w = windowAt(i);
+        if (w == null) { continue; }
+        View v = w.activeView();
+        if (v == null) { continue; }
+        stageCollectIn(v);
+    }
+    stageSetScroll(0);
+    stageSetScrollActive(false);
+    stageViewClipClear();
+}
+
+void stageEmitOverlayOne(Control c, int pass) {
+    if (c == null) { return; }
+    if (c.visible() == false) { return; }
+    int k = c.controlKind();
+    if (pass == 0) {
+        if (k == kindDropDownMenu) { stageEmitMenuPanel(c); }
+        return;
+    }
+    if (pass == 1) {
+        if (k == kindDropDownSelector) { stageEmitSelectorPanel(c); }
+        return;
+    }
+    if (pass == 2) {
+        if (k == kindColorPicker) { stageEmitColorPanel(c); }
+        return;
+    }
+    if (pass == 3) {
+        if (k == kindDateTimePicker) { stageEmitCalendarPanel(c); }
+        return;
+    }
+    if (pass == 4) {
+        if (k == kindTooltip) { stageEmitTipPanel(c); }
+        return;
+    }
+    if (pass == 5) {
+        if (k == kindPopup) { stageEmitToastPanel(c); }
+        return;
+    }
+    if (pass == 6) {
+        if (k == kindPopup) { stageEmitModalPanel(c); }
+        return;
+    }
+}
+
+void stageEmitOverlayIn(Control c, int pass) {
+    if (c == null) { return; }
+    if (c.visible() == false) { return; }
+    int k = c.controlKind();
+    if (k == kindView) {
+        View vv = c as View;
+        stageEmitOverlayViewKids(vv, pass);
+        return;
+    }
+    stageEmitOverlayOne(c, pass);
+    for (int i = 0; i < c.childCount(); i++) {
+        Control ch = c.childAt(i);
+        if (ch == null) { continue; }
+        stageEmitOverlayIn(ch, pass);
+    }
+}
+
+void stageEmitOverlayViewKids(View v, int pass) {
+    if (v == null) { return; }
+    int top = v.scrollTop();
+    if (top < 0) { top = 0; }
+    stageViewClipSet(v.x(), v.y(), v.width(), v.height());
+    stageSetScroll(top);
+    if (top > 0) { stageSetScrollActive(true); }
+    for (int i = 0; i < v.childCount(); i++) {
+        Control ch = v.childAt(i);
+        if (ch == null) { continue; }
+        stageEmitOverlayIn(ch, pass);
+    }
+    stageSetScroll(0);
+    stageSetScrollActive(false);
+    stageViewClipClear();
+}
+
+public void stageDrawOverlays() {
+    stageSetScroll(0);
+    stageSetScrollActive(false);
+    stageViewClipClear();
+    for (int pass = 0; pass < 7; pass++) {
+        for (int i = 0; i < windowCount(); i++) {
+            Window w = windowAt(i);
+            if (w == null) { continue; }
+            View v = w.activeView();
+            if (v == null) { continue; }
+            stageEmitOverlayIn(v, pass);
+        }
+    }
+    stageSetScroll(0);
+    stageSetScrollActive(false);
+    stageViewClipClear();
+}
+
+// Panel occluder for the reverse overlay text walk: the same open-gated
+// rect math as the collect above, pushed to the z-clip in screen space.
+// Only the pass matching the control's kind pushes (each panel emits in
+// exactly one pass), so overlapping panels stack by pass order.
+void stageZPushOverlayPanel(Control c, int pass) {
+    if (c == null) { return; }
+    if (c.visible() == false) { return; }
+    int k = c.controlKind();
+    if (pass == 0) {
+        if (k == kindDropDownMenu) {
+            DropDownMenu dm = c as DropDownMenu;
+            int open = dm.openDropMenu();
+            int nm = dm.menuCount();
+            if (open < 0) { return; }
+            if (open >= nm) { return; }
+            int x = dm.x();
+            int shift = stageMenuShift(dm);
+            stageZPush(dm.panelX(open) + shift, stageScrolledY(dm.panelY()), dm.panelWidth(), dm.panelHeight(open));
+        }
+        return;
+    }
+    if (pass == 1) {
+        if (k == kindDropDownSelector) {
+            DropDownSelector dd = c as DropDownSelector;
+            if (dd.isOpen() == false) { return; }
+            int no = dd.optionCount();
+            if (no <= 0) { return; }
+            stageZPush(dd.listX(), stageScrolledY(dd.listY()), dd.listWidth(), dd.listHeight());
+        }
+        return;
+    }
+    if (pass == 2) {
+        if (k == kindColorPicker) {
+            ColorPicker cp = c as ColorPicker;
+            if (cp.isOpen() == false) { return; }
+            stageZPush(cp.popupX(), stageScrolledY(cp.popupY()), cp.popupWidth(), cp.popupHeight());
+        }
+        return;
+    }
+    if (pass == 3) {
+        if (k == kindDateTimePicker) {
+            DateTimePicker dt = c as DateTimePicker;
+            if (dt.isOpen() == false) { return; }
+            stageZPush(dt.calX(), stageScrolledY(dt.calY()), dt.calWidth(), dt.calHeight());
+        }
+        return;
+    }
+    if (pass == 4) {
+        if (k == kindTooltip) {
+            Tooltip t = c as Tooltip;
+            if (t.tipVisible() == false) { return; }
+            stageZPush(t.x(), stageScrolledY(t.y()), t.width(), t.height());
+        }
+        return;
+    }
+    if (pass == 5) {
+        if (k == kindPopup) {
+            Popup p = c as Popup;
+            if (p.shown() == false) { return; }
+            if (p.modal() == true) { return; }
+            stageZPush(p.x(), stageScrolledY(p.y()), p.width(), p.height());
+        }
+        return;
+    }
+    if (pass == 6) {
+        if (k == kindPopup) {
+            Popup p = c as Popup;
+            if (p.shown() == false) { return; }
+            if (p.modal() == false) { return; }
+            stageZPush(p.x(), stageScrolledY(p.y()), p.width(), p.height());
+        }
+        return;
+    }
+}
+
+void stageEmitOverlayTextsIn(Control c, int pass) {
+    if (c == null) { return; }
+    if (c.visible() == false) { return; }
+    int k = c.controlKind();
+    if (k == kindView) {
+        View vv = c as View;
+        stageEmitOverlayViewKidsTexts(vv, pass);
+        return;
+    }
+    for (int i = c.childCount() - 1; i >= 0; i--) {
+        Control ch = c.childAt(i);
+        if (ch == null) { continue; }
+        stageEmitOverlayTextsIn(ch, pass);
+    }
+    stageEmitOverlayOne(c, pass);
+    stageZPushOverlayPanel(c, pass);
+}
+
+void stageEmitOverlayViewKidsTexts(View v, int pass) {
+    if (v == null) { return; }
+    int top = v.scrollTop();
+    if (top < 0) { top = 0; }
+    stageViewClipSet(v.x(), v.y(), v.width(), v.height());
+    stageSetScroll(top);
+    if (top > 0) { stageSetScrollActive(true); }
+    for (int i = v.childCount() - 1; i >= 0; i--) {
+        Control ch = v.childAt(i);
+        if (ch == null) { continue; }
+        stageEmitOverlayTextsIn(ch, pass);
+    }
+    stageSetScroll(0);
+    stageSetScrollActive(false);
+    stageViewClipClear();
+}
+
+// Overlay text phase: passes run topmost-first with a fresh z-clip, so an
+// earlier panel's runs cull beneath a later overlapping panel while every
+// panel stays legible over base fills (base rects never enter this clip).
+public void stageDrawOverlayTexts() {
+    stageSetScroll(0);
+    stageSetScrollActive(false);
+    stageViewClipClear();
+    for (int pass = 6; pass >= 0; pass--) {
+        for (int i = windowCount() - 1; i >= 0; i--) {
+            Window w = windowAt(i);
+            if (w == null) { continue; }
+            View v = w.activeView();
+            if (v == null) { continue; }
+            stageEmitOverlayTextsIn(v, pass);
+        }
+    }
+    stageSetScroll(0);
+    stageSetScrollActive(false);
+    stageViewClipClear();
+}
+
+// Idempotent teardown: drop counts, clear clips, reset lengths, drain the
+// atlas slots back to empty (module globals are read-only: drained through
+// the handle, never reassigned). Safe across partial setup and repeat calls.
+public void stageDestroyStaging() {
+    stageFillDrops[0] = 0;
+    for (int i = 0; i < stageTextDrops.length; i++) {
+        stageTextDrops[i] = 0;
+    }
+    stageClipClear();
+    stageSetClipOn(false);
+    stageZClear();
+    stageSetZOn(false);
+    stageSetPhaseFill(true);
+    stageViewClipClear();
+    stageResetScene();
+    for (int i = 0; i < stageAtlas.length; i++) {
+        stageAtlas[i] = null;
+    }
+    stageMarkClean();
+}
+
+// ---- retained -> staged render step (frame-owner protocol) ----
+//
+// Each dirty frame the frame owner (App.renderDirty, shared with
+// GuiHost) calls stageBuildScene(): reset the staging buffers,
+// paint the page background, then walk every registered window's ACTIVE
+// view tree (childCount/childAt, invisible subtrees skipped) and emit each
+// control through the *Col/atlas emitters above. The consumer pump then
+// uploads the staging buffers to its GPU vertex buffers and records one
+// fill draw plus one text draw per face before submit/present.
+//
+// Colors always come from the widgets' own draw*() methods (resolved from
+// the live theme, kind/state/disabled-aware) packed with themePack:
+// no draw site names a channel. Borders go through stageBorder, which
+// is the SPEC S5 rule (the outline is a lighter shade of its own fill,
+// resolved per control by its drawBg()/drawLine() pair). Text goes through
+// the atlas runs at true pixel sizes. Hidden popups/tooltips stay hidden
+// (shown()/tipVisible() gates, picker popups gated on isOpen()); disabled
+// controls keep their dimmed theme colors. No drawing code lives in demos;
+// no new vk grants, no natives, no #on regions anywhere in here.
+
+// Load the 8 UI atlas faces from one system typeface (plus the 2 code
+// faces from a fixed-pitch one) at their true pixel
+// heights. Roots/sep are caller data (Linux ["/usr/share/fonts"] "/",
+// Windows [r"C:\Windows\Fonts"] sep) so this file carries no OS shape.
+// Returns the font path used, or "" when no typeface was found (faces
+// stay empty and text emits nothing; fills still render). Idempotent:
+// while all faces are valid AND built at the current DPI scale the call
+// keeps them and returns the cached path, so an early layout-time load
+// plus the pump's later load rasterize once; a scale change rebuilds
+// in place (index stores, never a drain: array outlast() is a runtime
+// no-op in silverc-rs builds, so a while-drain would never terminate).
+// Like findSystemFontPreferred but "" when none of wants exists (no fall
+// back to an arbitrary family).
+string findSystemFontPreferredStrict(string[] roots, string sep, string[] wants) {
+    for (int i = 0; i < wants.length; i++) {
+        string hit = findSystemFontNamed(roots, sep, wants[i]);
+        if (hit != "") { return hit; }
+    }
+    return "";
+}
+
+public string stageLoadSystemFaces(string[] roots, string sep) {
+    int wantPm = stageFontScalePmSlot[0];
+    if (stageAtlas.length == stageFaceCount()) {
+        bool ready = true;
+        for (int f = 0; f < stageFaceCount(); f++) {
+            if (stageFaceReady(f) == false) { ready = false; }
+        }
+        if (ready) {
+            if (stageFaceBuiltPm[0] == wantPm) { return stageFacePath[0]; }
+        }
+    }
+    // Semilight first for the UI type (a touch thicker than Light;
+    // Segoe UI Semilight on Windows, Regular as runner-up), then Light,
+    // DejaVu ExtraLight on Linux; Regular fallbacks keep old systems whole.
+    string[] wants = ["segoeuisl.ttf", "segoeui.ttf", "segoeuil.ttf", "DejaVuSans-ExtraLight", "LiberationSans-Regular", "DejaVuSans.ttf"];
+    string path = findSystemFontPreferred(roots, sep, wants);
+    if (path == "") {
+        path = findSystemFontIn(roots, sep);
+    }
+    if (path == "") {
+        return "";
+    }
+    byte[] bytes = readFontFile(path);
+    if (bytes.length == 0) {
+        return "";
+    }
+    // Code faces: a fixed-pitch typeface, or the UI one when none exists.
+    string[] monoWants = ["consola.ttf", "CascadiaMono.ttf", "DejaVuSansMono.ttf", "LiberationMono-Regular", "lucon.ttf", "cour.ttf"];
+    string monoPath = findSystemFontPreferredStrict(roots, sep, monoWants);
+    byte[] monoBytes = bytes;
+    if (monoPath != "") {
+        byte[] mb = readFontFile(monoPath);
+        if (mb.length > 0) { monoBytes = mb; }
+    }
+    for (int f = 0; f < stageFaceCount(); f++) {
+        FontAtlas a;
+        if (f >= stageFaceCode14) {
+            a = buildFontAtlasAt(monoBytes, stageFaceSize(f));
+        } else {
+            a = buildFontAtlasAt(bytes, stageFaceSize(f));
+        }
+        if (f < stageAtlas.length) {
+            stageAtlas[f] = a;
+        } else {
+            stageAtlas.push(a);
+        }
+    }
+    stageFaceBuiltPm[0] = wantPm;
+    stageFacePath[0] = path;
+    return path;
+}
+
+// ---- pump-facing staging accessors (consumers are a foreign module, so
+// the buffers and lengths cross through these, never by direct access) ----
+public int stageFillVerts() { return stageLen[0]; }
+
+public int stageTextVerts(int face) {
+    if (face < 0 || face >= stageFaceCount()) { return 0; }
+    return stageLen[face + 1];
+}
+
+public int[] stageFillStaging() { return stageBuf[0]; }
+
+public int[] stageTextStaging(int face) {
+    if (face < 0 || face >= stageFaceCount()) { return stageBuf[1]; }
+    return stageBuf[face + 1];
+}
+
+public bool stageAtlasValid(int face) { return stageFaceReady(face); }
+
+public int[] stageAtlasPixels(int face) {
+    if (stageFaceReady(face) == false) {
+        int[] empty = new int[0];
+        return empty;
+    }
+    return stageAtlas[face].pixels();
+}
+
+// Buffer byte sizes the consumer pump allocates per vertex buffer:
+// 3 slots (24 bytes) per fill vert, 4 slots (32 bytes) per text vert.
+public int stageFillBytes() { return stageFillCap * 24; }
+
+public int stageTextBytes() { return stageTextCap * 32; }
+
+// Baseline of a face run whose text top sits at top.
+int stageTopBase(int top, int face) {
+    return top + stageAscent(face);
+}
+
+// Baseline of a face run centered in the (y, h) box: box center plus
+// the ink offset, so mid runs (buttons, Done buttons, toast labels)
+// sit on the exact same baseline Labels do (see stageBaseOffset).
+int stageBaseFor(int y, int h, int face) {
+    return stageCenterBase(face, y, h);
+}
+
+// S5 frame: the ring (line) over its own fill family (fill).
+void stageEmitFrame(int x, int y, int w, int h, int rad, Color fill, Color line) {
+    stageBorder(x, y, w, h, rad, themePack(line), themePack(fill));
+}
+
+void stageEmitFill(int x, int y, int w, int h, int rad, Color fill) {
+    stageFill(x, y, w, h, rad, themePack(fill));
+}
+
+void stageEmitText(int face, string s, int x, int base, Color ink) {
+    if (s == "") { return; }
+    stageText(face, s, x, base, themePack(ink));
+}
+
+void stageEmitTextTop(int face, string s, int x, int top, Color ink) {
+    if (s == "") { return; }
+    stageEmitText(face, s, x, stageTopBase(top, face), ink);
+}
+
+void stageEmitTextMid(int face, string s, int cx, int y, int h, Color ink) {
+    if (s == "") { return; }
+    stageTextCentered(face, s, cx, stageBaseFor(y, h, face), themePack(ink));
+}
+
+// Raw triangle for marker glyphs (disc/ring approximations use round
+// fills; the SVG play triangle is the one true triangle). Scroll-aware
+// like the diag bar.
+void stageTri(double ax, double ay, double bx, double by, double cx, double cy, int col) {
+    // CALLER RULE: same as stageDiagBar -- pass true doubles; convert
+    // ints first with `double t = intExpr;`, never bare ints.
+    if (stageEmitFills() == false) { return; }
+    double say = ay;
+    double sby = by;
+    double scy = cy;
+    if (stageScrollOn[0] == 1) {
+        say = ay - stageScrollY[0];
+        sby = by - stageScrollY[0];
+        scy = cy - stageScrollY[0];
+    }
+    if (stageViewOn[0] == 1) {
+        double ttop = say;
+        if (sby < ttop) { ttop = sby; }
+        if (scy < ttop) { ttop = scy; }
+        double tbot = say;
+        if (sby > tbot) { tbot = sby; }
+        if (scy > tbot) { tbot = scy; }
+        double tx0 = ax - 1.0;
+        double tx1 = ax + 1.0;
+        double tbx0 = bx - 1.0;
+        double tbx1 = bx + 1.0;
+        double tcx0 = cx - 1.0;
+        double tcx1 = cx + 1.0;
+        if (tbx0 < tx0) { tx0 = tbx0; }
+        if (tbx1 > tx1) { tx1 = tbx1; }
+        if (tcx0 < tx0) { tx0 = tcx0; }
+        if (tcx1 > tx1) { tx1 = tcx1; }
+        double tdy = ttop - 1.0;
+        double tdh = (tbot + 1.0) - (ttop - 1.0);
+        double tdw = tx1 - tx0;
+        double vvx = stageViewX[0];
+        double vvy = stageViewY[0];
+        double vvw = stageViewW[0];
+        double vvh = stageViewH[0];
+        if (tdw <= 0.0) { return; }
+        if (tdh <= 0.0) { return; }
+        if (tx0 + tdw <= vvx) { return; }
+        if (tx0 >= vvx + vvw) { return; }
+        if (tdy + tdh <= vvy) { return; }
+        if (tdy >= vvy + vvh) { return; }
+    }
+    if (stageViewHard[0] == 1) {
+        double hx0 = stageViewX[0];
+        double hy0 = stageViewY[0];
+        double hx1 = stageViewX[0] + stageViewW[0];
+        double hy1 = stageViewY[0] + stageViewH[0];
+        if (ax < hx0 || bx < hx0 || cx < hx0) { return; }
+        if (ax > hx1 || bx > hx1 || cx > hx1) { return; }
+        if (say < hy0 || sby < hy0 || scy < hy0) { return; }
+        if (say > hy1 || sby > hy1 || scy > hy1) { return; }
+    }
+    stageLen[0] = drawTriCol(stageBuf[0], stageLen[0], stageFillCap, stageFb[0], stageFb[1], ax, say, bx, sby, cx, scy, col);
+}
+
+// One owned frame of scene in two phases (see the emission-phase block):
+// fills walk forward (base tree, then opaque overlays last, painter order
+// in the shared fill buffer), texts walk the exact reverse with the z-clip
+// seeded by the open overlay rects and accumulating higher opaque rects,
+// so every underlay run beneath a higher fill culls instead of ghosting.
+// Overlay texts walk their own reverse pass order with a fresh clip, so
+// overlapping panels stack by pass order (modal over toast over tip)
+// while staying legible over base fills.
+public void stageBuildScene() {
+    stageClipDepth[0] = 0;
+    stageZInit();
+    stageResetScene();
+    stageClipClear();
+    stageViewClipClear();
+    stageSetScroll(0);
+    stageSetScrollActive(false);
+    stageSetPhaseFill(true);
+    stageSetClipOn(false);
+    stageSetZOn(false);
+    stageFill(0, 0, stageFb[0], stageFb[1], 0, themePackRole(roleBg));
+    stageCollectOverlays();
+    for (int i = 0; i < windowCount(); i++) {
+        Window w = windowAt(i);
+        if (w == null) { continue; }
+        View v = w.activeView();
+        if (v == null) { continue; }
+        stageEmitTree(v);
+    }
+    stageDrawOverlays();
+    stageSetPhaseFill(false);
+    stageZClear();
+    stageZSeedOverlays();
+    stageSetZOn(true);
+    stageSetClipOn(true);
+    for (int i = windowCount() - 1; i >= 0; i--) {
+        Window w = windowAt(i);
+        if (w == null) { continue; }
+        View v = w.activeView();
+        if (v == null) { continue; }
+        stageEmitTreeTexts(v);
+    }
+    stageZClear();
+    stageSetClipOn(false);
+    stageDrawOverlayTexts();
+    stageSetZOn(false);
+    stageSetPhaseFill(true);
+    stageSetScroll(0);
+    stageSetScrollActive(false);
+    stageViewClipClear();
+    stageCheckDrops();
+    stageMarkClean();
+}
+
+// Self emission by tag (one phase at a time: the caller sets the phase
+// flag, so the same emitter stages fills forward or texts reverse). Shared
+// by both walks so the two orders can never diverge by kind.
+void stageEmitSelf(Control c, int k) {
+    if (k == kindBox) { stageEmitBox(c); }
+    if (k == kindHLine) { stageEmitHLine(c); }
+    if (k == kindButton) { stageEmitButton(c); }
+    if (k == kindLabel) { stageEmitLabel(c); }
+    if (k == kindTextBox) { stageEmitTextBox(c); }
+    if (k == kindTextArea) { stageEmitTextArea(c); }
+    if (k == kindCheckBox) { stageEmitCheckBox(c); }
+    if (k == kindRadioButton) { stageEmitRadioButton(c); }
+    if (k == kindToggleSwitch) { stageEmitToggleSwitch(c); }
+    if (k == kindSlider) { stageEmitSlider(c); }
+    if (k == kindProgressBar) { stageEmitProgressBar(c); }
+    if (k == kindListView) { stageEmitListView(c); }
+    if (k == kindCheckListView) { stageEmitCheckListView(c); }
+    if (k == kindTreeView) { stageEmitTreeView(c); }
+    if (k == kindTable) { stageEmitTable(c); }
+    if (k == kindTabControl) { stageEmitTabControl(c); }
+    if (k == kindTabView) { stageEmitTabView(c); }
+    if (k == kindSegmentedStrip) { stageEmitSegmentedStrip(c); }
+    if (k == kindDropDownMenu) { stageEmitDropDownMenu(c); }
+    if (k == kindDropDownSelector) { stageEmitDropDownSelector(c); }
+    if (k == kindColorPicker) { stageEmitColorPicker(c); }
+    if (k == kindDateTimePicker) { stageEmitDateTimePicker(c); }
+    if (k == kindImage) { stageEmitImage(c); }
+    if (k == kindSVGView) { stageEmitSVGView(c); }
+    if (k == kindPopup) { stageEmitPopup(c); }
+    if (k == kindTooltip) { stageEmitTooltip(c); }
+    if (k == kindScrollBar) { stageEmitScrollBar(c); }
+    if (k == kindCanvas) { stageEmitCanvas(c); }
+    if (k == kindClipboardCopy) { stageEmitClipboardCopy(c); }
+    if (k == kindTitleBar) { stageEmitTitleBar(c); }
+    if (k >= EXTENSION_FIRST) { extensionPaint(c); }
+}
+
+// Whole-subtree cull for the scene walks: true while a control inside a
+// scrolled view sits wholly outside the view clip, so neither it nor its
+// children do any per-frame work (theme resolve, text fitting, geometry).
+// Most of a long page is off-screen, and those subtrees dominated the frame
+// cost. The rect grows by a margin for paint that spills past a control's
+// own bounds (card shadows, focus rings). Views themselves never cull; open
+// popup panels paint in the overlay pass, which runs with the clip off.
+int STAGE_CULL_MARGIN = 64;
+
+bool stageOffscreen(Control c) {
+    if (stageViewOn[0] == 0) { return false; }
+    if (c.controlKind() == kindView) { return false; }
+    int m = STAGE_CULL_MARGIN;
+    return stageViewCulls(c.x() - m, stageScrolledY(c.y()) - m, c.width() + m * 2, c.height() + m * 2);
+}
+
+// The forward fill walk: emit self by tag, then children (parents paint
+// first so children overdraw), then member-held scroll bars (chrome paints
+// last). Invisible subtrees are skipped whole, including their children.
+// This is the BASE fill pass only: open popup panels are skipped here and
+// drawn last by stageDrawOverlays, so chrome fills never overdraw a
+// panel.
+public void stageEmitTree(Control c) {
+    if (c == null) { return; }
+    if (c.visible() == false) { return; }
+    if (stageOffscreen(c)) { return; }
+    int k = c.controlKind();
+    if (k == kindView) {
+        View vv = c as View;
+        stageEmitViewKids(vv);
+        ScrollBar vb = vv.vScrollBar();
+        if (vb != null) { stageEmitTree(vb); }
+        return;
+    }
+    stageEmitSelf(c, k);
+    bool clipKids = false;
+    if (k >= EXTENSION_FIRST) { clipKids = stageExtensionClipOn(c); }
+    for (int i = 0; i < c.childCount(); i++) {
+        Control ch = c.childAt(i);
+        if (ch == null) { continue; }
+        stageEmitTree(ch);
+    }
+    if (clipKids) { stageClipRestore(); }
+    stageEmitTailBars(c, k);
+}
+
+// An extension control that clips its children: save the clip and narrow
+// it to the control's child clip (screen space). True when narrowed; the
+// caller restores after the children.
+bool stageExtensionClipOn(Control c) {
+    ExtensionContext x = extensionContext();
+    if (extensionClip(c) == false) { return false; }
+    stageClipSave();
+    stageClipNarrow(x.pointerX, stageScrolledY(x.pointerY), x.wheel, x.cursor);
+    return true;
+}
+
+// The reverse text walk: exact mirror of the forward fill walk (bars
+// before children, children last-to-first, self last). Each node's texts
+// stage while the z-clip holds exactly the opaque rects the forward walk
+// emits LATER (higher z); the node's own opaque rect pushes after its
+// texts, so runs never cull against their own fill. Same skips as forward.
+public void stageEmitTreeTexts(Control c) {
+    if (c == null) { return; }
+    if (c.visible() == false) { return; }
+    if (stageOffscreen(c)) { return; }
+    int k = c.controlKind();
+    if (k == kindView) {
+        View vv = c as View;
+        ScrollBar vb = vv.vScrollBar();
+        if (vb != null) {
+            stageEmitTreeTexts(vb);
+            stageZPushKind(vb, kindScrollBar);
+        }
+        stageEmitViewKidsTexts(vv);
+        return;
+    }
+    stageEmitTailBarsTexts(c, k);
+    bool clipKids = false;
+    if (k >= EXTENSION_FIRST) { clipKids = stageExtensionClipOn(c); }
+    for (int i = c.childCount() - 1; i >= 0; i--) {
+        Control ch = c.childAt(i);
+        if (ch == null) { continue; }
+        stageEmitTreeTexts(ch);
+    }
+    if (clipKids) { stageClipRestore(); }
+    stageEmitSelf(c, k);
+    stageZPushKind(c, k);
+}
+
+// View children scroll under the scroll bias and cull to the region below
+// the fixed chrome band; pinned children (the band) then paint unscrolled on
+// top, so body content sliding under the band is covered. Same two passes
+// as stageCollectViewKids; the bias and the clip restore before the owned
+// bar emits fixed.
+void stageEmitViewKids(View v) {
+    if (v == null) { return; }
+    int top = v.scrollTop();
+    if (top < 0) { top = 0; }
+    int inset = v.scrollInsetTop();
+    if (inset < 0) { inset = 0; }
+    int vh = v.height() - inset;
+    if (vh < 0) { vh = 0; }
+    stageViewClipSet(v.x(), v.y() + inset, v.width(), vh);
+    stageSetScroll(top);
+    if (top > 0) { stageSetScrollActive(true); }
+    for (int i = 0; i < v.childCount(); i++) {
+        Control ch = v.childAt(i);
+        if (ch == null) { continue; }
+        if (ch.isPinned()) { continue; }
+        stageEmitTree(ch);
+    }
+    stageSetScroll(0);
+    stageSetScrollActive(false);
+    stageViewClipSet(v.x(), v.y(), v.width(), v.height());
+    for (int i = 0; i < v.childCount(); i++) {
+        Control ch = v.childAt(i);
+        if (ch == null) { continue; }
+        if (ch.isPinned() == false) { continue; }
+        stageEmitTree(ch);
+    }
+    stageSetScroll(0);
+    stageSetScrollActive(false);
+    stageViewClipClear();
+}
+
+// Reverse mirror of stageEmitViewKids: the pinned band first (it paints
+// last), then the scrolled body, children last-to-first, so body runs cull
+// against the fixed bar and the band pushed before them while band runs
+// never cull against body cards scrolled underneath.
+void stageEmitViewKidsTexts(View v) {
+    if (v == null) { return; }
+    int top = v.scrollTop();
+    if (top < 0) { top = 0; }
+    int inset = v.scrollInsetTop();
+    if (inset < 0) { inset = 0; }
+    int vh = v.height() - inset;
+    if (vh < 0) { vh = 0; }
+    stageSetScroll(0);
+    stageSetScrollActive(false);
+    stageViewClipSet(v.x(), v.y(), v.width(), v.height());
+    for (int i = v.childCount() - 1; i >= 0; i--) {
+        Control ch = v.childAt(i);
+        if (ch == null) { continue; }
+        if (ch.isPinned() == false) { continue; }
+        stageEmitTreeTexts(ch);
+        stageZPush(ch.x(), ch.y(), ch.width(), ch.height());
+    }
+    stageViewClipSet(v.x(), v.y() + inset, v.width(), vh);
+    stageSetScroll(top);
+    if (top > 0) { stageSetScrollActive(true); }
+    for (int i = v.childCount() - 1; i >= 0; i--) {
+        Control ch = v.childAt(i);
+        if (ch == null) { continue; }
+        if (ch.isPinned()) { continue; }
+        stageEmitTreeTexts(ch);
+    }
+    stageSetScroll(0);
+    stageSetScrollActive(false);
+    stageViewClipClear();
+}
+
+// Member-held scroll bars (never tree children): the bar emitter itself
+// gates on thumbVisible(), so auto-hidden and policy-never bars vanish.
+void stageEmitTailBars(Control c, int k) {
+    if (k == kindListView) {
+        ListView lvTail = c as ListView;
+        ScrollBar lbTail = lvTail.vScrollBar();
+        if (lbTail != null) { stageEmitTree(lbTail); }
+    }
+    if (k == kindCheckListView) {
+        CheckListView clTail = c as CheckListView;
+        ScrollBar cbTail = clTail.vScrollBar();
+        if (cbTail != null) { stageEmitTree(cbTail); }
+    }
+    if (k == kindTreeView) {
+        TreeView tvTail = c as TreeView;
+        ScrollBar tbTail = tvTail.vScrollBar();
+        if (tbTail != null) { stageEmitTree(tbTail); }
+    }
+    if (k == kindTable) {
+        Table tgTail = c as Table;
+        ScrollBar tvBar = tgTail.vScrollBar();
+        if (tvBar != null) { stageEmitTree(tvBar); }
+        ScrollBar thBar = tgTail.hScrollBar();
+        if (thBar != null) { stageEmitTree(thBar); }
+    }
+    if (k == kindTextArea) {
+        TextArea taTail = c as TextArea;
+        ScrollBar avBar = taTail.vScrollBar();
+        if (avBar != null) { stageEmitTree(avBar); }
+        ScrollBar ahBar = taTail.hScrollBar();
+        if (ahBar != null) { stageEmitTree(ahBar); }
+    }
+}
+
+// Reverse mirror of the tail bars: bars stage (texts none, occluder push
+// inside the walk) before the owning control's runs, so rows beneath fixed
+// member chrome cull. Same thumbVisible gates via the bar emitter.
+void stageEmitTailBarsTexts(Control c, int k) {
+    if (k == kindListView) {
+        ListView lvTail = c as ListView;
+        ScrollBar lbTail = lvTail.vScrollBar();
+        if (lbTail != null) {
+            stageEmitTreeTexts(lbTail);
+            stageZPushKind(lbTail, kindScrollBar);
+        }
+    }
+    if (k == kindCheckListView) {
+        CheckListView clTail = c as CheckListView;
+        ScrollBar cbTail = clTail.vScrollBar();
+        if (cbTail != null) {
+            stageEmitTreeTexts(cbTail);
+            stageZPushKind(cbTail, kindScrollBar);
+        }
+    }
+    if (k == kindTreeView) {
+        TreeView tvTail = c as TreeView;
+        ScrollBar tbTail = tvTail.vScrollBar();
+        if (tbTail != null) {
+            stageEmitTreeTexts(tbTail);
+            stageZPushKind(tbTail, kindScrollBar);
+        }
+    }
+    if (k == kindTable) {
+        Table tgTail = c as Table;
+        ScrollBar tvBar = tgTail.vScrollBar();
+        if (tvBar != null) {
+            stageEmitTreeTexts(tvBar);
+            stageZPushKind(tvBar, kindScrollBar);
+        }
+        ScrollBar thBar = tgTail.hScrollBar();
+        if (thBar != null) {
+            stageEmitTreeTexts(thBar);
+            stageZPushKind(thBar, kindScrollBar);
+        }
+    }
+    if (k == kindTextArea) {
+        TextArea taTail = c as TextArea;
+        ScrollBar avBar = taTail.vScrollBar();
+        if (avBar != null) {
+            stageEmitTreeTexts(avBar);
+            stageZPushKind(avBar, kindScrollBar);
+        }
+        ScrollBar ahBar = taTail.hScrollBar();
+        if (ahBar != null) {
+            stageEmitTreeTexts(ahBar);
+            stageZPushKind(ahBar, kindScrollBar);
+        }
+    }
+}
+
+// ---- per-control emitters (one per widget class) ----
+//
+// Each emitter downcasts its Control (exact by the constructor-pinned
+// scene tag), refreshes the widget's live theme colors through draw()
+// (fill phase only; the text phase reuses the cached roles), then emits
+// fills/borders/text through the *Col/atlas emitters. Geometry
+// comes from the widget's own metric accessors, so layout changes stay in
+// one place. All colors are packed from draw*()/theme roles: no literals --
+// except explicit color swatches, whose fixed sample fills arrive via Box
+// setSwatchFill() (literals live only in palette.sr, the deliberate
+// exception documented there and in box.sr, same class as the SVGView sample
+// lits). draw() re-resolves the swatch ring from the live theme every frame,
+// so the fill stays fixed while the sf-border ring follows Dark/Light.
+
+void stageEmitBox(Control c) {
+    Box b = c as Box;
+    if (stageEmitFills()) { b.draw(); }
+    if (b.cardMode()) {
+        stageShadow(b.x(), b.y(), b.width(), b.height(), b.boxRadius());
+    }
+    // Card 1 swatches (30x22 r6, swatch fill pinned by the builder): EmitFrame
+    // paints the outer sf-border ring then the fixed inner fill, so the fill
+    // is never border-only; packing rides themePack -> rgb8(r, g, b)
+    // opaque (channel order verified in vulkan shape.sr); parents emit before
+    // children so the card never covers a swatch; labels sit at x + 56 (10px
+    // past the 30-wide swatch) and fitted runs stay inside their own box, so
+    // text can never overpaint a fill.
+    stageEmitFrame(b.x(), b.y(), b.width(), b.height(), b.boxRadius(), b.drawBg(), b.drawLine());
+}
+
+void stageEmitHLine(Control c) {
+    HorizontalLine h = c as HorizontalLine;
+    if (stageEmitFills()) { h.draw(); }
+    stageEmitFill(h.x(), h.y(), h.width(), h.height(), h.cornerRadius(), h.drawBg());
+}
+
+void stageEmitButton(Control c) {
+    Button b = c as Button;
+    if (stageEmitFills()) { b.draw(); }
+
+    Theme th = currentTheme();
+    bool dark = th.isDark();
+    string k = b.kind();
+    bool en = b.enabled();
+    bool hov = b.isHovered();
+    bool prs = b.isPressed();
+    int bx = b.x();
+    int by = b.y();
+    int bw = b.width();
+    int bh = b.height();
+    int rad = 10;
+    if (bh >= 36) { rad = 12; }
+    if (rad > bh / 2) { rad = bh / 2; }
+
+    if (b.isFocused() && en) {
+        int fx = bx - FOCUS_WIDTH;
+        int fy = by - FOCUS_WIDTH;
+        int fw = bw + FOCUS_WIDTH * 2;
+        int fh = bh + FOCUS_WIDTH * 2;
+        stageEmitFrame(fx, fy, fw, fh, rad + 1, b.drawBg(), b.drawFocus());
+    }
+
+    Color fillCol = b.drawBg();
+    Color lineCol = b.drawLine();
+    Color fg = b.drawFg();
+
+    if (en) {
+        if (k == "primary") {
+            fillCol = new Color(59, 116, 246, 255);
+            lineCol = new Color(59, 116, 246, 255);
+            fg = new Color(255, 255, 255, 255);
+            if (prs) {
+                fillCol = new Color(46, 99, 219, 255);
+                lineCol = new Color(46, 99, 219, 255);
+            } else if (hov) {
+                fillCol = new Color(79, 133, 255, 255);
+                lineCol = new Color(96, 148, 255, 255);
+            }
+        } else if (k == "danger") {
+            fillCol = new Color(214, 54, 69, 255);
+            lineCol = new Color(214, 54, 69, 255);
+            fg = new Color(255, 255, 255, 255);
+            if (prs) {
+                fillCol = new Color(180, 40, 54, 255);
+                lineCol = new Color(180, 40, 54, 255);
+            } else if (hov) {
+                fillCol = new Color(232, 68, 84, 255);
+                lineCol = new Color(240, 88, 102, 255);
+            }
+        } else {
+            if (dark) {
+                fillCol = new Color(24, 24, 28, 255);
+                lineCol = new Color(46, 46, 54, 255);
+                fg = new Color(238, 238, 242, 255);
+                if (prs) {
+                    fillCol = new Color(18, 18, 22, 255);
+                    lineCol = th.accent();
+                } else if (hov) {
+                    fillCol = new Color(36, 36, 42, 255);
+                    lineCol = new Color(68, 68, 80, 255);
+                    fg = new Color(255, 255, 255, 255);
+                }
+            } else {
+                fillCol = new Color(250, 251, 253, 255);
+                lineCol = new Color(204, 210, 222, 255);
+                if (prs) {
+                    fillCol = new Color(234, 238, 246, 255);
+                    lineCol = th.accent();
+                } else if (hov) {
+                    fillCol = new Color(242, 245, 250, 255);
+                    lineCol = new Color(172, 182, 200, 255);
+                }
+            }
+        }
+    }
+
+    stageEmitFrame(bx, by, bw, bh, rad, fillCol, lineCol);
+
+    int face = stageFaceR13;
+    if (k == "primary" || k == "danger") { face = stageFaceB13; }
+    int padX = 14;
+    if (bw < 64) { padX = 8; }
+    string fit = stageFitText(face, b.text(), bw - padX * 2);
+    int ty = by;
+    if (prs) { ty++; }
+    stageEmitTextMid(face, fit, bx + bw / 2, ty, bh, fg);
+}
+
+void stageEmitLabel(Control c) {
+    Label l = c as Label;
+    if (stageEmitFills()) { l.draw(); }
+    // Step 3 rich runs: mono chips emit through M12; the bold flag stages
+    // through the regular faces (R13, or R14 while large) so UI type
+    // stays light; large plain runs through R14. Centering rides the ink
+    // offset (stageBaseOffset): the baseline centers the face's own
+    // H/g ink window on the box, whatever the loaded typeface is. All
+    // flags default off, so pre-Step-3 labels draw unchanged.
+    int face = stageFaceR13;
+    if (l.isMono()) {
+        face = stageFaceM12;
+    } else {
+        if (l.isBold()) {
+            if (l.isLarge()) {
+                face = stageFaceR14;
+            } else {
+                face = stageFaceR13;
+            }
+        } else {
+            if (l.isLarge()) {
+                face = stageFaceR14;
+            } else {
+                if (l.isSmall()) {
+                    face = stageFaceR12;
+                }
+            }
+        }
+    }
+    // Centered top: the box-centered baseline minus the ascent, so the
+    // staged run sits exactly where stageCenterBase centers it.
+    int top = stageCenterBase(face, l.y(), l.height()) - stageAscent(face);
+    string cur = l.text();
+    // Fitted run (dump demoFitText): labels wider than their box truncate
+    // with "..." instead of overpainting the neighbour (auditPaint defect).
+    cur = stageFitText(face, cur, l.width());
+    stageEmitTextTop(face, cur, l.x(), top, l.drawFg());
+    if (l.isDotted()) {
+        int uy = l.y() + l.height() - l.underlineOffset();
+        int tw = stageTextWidth(face, cur);
+        if (tw <= 0) {
+            tw = l.width();
+        }
+        if (tw > l.width()) {
+            tw = l.width();
+        }
+        int dash = l.dottedDash();
+        int gap = l.dottedGap();
+        if (dash < 1) {
+            dash = 1;
+        }
+        if (gap < 0) {
+            gap = 0;
+        }
+        int dx = l.x();
+        int ex = dx + tw;
+        int xx = dx;
+        while (xx < ex) {
+            int seg = dash;
+            if (xx + seg > ex) {
+                seg = ex - xx;
+            }
+            stageEmitFill(xx, uy, seg, 1, 0, l.drawLine());
+            xx = xx + dash + gap;
+        }
+    } else {
+        if (l.isLink()) {
+            int uy2 = l.y() + l.height() - l.underlineOffset();
+            int tw2 = stageTextWidth(face, cur);
+            if (tw2 <= 0) {
+                tw2 = l.width();
+            }
+            if (tw2 > l.width()) {
+                tw2 = l.width();
+            }
+            stageEmitFill(l.x(), uy2, tw2, 1, 0, l.drawLine());
+        }
+    }
+}
+
+void stageEmitTextBox(Control c) {
+    TextBox t = c as TextBox;
+    if (stageEmitFills()) { t.draw(); }
+    // Focus ring first (behind the body): 2px accent outline outside the
+    // body at the FOCUS_WIDTH offset, mirroring TextBox.paintOn's cornerSeg
+    // pass and the TextArea emitter below. Invalid fields ring danger
+    // through drawFocus() (draw() resolves it from isInvalidVisual()).
+    if (t.isSeamless() == false) {
+        if (t.isFocused()) {
+            if (t.enabled()) {
+                int fx = t.x() - FOCUS_WIDTH;
+                int fy = t.y() - FOCUS_WIDTH;
+                int fw = t.width() + FOCUS_WIDTH * 2;
+                int fh = t.height() + FOCUS_WIDTH * 2;
+                stageEmitFrame(fx, fy, fw, fh, t.cornerRadius(), t.drawBg(), t.drawFocus());
+            }
+        }
+        stageEmitFrame(t.x(), t.y(), t.width(), t.height(), t.cornerRadius(), t.drawBg(), t.drawLine());
+    }
+    string shown = t.displayText();
+    if (t.text() == "") {
+        if (t.placeholder() == "") {
+        } else {
+            shown = t.placeholder();
+        }
+    }
+    // Fitted run (dump demoFitText) inside the padX insets; text and caret
+    // share the fieldTextX() origin by construction. The caret
+    // rides the measured atlas prefix of the drawn run (dump
+    // demoTextScaled penX walk over the same mask/plain string), not a
+    // fixed per-char estimate, clamps to the shown run, then caretX() adds
+    // the 1px native gap and clamps inside the field.
+    shown = stageFitText(stageFaceR13, shown, t.width() - t.padX() * 2);
+    // Centered top in the field box (the caret/selection rects below key
+    // off the same top, so highlight and caret ride with the text).
+    int top = stageCenterBase(stageFaceR13, t.y(), t.height()) - stageAscent(stageFaceR13);
+    if (t.isSeamless()) {
+        top = t.y() + 8;
+    }
+    stageEmitTextTop(stageFaceR13, shown, t.fieldTextX(), top, t.drawFg());
+    // Selection highlight (accent fill plus ink range, the ListView pill
+    // precedent at char granularity): the fill stages in the fill phase,
+    // the ink range in the text phase, both gated inside their helpers,
+    // so one block serves both walks with no per-frame array (the range
+    // emits by offset/length, never a substring). Password never
+    // selects; the caret block below still marks the active end over the
+    // fill. Indices clamp to the fitted run; unfocused/disabled fields
+    // keep the range parked but paint none.
+    if (t.hasSelection() == true) {
+        if (t.isFocused() == true) {
+            if (t.enabled() == true) {
+                int mut ss = t.selectionStart();
+                int mut se = t.selectionEnd();
+                int sn2 = shown.length;
+                if (ss < 0) { ss = 0; }
+                if (se > sn2) { se = sn2; }
+                if (ss < se) {
+                    int sx = t.fieldTextX() + stageRangeWidth(stageFaceR13, shown, 0, ss);
+                    int ex = t.fieldTextX() + stageRangeWidth(stageFaceR13, shown, 0, se);
+                    int mut sw = ex - sx;
+                    if (sw < 0) { sw = 0; }
+                    if (sw > 0) {
+                        stageEmitFill(sx, top, sw, stageLineBoxH(stageFaceR13), 0, t.drawAccent());
+                        int inkBase = stageTopBase(top, stageFaceR13);
+                        stageTextRange(stageFaceR13, shown, ss, se - ss, sx, inkBase, themePack(t.drawInk()));
+                    }
+                }
+            }
+        }
+    }
+    if (t.isFocused()) {
+        if (t.enabled()) {
+            int mut cpos = t.caretIndex();
+            int sn = shown.length;
+            if (cpos < 0) {
+                cpos = 0;
+            }
+            if (cpos > sn) {
+                cpos = sn;
+            }
+            int cx = t.caretX(stageRangeWidth(stageFaceR13, shown, 0, cpos));
+            stageEmitFill(cx, top, t.caretWidth(), stageLineBoxH(stageFaceR13), 0, t.drawCaret());
+        }
+    }
+}
+
+void stageEmitTextArea(Control c) {
+    TextArea t = c as TextArea;
+    if (stageEmitFills()) { t.draw(); }
+    if (t.isSeamless() == false) {
+        if (t.isFocused()) {
+            if (t.enabled()) {
+                int fx = t.x() - FOCUS_WIDTH;
+                int fy = t.y() - FOCUS_WIDTH;
+                int fw = t.width() + FOCUS_WIDTH * 2;
+                int fh = t.height() + FOCUS_WIDTH * 2;
+                stageEmitFrame(fx, fy, fw, fh, t.cornerRadius(), t.drawBg(), t.drawFocus());
+            }
+        }
+        stageEmitFrame(t.x(), t.y(), t.width(), t.height(), t.cornerRadius(), t.drawBg(), t.drawLine());
+    }
+    // Cache read: lineCount()/lineAt() ride the TextArea resplit cache, so
+    // this per-frame walk splits nothing and news no array.
+    int n = t.lineCount();
+    int mut off = t.lineOffset();
+    if (off < 0) {
+        off = 0;
+    }
+    if (off >= n) {
+        int mut m = n;
+        m--;
+        if (m < 0) {
+            m = 0;
+        }
+        off = m;
+    }
+    int mut fit = t.lineFit();
+    int rem = n - off;
+    if (fit > rem) {
+        fit = rem;
+    }
+    // Selection spans lines as one linear range: each visible row emits
+    // its overlapped segment (accent fill plus ink range, TextBox block
+    // above at row granularity; the "\n" itself paints no rect). The row
+    // start accumulates from lineStartAt(off), so the walk stays linear
+    // with no per-frame array; unfocused/disabled fields park the range
+    // but paint none.
+    bool showSel = false;
+    if (t.hasSelection() == true) {
+        if (t.isFocused() == true) {
+            if (t.enabled() == true) { showSel = true; }
+        }
+    }
+    int selS = t.selectionStart();
+    int selE = t.selectionEnd();
+    int mut runStart = t.lineStartAt(off);
+    for (int i = 0; i < fit; i++) {
+        int idx = off + i;
+        if (idx >= n) {
+        } else {
+            string rawLine = t.lineAt(idx);
+            int rawLen = rawLine.length;
+            string ln = stageFitText(stageFaceR13, rawLine, t.width() - t.padX() * 2);
+            // Row text centered in its 18px row (selection fill and ink
+            // below key off the same top, so highlight rides with the text).
+            int rowTop = stageCenterBase(stageFaceR13, t.y() + t.padY() + i * 18, 18) - stageAscent(stageFaceR13);
+            stageEmitTextTop(stageFaceR13, ln, t.x() + t.padX(), rowTop, t.drawFg());
+            if (showSel == true) {
+                int mut os = selS;
+                int mut oe = selE;
+                if (os < runStart) { os = runStart; }
+                int lineEnd = runStart + rawLen;
+                if (oe > lineEnd) { oe = lineEnd; }
+                if (os < oe) {
+                    int mut c0 = os - runStart;
+                    int mut c1 = oe - runStart;
+                    int fln = ln.length;
+                    if (c0 < 0) { c0 = 0; }
+                    if (c1 > fln) { c1 = fln; }
+                    if (c0 < c1) {
+                        int lx = t.x() + t.padX();
+                        int sx2 = lx + stageRangeWidth(stageFaceR13, ln, 0, c0);
+                        int ex2 = lx + stageRangeWidth(stageFaceR13, ln, 0, c1);
+                        int mut sw2 = ex2 - sx2;
+                        if (sw2 < 0) { sw2 = 0; }
+                        if (sw2 > 0) {
+                            stageEmitFill(sx2, rowTop, sw2, stageLineBoxH(stageFaceR13), 0, t.drawAccent());
+                            int inkBase2 = stageTopBase(rowTop, stageFaceR13);
+                            stageTextRange(stageFaceR13, ln, c0, c1 - c0, sx2, inkBase2, themePack(t.drawInk()));
+                        }
+                    }
+                }
+            }
+            runStart = runStart + rawLen + 1;
+        }
+    }
+    if (t.isFocused()) {
+        if (t.enabled()) {
+            int cLine = t.caretLine();
+            if (cLine >= off && cLine < off + fit) {
+                int visRow = cLine - off;
+                string rawC = t.lineAt(cLine);
+                string fitC = stageFitText(stageFaceR13, rawC, t.width() - t.padX() * 2);
+                int mut cCol = t.caretCol();
+                int fcLen = fitC.length;
+                if (cCol < 0) { cCol = 0; }
+                if (cCol > fcLen) { cCol = fcLen; }
+                int cTop = stageCenterBase(stageFaceR13, t.y() + t.padY() + visRow * 18, 18) - stageAscent(stageFaceR13);
+                int cX = t.x() + t.padX() + stageRangeWidth(stageFaceR13, fitC, 0, cCol);
+                int maxCX = t.x() + t.width() - t.padX() - t.caretWidth();
+                if (cX > maxCX) { cX = maxCX; }
+                stageEmitFill(cX, cTop, t.caretWidth(), stageLineBoxH(stageFaceR13), 0, t.drawFocus());
+            }
+        }
+    }
+}
+
+void stageEmitCheckBox(Control c) {
+    CheckBox b = c as CheckBox;
+    if (stageEmitFills()) { b.draw(); }
+    // Focus ring first (behind box + tick): EmitFrame fills its rect, so a
+    // ring emitted after the tick would overpaint it (auditPaint defect).
+    // Mirrors the TextBox emitter's ring-before-body order.
+    if (b.isFocused()) {
+        if (b.enabled()) {
+            int fx = b.boxX() - b.focusOffset();
+            int fy = b.boxY() - b.focusOffset();
+            int fw = b.boxSize() + b.focusOffset() * 2;
+            int fh = b.boxSize() + b.focusOffset() * 2;
+            stageEmitFrame(fx, fy, fw, fh, b.boxRadius(), b.drawBg(), b.drawFocus());
+        }
+    }
+    stageEmitFrame(b.boxX(), b.boxY(), b.boxSize(), b.boxSize(), b.boxRadius(), b.drawBg(), b.drawLine());
+    if (b.checked()) {
+        if (b.boxSize() > 4) {
+            int rad1 = b.boxRadius() - 1;
+            if (rad1 < 0) {
+                rad1 = 0;
+            }
+            stageEmitFrame(b.boxX() + 1, b.boxY() + 1, b.boxSize() - 2, b.boxSize() - 2, rad1, b.drawBg(), b.drawLine());
+        }
+        int tickCol = themePack(b.drawCheck());
+        double tax0 = b.boxX() + b.tickAx();
+        double tay0 = b.boxY() + b.tickAy();
+        double tbx1 = b.boxX() + b.tickBx();
+        double tby1 = b.boxY() + b.tickBy();
+        double tcx2 = b.boxX() + b.tickCx();
+        double tcy2 = b.boxY() + b.tickCy();
+        stageDiagBar(tax0, tay0, tbx1, tby1, -0.8575, 0.5145, tickCol);
+        stageDiagBar(tbx1, tby1, tcx2, tcy2, 0.7894, 0.614, tickCol);
+    }
+    // Fitted label run (dump demoFitText) inside the control width, text
+    // centered in the full control box.
+    string boxFit = stageFitText(stageFaceR13, b.text(), b.x() + b.width() - (b.boxX() + b.boxSize() + b.gap()));
+    stageEmitTextTop(stageFaceR13, boxFit, b.boxX() + b.boxSize() + b.gap(), stageCenterBase(stageFaceR13, b.y(), b.height()) - stageAscent(stageFaceR13), b.drawFg());
+}
+
+void stageEmitRadioButton(Control c) {
+    RadioButton r = c as RadioButton;
+    if (stageEmitFills()) { r.draw(); }
+    // Focus ring first (behind dot + inner disc): EmitFrame fills its rect,
+    // so a ring emitted after the disc would overpaint it (auditPaint
+    // defect). Mirrors the TextBox emitter's ring-before-body order.
+    if (r.isFocused()) {
+        if (r.enabled()) {
+            int fx = r.dotX() - r.focusOffset();
+            int fy = r.dotY() - r.focusOffset();
+            int fw = r.boxSize() + r.focusOffset() * 2;
+            int fh = r.boxSize() + r.focusOffset() * 2;
+            stageEmitFrame(fx, fy, fw, fh, fw / 2, r.drawBg(), r.drawFocus());
+        }
+    }
+    int half = r.boxSize() / 2;
+    stageEmitFrame(r.dotX(), r.dotY(), r.boxSize(), r.boxSize(), half, r.drawBg(), r.drawLine());
+    if (r.selected()) {
+        stageEmitFill(r.innerX(), r.innerY(), r.innerSize(), r.innerSize(), r.innerSize() / 2, r.drawDot());
+    }
+    // Fitted label run (dump demoFitText) inside the control width, text
+    // centered in the full control box.
+    string dotFit = stageFitText(stageFaceR13, r.text(), r.x() + r.width() - (r.dotX() + r.boxSize() + r.gap()));
+    stageEmitTextTop(stageFaceR13, dotFit, r.dotX() + r.boxSize() + r.gap(), stageCenterBase(stageFaceR13, r.y(), r.height()) - stageAscent(stageFaceR13), r.drawFg());
+}
+
+void stageEmitToggleSwitch(Control c) {
+    ToggleSwitch t = c as ToggleSwitch;
+    if (stageEmitFills()) { t.draw(); }
+    // Focus ring first (behind track + knob): EmitFrame fills its rect, so a
+    // ring emitted after the knob would overpaint it (auditPaint defect).
+    // Mirrors the TextBox emitter's ring-before-body order.
+    if (t.isFocused()) {
+        if (t.enabled()) {
+            int fx = t.trackX() - t.focusOffset();
+            int fy = t.trackY() - t.focusOffset();
+            int fw = t.pillWidth() + t.focusOffset() * 2;
+            int fh = t.pillHeight() + t.focusOffset() * 2;
+            stageEmitFrame(fx, fy, fw, fh, t.pillRadius(), t.drawBg(), t.drawFocus());
+        }
+    }
+    stageEmitFrame(t.trackX(), t.trackY(), t.pillWidth(), t.pillHeight(), t.pillRadius(), t.drawBg(), t.drawLine());
+    stageEmitFill(t.knobX(), t.knobY(), t.knobSize(), t.knobSize(), t.knobSize() / 2, t.drawKnob());
+}
+
+void stageEmitSlider(Control c) {
+    Slider s = c as Slider;
+    if (stageEmitFills()) { s.draw(); }
+    int th = s.trackHeight();
+    if (th <= 0) { return; }
+    if (s.width() <= 0) { return; }
+    // Focus ring first (behind track + thumbs): EmitFrame fills its rect, so
+    // a ring emitted after the thumbs would overpaint them (auditPaint
+    // defect). Mirrors the TextBox emitter's ring-before-body order.
+    if (s.isFocused()) {
+        if (s.enabled()) {
+            int fx = s.x() - s.focusOffset();
+            int fy = s.y() - s.focusOffset();
+            int fw2 = s.width() + s.focusOffset() * 2;
+            int fh2 = s.height() + s.focusOffset() * 2;
+            stageEmitFrame(fx, fy, fw2, fh2, s.cornerRadius(), s.drawBg(), s.drawFocus());
+        }
+    }
+    stageEmitFill(s.x(), s.trackY(), s.width(), th, 999, s.drawBg());
+    if (s.dual()) {
+        int rw = s.rangeWidth();
+        if (rw > 0) {
+            stageEmitFill(s.rangeX(), s.trackY(), rw, th, 999, s.drawFg());
+        }
+    } else {
+        int fw = s.fillWidth();
+        if (fw > 0) {
+            stageEmitFill(s.x(), s.trackY(), fw, th, 999, s.drawFg());
+        }
+    }
+    int ts = s.thumbSize();
+    if (ts > 0) {
+        stageEmitFrame(s.thumbX(), s.thumbY(), ts, ts, ts / 2, s.drawThumb(), s.drawLine());
+        if (s.dual()) {
+            stageEmitFrame(s.thumbX2(), s.thumbY(), ts, ts, ts / 2, s.drawThumb(), s.drawLine());
+        }
+    }
+}
+
+void stageEmitProgressBar(Control c) {
+    ProgressBar b = c as ProgressBar;
+    if (stageEmitFills()) { b.draw(); }
+    int bh = b.barHeight();
+    if (bh <= 0) { return; }
+    if (b.width() <= 0) { return; }
+    stageEmitFill(b.x(), b.barY(), b.width(), bh, 999, b.drawBg());
+    int fw = b.fillWidth();
+    if (fw > 0) {
+        stageEmitFill(b.x(), b.barY(), fw, bh, 999, b.drawFg());
+    }
+}
+
+void stageEmitListView(Control c) {
+    ListView lv = c as ListView;
+    if (stageEmitFills()) { lv.draw(); }
+    // Focus ring first (behind panel + rows): EmitFrame fills its rect, so a
+    // ring emitted after the rows would overpaint them (auditPaint defect).
+    // Mirrors the TextBox emitter's ring-before-body order.
+    if (lv.isFocused()) {
+        if (lv.enabled()) {
+            int fx = lv.x() - lv.focusOffset();
+            int fy = lv.y() - lv.focusOffset();
+            int fw = lv.width() + lv.focusOffset() * 2;
+            int fh = lv.height() + lv.focusOffset() * 2;
+            stageEmitFrame(fx, fy, fw, fh, lv.cornerRadius(), lv.drawBg(), lv.drawFocus());
+        }
+    }
+    stageEmitFrame(lv.x(), lv.y(), lv.width(), lv.height(), lv.panelRadius(), lv.drawBg(), lv.drawLine());
+    int top = lv.scrollTop();
+    if (top < 0) { top = 0; }
+    int n = lv.itemCount();
+    int vis = lv.visibleRows();
+    if (vis <= 0) { vis = n - top; }
+    int sel = lv.selectedIndex();
+    int hov = lv.hoverIndex();
+    int rowMax = lv.x() + lv.width() - lv.containerPad() - lv.rowTextX();
+    for (int r = top; r < n; r++) {
+        if (r >= top + vis) { break; }
+        int ry = lv.rowY(r);
+        // Fitted row run (dump demoFitText) inside the row insets, text
+        // centered in the row box like every centered run.
+        string label = stageFitText(stageFaceR13, lv.itemAt(r), rowMax);
+        int rowTop = stageCenterBase(stageFaceR13, ry, lv.rowHeight()) - stageAscent(stageFaceR13);
+        if (r == sel) {
+            stageEmitFill(lv.x() + lv.containerPad(), ry, lv.width() - lv.containerPad() * 2, lv.rowHeight(), lv.rowRadius(), lv.drawAccent());
+            stageEmitTextTop(stageFaceR13, label, lv.rowTextX(), rowTop, lv.drawInk());
+        } else {
+            if (r == hov) {
+                stageEmitFill(lv.x() + lv.containerPad(), ry, lv.width() - lv.containerPad() * 2, lv.rowHeight(), lv.rowRadius(), lv.drawHover());
+            }
+            stageEmitTextTop(stageFaceR13, label, lv.rowTextX(), rowTop, lv.drawFg());
+        }
+    }
+}
+
+void stageEmitCheckListView(Control c) {
+    CheckListView cl = c as CheckListView;
+    if (stageEmitFills()) { cl.draw(); }
+    // Focus ring first (behind panel + rows): EmitFrame fills its rect, so a
+    // ring emitted after the rows would overpaint them (auditPaint defect).
+    // Mirrors the TextBox emitter's ring-before-body order.
+    if (cl.isFocused()) {
+        if (cl.enabled()) {
+            int fx = cl.x() - cl.focusOffset();
+            int fy = cl.y() - cl.focusOffset();
+            int fw = cl.width() + cl.focusOffset() * 2;
+            int fh = cl.height() + cl.focusOffset() * 2;
+            stageEmitFrame(fx, fy, fw, fh, cl.cornerRadius(), cl.drawBg(), cl.drawFocus());
+        }
+    }
+    stageEmitFrame(cl.x(), cl.y(), cl.width(), cl.height(), cl.panelRadius(), cl.drawBg(), cl.drawLine());
+    int top = cl.scrollTop();
+    if (top < 0) { top = 0; }
+    int n = cl.itemCount();
+    int vis = cl.visibleRows();
+    if (vis <= 0) { vis = n - top; }
+    int hov = cl.hoverIndex();
+    int rowMax = cl.x() + cl.width() - cl.containerPad() - cl.rowTextX();
+    for (int r = top; r < n; r++) {
+        if (r >= top + vis) { break; }
+        int ry = cl.rowY(r);
+        if (r == hov) {
+            stageEmitFill(cl.x() + cl.containerPad(), ry, cl.width() - cl.containerPad() * 2, cl.rowHeight(), cl.rowRadius(), cl.drawHover());
+        }
+        int cbx = cl.boxX();
+        int cby = cl.boxY(r);
+        int cbs = cl.boxSize();
+        int cbr = cl.boxRadius();
+        if (cl.itemChecked(r)) {
+            stageEmitFrame(cbx, cby, cbs, cbs, cbr, cl.drawBox(), cl.drawHi());
+            if (cbs > 4) {
+                int rad1 = cbr - 1;
+                if (rad1 < 0) {
+                    rad1 = 0;
+                }
+                stageEmitFrame(cbx + 1, cby + 1, cbs - 2, cbs - 2, rad1, cl.drawBox(), cl.drawHi());
+            }
+            int tickCol = themePack(cl.drawCheck());
+            double tax0 = cbx + cl.tickAx();
+            double tay0 = cby + cl.tickAy();
+            double tbx1 = cbx + cl.tickBx();
+            double tby1 = cby + cl.tickBy();
+            double tcx2 = cbx + cl.tickCx();
+            double tcy2 = cby + cl.tickCy();
+            stageDiagBar(tax0, tay0, tbx1, tby1, -0.8575, 0.5145, tickCol);
+            stageDiagBar(tbx1, tby1, tcx2, tcy2, 0.7894, 0.614, tickCol);
+        } else {
+            stageEmitFrame(cbx, cby, cbs, cbs, cbr, cl.drawBox(), cl.drawLine());
+        }
+        // Fitted row run (dump demoFitText) inside the row insets, text
+        // centered in the row box like every centered run.
+        string fit = stageFitText(stageFaceR13, cl.itemAt(r), rowMax);
+        stageEmitTextTop(stageFaceR13, fit, cl.rowTextX(), stageCenterBase(stageFaceR13, ry, cl.rowHeight()) - stageAscent(stageFaceR13), cl.drawFg());
+    }
+}
+
+void stageEmitTreeView(Control c) {
+    TreeView tv = c as TreeView;
+    if (stageEmitFills()) { tv.draw(); }
+    // Focus ring first (behind markers + pills): EmitFrame fills its rect,
+    // so a ring emitted after the rows would overpaint them (auditPaint
+    // defect). Mirrors the TextBox emitter's ring-before-body order.
+    if (tv.isFocused()) {
+        if (tv.enabled()) {
+            int fx = tv.x() - tv.focusOffset();
+            int fy = tv.y() - tv.focusOffset();
+            int fw = tv.width() + tv.focusOffset() * 2;
+            int fh = tv.height() + tv.focusOffset() * 2;
+            stageEmitFrame(fx, fy, fw, fh, tv.cornerRadius(), tv.drawBg(), tv.drawFocus());
+        }
+    }
+    int top = tv.scrollTop();
+    if (top < 0) { top = 0; }
+    int n = tv.nodeCount();
+    int vis = tv.visibleRows();
+    if (vis <= 0) { vis = n - top; }
+    int sel = tv.selectedIndex();
+    int hov = tv.hoverIndex();
+    for (int r = top; r < n; r++) {
+        if (r >= top + vis) { break; }
+        if (tv.isHiddenByCollapse(r)) { continue; }
+        int ry = tv.rowY(r);
+        string label = tv.nodeAt(r);
+        int tx = tv.rowTextX(r);
+        int depth = tv.depthAt(r);
+        int tmx = tv.markerX(r);
+        int tmy = tv.markerY(r);
+        int tms = tv.markerSize();
+        int tmr = tv.markerRadius();
+        if (depth == 0) {
+            stageEmitFill(tmx, tmy, tms, tms, tmr, tv.drawFg());
+        } else {
+            stageBorder(tmx, tmy, tms, tms, tmr, themePack(tv.drawDim()), themePack(tv.drawHover()));
+        }
+        // Fitted node run (dump demoFitText) inside the control width, text
+        // centered in the row box like every centered run.
+        label = stageFitText(stageFaceR13, label, tv.x() + tv.width() - tx - tv.selPadH());
+        int rowTop = stageCenterBase(stageFaceR13, ry, tv.rowHeight()) - stageAscent(stageFaceR13);
+        if (r == sel) {
+            int tw = stageTextWidth(stageFaceR13, label);
+            stageEmitFill(tx - tv.selPadH(), ry + tv.selPadV(), tw + tv.selPadH() * 2, tv.rowHeight() - tv.selPadV() * 2, tv.selRadius(), tv.drawAccent());
+            stageEmitTextTop(stageFaceR13, label, tx, rowTop, tv.drawInk());
+        } else {
+            if (r == hov) {
+                int hw = stageTextWidth(stageFaceR13, label);
+                stageEmitFill(tx - tv.selPadH(), ry + tv.selPadV(), hw + tv.selPadH() * 2, tv.rowHeight() - tv.selPadV() * 2, tv.selRadius(), tv.drawHover());
+            }
+            stageEmitTextTop(stageFaceR13, label, tx, rowTop, tv.drawFg());
+        }
+    }
+}
+
+void stageEmitTable(Control c) {
+    Table tg = c as Table;
+    if (stageEmitFills()) { tg.draw(); }
+    stageEmitFrame(tg.x(), tg.y(), tg.width(), tg.height(), tg.panelRadius(), tg.drawBg(), tg.drawLine());
+    bool sheet = tg.isSheet();
+    int formH = tg.formulaBarHeight();
+    int headH = tg.headerHeight();
+    int rowH = tg.rowHeight();
+    if (sheet) {
+        if (formH > 0) {
+            stageEmitFill(tg.x() + 1, tg.y() + 1, tg.width() - 2, formH, 0, tg.drawFormulaBg());
+            stageEmitFill(tg.x() + 1, tg.y() + formH, tg.width() - 2, tg.gridWidth(), 0, tg.drawGrid());
+            stageEmitFrame(tg.nameBoxX(), tg.nameBoxY(), tg.nameBoxWidth(), tg.nameBoxHeight(), tg.nameBoxRadius(), tg.drawNameBg(), tg.drawGrid());
+            int formBase = stageCenterBase(stageFaceM12, tg.nameBoxY(), tg.nameBoxHeight());
+            stageEmitText(stageFaceM12, tg.formulaRef(), tg.nameBoxTextX(), formBase, tg.drawFormulaFg());
+            stageEmitText(stageFaceM12, "fx", tg.fxX(), formBase, tg.drawHeaderFg());
+            stageEmitFrame(tg.valueBoxX(), tg.valueBoxY(), tg.valueBoxWidth(), tg.valueBoxHeight(), tg.valueBoxRadius(), tg.drawValueBg(), tg.drawGrid());
+            stageEmitText(stageFaceM12, tg.formulaValue(), tg.valueBoxTextX(), stageCenterBase(stageFaceM12, tg.valueBoxY(), tg.valueBoxHeight()), tg.drawFormulaFg());
+        }
+    }
+    int headY = tg.y() + formH;
+    if (headH > 0) {
+        stageEmitFill(tg.x() + 1, headY + 1, tg.width() - 2, headH, 0, tg.drawHeaderBg());
+        stageEmitFill(tg.x() + 1, headY + headH, tg.width() - 2, tg.gridWidth(), 0, tg.drawGrid());
+    }
+    int nc = tg.colCount();
+    int nr = tg.rowCount();
+    for (int ci = 0; ci < nc; ci++) {
+        stageEmitTextTop(stageFaceR12, tg.columnAt(ci), tg.headerTextX(ci), stageCenterBase(stageFaceR12, headY + 1, headH) - stageAscent(stageFaceR12), tg.drawHeaderFg());
+    }
+    int topR = tg.scrollRow();
+    if (topR < 0) { topR = 0; }
+    int leftC = tg.scrollCol();
+    if (leftC < 0) { leftC = 0; }
+    int visR = tg.visibleRows();
+    if (visR <= 0) { visR = nr - topR; }
+    int visC = tg.visibleCols();
+    if (visC <= 0) { visC = nc - leftC; }
+    if (sheet) {
+        for (int r = topR; r < nr; r++) {
+            if (r >= topR + visR) { break; }
+            stageEmitFill(tg.rowHeaderX() + 1, tg.rowHeaderY(r), tg.sheetRowHeaderWidth(), rowH, 0, tg.drawHeaderBg());
+            stageEmitTextTop(stageFaceR12, tg.sheetRowLabel(r), tg.rowHeaderTextX(), stageCenterBase(stageFaceR12, tg.rowHeaderY(r), rowH) - stageAscent(stageFaceR12), tg.drawHeaderFg());
+        }
+    }
+    // Sheet vertical grid lines before the row loop (dump layering: lines
+    // before text), so the 1px column rules never overpaint cell runs.
+    if (sheet) {
+        int bodyTop = tg.y() + formH + headH;
+        int bodyH = tg.height() - formH - headH;
+        if (bodyH < 0) { bodyH = 0; }
+        stageEmitFill(tg.rowHeaderX() + tg.sheetRowHeaderWidth(), bodyTop, tg.gridWidth(), bodyH, 0, tg.drawGrid());
+        for (int vc = leftC + 1; vc < nc; vc++) {
+            if (vc >= leftC + visC) { break; }
+            stageEmitFill(tg.cellX(vc), bodyTop, tg.gridWidth(), bodyH, 0, tg.drawGrid());
+        }
+    }
+    for (int r = topR; r < nr; r++) {
+        if (r >= topR + visR) { break; }
+        int base = tg.cellY(r) + rowH - 1;
+        if (r < nr - 1) {
+            stageEmitFill(tg.x() + 1, base, tg.width() - 2, tg.gridWidth(), 0, tg.drawGrid());
+        }
+        for (int cc = leftC; cc < nc; cc++) {
+            if (cc >= leftC + visC) { break; }
+            bool isSel = tg.isSelected(r, cc);
+            string cell = tg.cellAt(r, cc);
+            // Fitted cell run (dump demoFitText) inside the cell padding so
+            // long values never overpaint the next column (auditPaint).
+            int cin = tg.cellTextX(cc) - tg.cellX(cc);
+            int cmax = tg.columnWidth(cc) - cin * 2;
+            string fitCell = cell;
+            if (sheet) {
+                fitCell = stageFitText(stageFaceR12, cell, cmax);
+            } else {
+                fitCell = stageFitText(stageFaceR13, cell, cmax);
+            }
+            // Cell text centered in the cell box like every centered run.
+            int cellTop = stageCenterBase(stageFaceR13, tg.cellY(r), rowH) - stageAscent(stageFaceR13);
+            int cellTopS = stageCenterBase(stageFaceR12, tg.cellY(r), rowH) - stageAscent(stageFaceR12);
+            if (isSel) {
+                stageEmitFill(tg.cellX(cc), tg.cellY(r), tg.columnWidth(cc), rowH, 0, tg.drawAccent());
+                if (sheet) {
+                    stageEmitTextTop(stageFaceR12, fitCell, tg.cellTextX(cc), cellTopS, tg.drawInk());
+                    stageEmitTextTop(stageFaceR12, fitCell, tg.cellTextX(cc) + 1, cellTopS, tg.drawInk());
+                } else {
+                    stageEmitTextTop(stageFaceR13, fitCell, tg.cellTextX(cc), cellTop, tg.drawInk());
+                }
+            } else {
+                if (sheet) {
+                    stageEmitTextTop(stageFaceR12, fitCell, tg.cellTextX(cc), cellTopS, tg.drawFg());
+                } else {
+                    stageEmitTextTop(stageFaceR13, fitCell, tg.cellTextX(cc), cellTop, tg.drawFg());
+                }
+            }
+        }
+    }
+}
+
+void stageEmitTabControl(Control c) {
+    TabControl tc = c as TabControl;
+    if (stageEmitFills()) { tc.draw(); }
+    stageEmitFrame(tc.x(), tc.y(), tc.width(), tc.height(), tc.cornerRadius(), tc.drawBg(), tc.drawLine());
+    int n = tc.tabCount();
+    int active = tc.activeTab();
+    int hov = tc.hoverTab();
+    for (int i = 0; i < n; i++) {
+        int tx = tc.tabX(i);
+        int tw = tc.tabWidth();
+        // Fitted tab run (dump demoFitText) inside the pill insets,
+        // measured then centered on the full pill width like the reference
+        // .tabs button (styles.css: padding 5/14, centered text). The
+        // active pill's inset ring is symmetric, so pressed and idle share
+        // this center (no shift by the ring).
+        string tabFit = stageFitText(stageFaceR13, tc.tabAt(i), tw - 8);
+        int tabW = stageTextWidth(stageFaceR13, tabFit);
+        int lx = tx + (tw - tabW) / 2;
+        if (lx < tx) {
+            lx = tx;
+        }
+        // Centered in the pill box like every centered run.
+        int tabTop = stageCenterBase(stageFaceR13, tc.tabInnerY(), tc.tabInnerH()) - stageAscent(stageFaceR13);
+        if (i == active) {
+            stageEmitFrame(tx, tc.tabInnerY(), tw, tc.tabInnerH(), tc.tabRadius(), tc.drawActive(), tc.drawActiveLine());
+            stageEmitTextTop(stageFaceR13, tabFit, lx, tabTop, tc.drawFg());
+        } else {
+            if (i == hov) {
+                stageEmitFill(tx, tc.tabInnerY(), tw, tc.tabInnerH(), tc.tabRadius(), tc.drawHover());
+            }
+            stageEmitTextTop(stageFaceR13, tabFit, lx, tabTop, tc.drawDim());
+        }
+    }
+}
+
+void stageEmitTabView(Control c) {
+    TabView tv2 = c as TabView;
+    if (stageEmitFills()) { tv2.draw(); }
+    stageEmitFrame(tv2.x(), tv2.y(), tv2.width(), tv2.height(), tv2.panelRadius(), tv2.drawBg(), tv2.drawLine());
+}
+
+// Toolbar segmented switcher: the surface-2 trough plus the pressed pill
+// at the strip's exact stored widths, centered 13px text runs in the text
+// tone. Unpressed segments emit no fill (hover only); the pressed pill is
+// the surface + inset sf-border frame. A theme-linked strip draws its pill
+// from the LIVE theme (Dark pressed in the dark render), so the Theme
+// group follows setTheme() calls made anywhere. No allocs: widths and
+// text come from the strip's own accessors.
+void stageEmitSegmentedStrip(Control c) {
+    SegmentedStrip sg = c as SegmentedStrip;
+    if (stageEmitFills()) { sg.draw(); }
+    // Focus ring first (behind trough + pills): EmitFrame fills its rect, so
+    // a ring emitted after the segments would overpaint them (auditPaint
+    // defect). Mirrors the TextBox emitter's ring-before-body order.
+    if (sg.isFocused()) {
+        if (sg.enabled()) {
+            int fx = sg.x() - sg.focusOffset();
+            int fy = sg.y() - sg.focusOffset();
+            int fw = sg.width() + sg.focusOffset() * 2;
+            int fh = sg.height() + sg.focusOffset() * 2;
+            stageEmitFrame(fx, fy, fw, fh, sg.cornerRadius(), sg.drawBg(), sg.drawFocus());
+        }
+    }
+    stageEmitFrame(sg.x(), sg.y(), sg.width(), sg.height(), sg.cornerRadius(), sg.drawBg(), sg.drawLine());
+    int n = sg.segmentCount();
+    int eff = sg.pressedIndex();
+    if (sg.isThemeLinked()) {
+        if (n == 2) {
+            eff = 0;
+            if (themeIsDark()) {
+                eff = 1;
+            }
+        }
+    }
+    int hov = sg.hoverSegment();
+    for (int i = 0; i < n; i++) {
+        int sx = sg.segmentX(i);
+        int sw = sg.segmentWidth(i);
+        // Fitted segment run (dump demoFitText) inside the pill insets,
+        // measured then centered on the full pill width like the reference
+        // .seg button (styles.css: padding 4/12, centered text). The
+        // pressed pill's inset ring is symmetric, so pressed and idle share
+        // this center (no shift by the ring).
+        string label = stageFitText(stageFaceR13, sg.segmentAt(i), sw - 8);
+        int tw = stageTextWidth(stageFaceR13, label);
+        int tx = sx + (sw - tw) / 2;
+        if (tx < sx) {
+            tx = sx;
+        }
+        // Centered in the pill box like every centered run.
+        int segTop = stageCenterBase(stageFaceR13, sg.segInnerY(), sg.segInnerH()) - stageAscent(stageFaceR13);
+        if (i == eff) {
+            stageEmitFrame(sx, sg.segInnerY(), sw, sg.segInnerH(), sg.segRadius(), sg.drawActive(), sg.drawActiveLine());
+            stageEmitTextTop(stageFaceR13, label, tx, segTop, sg.drawFg());
+        } else {
+            if (i == hov) {
+                stageEmitFill(sx, sg.segInnerY(), sw, sg.segInnerH(), sg.segRadius(), sg.drawHover());
+            }
+            stageEmitTextTop(stageFaceR13, label, tx, segTop, sg.drawFg());
+        }
+    }
+}
+
+void stageEmitDropDownMenu(Control c) {
+    DropDownMenu dm = c as DropDownMenu;
+    if (stageEmitFills()) { dm.draw(); }
+    int x = dm.x();
+    int y = dm.y();
+    int w = dm.width();
+    int h = dm.height();
+    if (dm.flat() == false) {
+        stageShadow(x, y, w, h, dm.barRadius());
+        stageEmitFrame(x, y, w, h, dm.barRadius(), dm.drawBg(), dm.drawLine());
+    }
+    int midTop = stageCenterBase(stageFaceR14, y, h) - stageAscent(stageFaceR14);
+    if (dm.chrome()) {
+        int dotX = x + 15;
+        stageEmitFill(dotX, y + 17, 10, 10, 5, dm.drawHi());
+        stageEmitTextTop(stageFaceR14, "Silver", dotX + 16, midTop, dm.drawFg());
+    }
+    int shift = stageMenuShift(dm);
+    int nm = dm.menuCount();
+    int open = dm.openDropMenu();
+    // Compact flat bars (app chrome inside a TitleBar) hug their labels:
+    // park each menu's slot at its measured run plus 8px pill lead-in and
+    // 8px text padding a side (VSCode-style, the drawn pill is label +
+    // 16), instead of the fixed 80px default slots. setMenuWidth no-ops
+    // while unchanged, so this per-frame measure never dirties a steady
+    // bar, and a headless tick (no atlas, width 0) parks nothing. Opaque
+    // bars keep the default fixed slots.
+    if (dm.flat() == true) {
+        for (int mw = 0; mw < nm; mw++) {
+            int labW = stageTextWidth(stageFaceR14, dm.menuAt(mw));
+            if (labW <= 0) { continue; }
+            dm.setMenuWidth(mw, labW + 24);
+        }
+    }
+    for (int m = 0; m < nm; m++) {
+        int ix = dm.topItemX(m) + shift;
+        if (open < 0) {
+            if (m == dm.hoveredMenu()) {
+                stageEmitFill(ix - dm.topPadX(), y + 2, dm.topPillW(m), h - 4, dm.topHoverRadius(), dm.drawHover());
+            }
+        } else {
+            if (m == open) {
+                stageEmitFill(ix - dm.topPadX(), y + 2, dm.topPillW(m), h - 4, dm.topHoverRadius(), dm.drawHover());
+            }
+        }
+        // Centered in the hover pill (styles.css .menu > button: padding
+        // 4/10, centered text): measure-then-place on the fitted run, so
+        // the label never sits left-shifted inside its pill. The +1 rounds
+        // the odd slack up (tab/segment pills use the same symmetric rule),
+        // so an odd (pillW - topW) splits with the extra pixel on the left.
+        int pillX = ix - dm.topPadX();
+        int pillW = dm.topPillW(m);
+        string topFit = stageFitText(stageFaceR14, dm.menuAt(m), pillW - 8);
+        int topW = stageTextWidth(stageFaceR14, topFit);
+        int topX = pillX + (pillW - topW + 1) / 2;
+        if (topX < pillX) {
+            topX = pillX;
+        }
+        stageEmitTextTop(stageFaceR14, topFit, topX, midTop, dm.drawFg());
+    }
+    if (dm.chrome() == false) { return; }
+    int rx = x + w - 15;
+    // Status cluster baseline, centered in the bar like every centered run.
+    int statusBase = stageCenterBase(stageFaceR13, y, h);
+    int dimCol = themePack(dm.drawDim());
+    int clockW = stageTextWidth(stageFaceR13, "09:41");
+    int clockX = rx - clockW;
+    stageText(stageFaceR13, "09:41", clockX, statusBase, dimCol);
+    int batX = clockX - 12 - 26;
+    int batY = y + 16;
+    stageBorder(batX, batY, 26, 12, 4, dimCol, themePack(dm.drawBg()));
+    stageEmitFill(batX + 2, batY + 2, 20, 8, 2, themeRoleColor(roleOk));
+    int pctW = stageTextWidth(stageFaceR13, "100%");
+    int pctX = batX - 6 - pctW;
+    stageText(stageFaceR13, "100%", pctX, statusBase, dimCol);
+    int wifiW = stageTextWidth(stageFaceR13, "Wi-Fi");
+    stageText(stageFaceR13, "Wi-Fi", pctX - 12 - wifiW, statusBase, dimCol);
+}
+
+// Overlay pass 0: open menu panel, opaque last. Shadow, then an opaque
+// surface fill, then the frame ring, then rows and text, so toolbar and
+// titlebar chrome never ghost through.
+void stageEmitMenuPanel(Control c) {
+    DropDownMenu dm = c as DropDownMenu;
+    if (stageEmitFills()) { dm.draw(); }
+    int x = dm.x();
+    int shift = stageMenuShift(dm);
+    int nm = dm.menuCount();
+    int open = dm.openDropMenu();
+    if (open < 0) { return; }
+    if (open >= nm) { return; }
+    int px = dm.panelX(open) + shift;
+    int py = dm.panelY();
+    int pw = dm.panelWidth();
+    int ph = dm.panelHeight(open);
+    stageShadow(px, py, pw, ph, dm.panelRadius());
+    stageEmitFill(px, py, pw, ph, dm.panelRadius(), dm.drawPanel());
+    stageEmitFrame(px, py, pw, ph, dm.panelRadius(), dm.drawPanel(), dm.drawLine());
+    int nk = dm.itemCountIn(open);
+    int ppad = dm.panelPad();
+    int rpx = dm.rowPadX();
+    int sepSlot = dm.sepHeight() + dm.sepMarginV() * 2;
+    for (int k = 0; k < nk; k++) {
+        if (dm.isSeparator(open, k)) {
+            stageEmitFill(px + ppad + dm.sepMarginH(), dm.rowY(open, k) + sepSlot / 2, pw - (ppad + dm.sepMarginH()) * 2, dm.sepHeight(), 0, dm.drawLine());
+        } else {
+            bool isArmed = false;
+            if (dm.armedMenu() == open) {
+                if (dm.armedItem() == k) {
+                    isArmed = true;
+                }
+            }
+            bool isHov = false;
+            if (dm.hoveredMenu() == open) {
+                if (dm.hoveredItem() == k) {
+                    isHov = true;
+                }
+            }
+            // Two-column row (styles.css .drop a: label left plus
+            // accelerator right, space-between, gap 18): the hint pins to
+            // the right inset and the label fits the remaining column, so
+            // the runs never overlap. Right edges come from the measured
+            // atlas advance (dump per-glyph advances), never a fixed
+            // per-char estimate.
+            string hintFit = stageFitText(stageFaceR12, dm.hintFor(open, k), pw - ppad * 2 - rpx * 2);
+            int hintW = stageTextWidth(stageFaceR12, hintFit);
+            int colGap = 18;
+            int avail = pw - ppad * 2 - rpx * 2;
+            if (hintFit != "") {
+                avail = avail - hintW - colGap;
+            }
+            string labFit = stageFitText(stageFaceR13, dm.itemFor(open, k), avail);
+            int hintX = px + pw - ppad - rpx - hintW;
+            int rowBase = stageCenterBase(stageFaceR13, dm.rowY(open, k), dm.rowHeight());
+            if (isArmed) {
+                stageEmitFill(px + ppad, dm.rowY(open, k), pw - ppad * 2, dm.rowHeight(), dm.rowRadius(), dm.drawPress());
+                stageEmitText(stageFaceR13, labFit, px + ppad + rpx, rowBase, dm.drawInk());
+                if (hintFit == "") {
+                } else {
+                    stageEmitText(stageFaceR12, hintFit, hintX, rowBase, dm.drawInk());
+                }
+            } else {
+                if (isHov) {
+                    stageEmitFill(px + ppad, dm.rowY(open, k), pw - ppad * 2, dm.rowHeight(), dm.rowRadius(), dm.drawHi());
+                    stageEmitText(stageFaceR13, labFit, px + ppad + rpx, rowBase, dm.drawInk());
+                    if (hintFit == "") {
+                    } else {
+                        stageEmitText(stageFaceR12, hintFit, hintX, rowBase, dm.drawInk());
+                    }
+                } else {
+                    stageEmitText(stageFaceR13, labFit, px + ppad + rpx, rowBase, dm.drawFg());
+                    if (hintFit == "") {
+                    } else {
+                        stageEmitText(stageFaceR12, hintFit, hintX, rowBase, dm.drawDim());
+                    }
+                }
+            }
+        }
+    }
+}
+
+void stageEmitDropDownSelector(Control c) {
+    DropDownSelector dd = c as DropDownSelector;
+    if (stageEmitFills()) { dd.draw(); }
+    // Hover ring first (behind field + chevron): EmitFrame fills its rect,
+    // so a ring emitted after the chevron would overpaint it (auditPaint
+    // defect). Mirrors the TextBox emitter's ring-before-body order.
+    if (dd.isHovered() == true) {
+        if (dd.enabled() == true) {
+            stageEmitFrame(dd.x() - dd.focusOffset(), dd.y() - dd.focusOffset(), dd.width() + dd.focusOffset() * 2, dd.height() + dd.focusOffset() * 2, dd.fieldRadius(), dd.drawBg(), dd.drawFocus());
+        }
+    }
+    stageEmitFrame(dd.x(), dd.y(), dd.width(), dd.height(), dd.fieldRadius(), dd.drawBg(), dd.drawLine());
+    // Fitted field run (dump demoFitText) ahead of the chevron (8px flex
+    // gap in .csel-btn), centered in the field box like every centered run.
+    string selFit = stageFitText(stageFaceR13, dd.selected(), dd.chevX() - dd.fieldTextX() - 8);
+    stageEmitText(stageFaceR13, selFit, dd.fieldTextX(), stageCenterBase(stageFaceR13, dd.y(), dd.height()), dd.drawFg());
+    int chevCol = themePack(dd.drawFg());
+    int half = dd.chevSize() / 2;
+    int drop = dd.chevDrop();
+    if (dd.isOpen() == true) {
+        double chx0 = dd.chevX();
+        double chy0 = dd.chevY() + drop;
+        double chx1 = dd.chevX() + half;
+        double chy1 = dd.chevY();
+        double chx2 = dd.chevX() + dd.chevSize();
+        double chy2 = dd.chevY() + drop;
+        stageDiagBar(chx0, chy0, chx1, chy1, 0.0, 1.0, chevCol);
+        stageDiagBar(chx1, chy1, chx2, chy2, 0.0, 1.0, chevCol);
+    } else {
+        double chx0 = dd.chevX();
+        double chy0 = dd.chevY();
+        double chx1 = dd.chevX() + half;
+        double chy1 = dd.chevY() + drop;
+        double chx2 = dd.chevX() + dd.chevSize();
+        double chy2 = dd.chevY();
+        stageDiagBar(chx0, chy0, chx1, chy1, 0.0, 1.0, chevCol);
+        stageDiagBar(chx1, chy1, chx2, chy2, 0.0, 1.0, chevCol);
+    }
+}
+
+// Overlay pass 1: open option list, opaque last. Shadow, then an opaque
+// surface fill, then the frame ring, then rows and text.
+void stageEmitSelectorPanel(Control c) {
+    DropDownSelector dd = c as DropDownSelector;
+    if (stageEmitFills()) { dd.draw(); }
+    if (dd.isOpen() == false) { return; }
+    int no = dd.optionCount();
+    if (no <= 0) { return; }
+    stageShadow(dd.listX(), dd.listY(), dd.listWidth(), dd.listHeight(), dd.panelRadius());
+    stageEmitFill(dd.listX(), dd.listY(), dd.listWidth(), dd.listHeight(), dd.panelRadius(), dd.drawPanel());
+    stageEmitFrame(dd.listX(), dd.listY(), dd.listWidth(), dd.listHeight(), dd.panelRadius(), dd.drawPanel(), dd.drawLine());
+    int sel = dd.selectedIndex();
+    int hov = dd.hoverIndex();
+    int lpad = dd.listPad();
+    for (int i = 0; i < no; i++) {
+        if (i == hov) {
+            stageEmitFill(dd.listX() + lpad, dd.rowY(i), dd.listWidth() - lpad * 2, dd.rowHeight(), dd.rowRadius(), dd.drawHover());
+        }
+        if (i == sel) {
+            // Fitted option run (dump demoFitText) ahead of the check mark
+            // (10px flex gap in .csel-list li), centered in the row box.
+            string optFit = stageFitText(stageFaceR13, dd.optionAt(i), dd.checkX() - dd.rowTextX() - 10);
+            int optTop = stageCenterBase(stageFaceR13, dd.rowY(i), dd.rowHeight()) - stageAscent(stageFaceR13);
+            stageEmitTextTop(stageFaceR13, optFit, dd.rowTextX(), optTop, dd.drawFg());
+            stageEmitTextTop(stageFaceR13, optFit, dd.rowTextX() + 1, optTop, dd.drawFg());
+            int chk = themePack(dd.drawCheck());
+            int cx = dd.checkX();
+            int cy = dd.checkY(i);
+            double ckx0 = cx;
+            double cky0 = cy + 5;
+            double ckx1 = cx + 4;
+            double cky1 = cy + 9;
+            double ckx2 = cx + dd.checkSize();
+            double cky2 = cy;
+            stageDiagBar(ckx0, cky0, ckx1, cky1, 0.0, 2.5, chk);
+            stageDiagBar(ckx1, cky1, ckx2, cky2, 0.0, 2.5, chk);
+        } else {
+            string rowFit = stageFitText(stageFaceR13, dd.optionAt(i), dd.listX() + dd.listWidth() - dd.listPad() - dd.rowPadH() - dd.rowTextX());
+            stageEmitTextTop(stageFaceR13, rowFit, dd.rowTextX(), stageCenterBase(stageFaceR13, dd.rowY(i), dd.rowHeight()) - stageAscent(stageFaceR13), dd.drawFg());
+        }
+    }
+}
+
+void stageEmitColorPicker(Control c) {
+    ColorPicker cp = c as ColorPicker;
+    if (stageEmitFills()) { cp.draw(); }
+    // Hover/focus rings first (behind trigger + presets): EmitFrame fills
+    // its rect, so rings emitted after the swatches would overpaint them
+    // (auditPaint defect). Mirrors the TextBox emitter's ring-before-body.
+    if (cp.isHovered() == true) {
+        if (cp.enabled() == true) {
+            int fx = cp.triggerX() - cp.focusOffset();
+            int fy = cp.triggerY() - cp.focusOffset();
+            int fw = cp.triggerSize() + cp.focusOffset() * 2;
+            int fh = cp.triggerSize() + cp.focusOffset() * 2;
+            stageEmitFrame(fx, fy, fw, fh, cp.triggerRadius(), cp.drawBg(), cp.drawFocus());
+        }
+    }
+    if (cp.isFocused() == true) {
+        if (cp.enabled() == true) {
+            int fx2 = cp.triggerX() - cp.focusOffset();
+            int fy2 = cp.triggerY() - cp.focusOffset();
+            int fw2 = cp.triggerSize() + cp.focusOffset() * 2;
+            int fh2 = cp.triggerSize() + cp.focusOffset() * 2;
+            stageEmitFrame(fx2, fy2, fw2, fh2, cp.triggerRadius(), cp.drawBg(), cp.drawFocus());
+        }
+    }
+    stageEmitFrame(cp.triggerX(), cp.triggerY(), cp.triggerSize(), cp.triggerSize(), cp.triggerRadius(), cp.drawBg(), cp.drawLine());
+    int pad = cp.triggerPad();
+    int ins = cp.triggerInner();
+    stageEmitFill(cp.triggerX() + pad, cp.triggerY() + pad, ins, ins, cp.innerRadius(), cp.picked());
+    int npre = cp.paletteCount();
+    if (npre > 4) {
+        npre = 4;
+    }
+    int sel = cp.selectedIndex();
+    int hov = cp.hoverIndex();
+    for (int i = 0; i < npre; i++) {
+        int px = cp.presetX(i);
+        int py = cp.presetY(i);
+        int ps = cp.presetSize();
+        int pr = cp.presetRadius();
+        stageEmitFrame(px, py, ps, ps, pr, cp.paletteAt(i), cp.drawLine());
+        if (i == sel) {
+            stageEmitFrame(px - 2, py - 2, ps + 4, ps + 4, pr, cp.drawBg(), cp.drawAccent());
+        } else {
+            if (i == hov) {
+                stageEmitFrame(px - 1, py - 1, ps + 2, ps + 2, pr, cp.drawBg(), cp.drawFocus());
+            }
+        }
+    }
+    // (hover/focus rings emit before the trigger above: rings first.)
+}
+
+// Overlay pass 2: open color popup, opaque last. Shadow, then an opaque
+// surface fill, then the frame ring, then the SV quad plus hue ramp in
+// REAL color with the dot/thumb/ring chrome on top, then rows and text.
+void stageEmitColorPanel(Control c) {
+    ColorPicker cp = c as ColorPicker;
+    if (stageEmitFills()) { cp.draw(); }
+    if (cp.isOpen() == false) { return; }
+    stageShadow(cp.popupX(), cp.popupY(), cp.popupWidth(), cp.popupHeight(), cp.popupRadius());
+    stageEmitFill(cp.popupX(), cp.popupY(), cp.popupWidth(), cp.popupHeight(), cp.popupRadius(), cp.drawPanel());
+    stageEmitFrame(cp.popupX(), cp.popupY(), cp.popupWidth(), cp.popupHeight(), cp.popupRadius(), cp.drawPanel(), cp.drawLine());
+    int svx = cp.svX();
+    int svy = cp.svY();
+    int svs = cp.svSize();
+    stageEmitFrame(svx, svy, svs, svs, cp.svRadius(), cp.drawPanel(), cp.drawLine());
+    int svWhite = themePack(cp.svWhite());
+    int hueBase = themePack(cp.hueBaseColor());
+    int svBlack = themePack(cp.svBlack());
+    stageSVQuad(svx + 1, svy + 1, svs - 2, svs - 2, svWhite, hueBase, svBlack, svBlack);
+    int dsz = cp.svDotSize();
+    int drr = cp.dotRadius();
+    stageEmitFrame(cp.svDotX() - drr, cp.svDotY() - drr, dsz, dsz, drr, cp.drawPanel(), cp.drawDoneInk());
+    int hxx = cp.hueX();
+    int hxy = cp.hueY();
+    int hxw = cp.hueW();
+    int hxh = cp.hueHeight();
+    stageEmitFrame(hxx, hxy, hxw, hxh, cp.hueRadius(), cp.drawPanel(), cp.drawLine());
+    stageHueRamp(hxx + 1, hxy + 1, hxw - 2, hxh - 2);
+    int tsz = cp.thumbSize();
+    int trd = cp.thumbRadius();
+    stageEmitFrame(cp.hueThumbX() - tsz / 2, cp.hueThumbY() - tsz / 2, tsz, tsz, trd, cp.drawThumb(), cp.drawLine());
+    stageEmitFrame(cp.previewX(), cp.previewY(), cp.previewSize(), cp.previewSize(), cp.previewRadius(), cp.previewColor(), cp.drawLine());
+    stageEmitTextTop(stageFaceR12, cp.hexLabel(), cp.hexX(), stageCenterBase(stageFaceR12, cp.previewY(), cp.previewSize()) - stageAscent(stageFaceR12), cp.drawFg());
+    stageEmitFill(cp.doneX(), cp.doneY(), cp.doneWidth(), cp.doneHeight(), cp.popupRadius(), cp.drawDoneBg());
+    stageEmitFrame(cp.doneX(), cp.doneY(), cp.doneWidth(), cp.doneHeight(), cp.popupRadius(), cp.drawDoneBg(), cp.drawLine());
+    stageEmitTextMid(stageFaceR12, cp.doneLabel(), cp.doneX() + cp.doneWidth() / 2, cp.doneY(), cp.doneHeight(), cp.drawDoneInk());
+}
+
+void stageEmitDateTimePicker(Control c) {
+    DateTimePicker dt = c as DateTimePicker;
+    if (stageEmitFills()) { dt.draw(); }
+    // Hover/focus rings first (behind field + glyph): EmitFrame fills its
+    // rect, so rings emitted after the value would overpaint it (auditPaint
+    // defect). Mirrors the TextBox emitter's ring-before-body order.
+    if (dt.isHovered() == true) {
+        if (dt.enabled() == true) {
+            stageEmitFrame(dt.x() - dt.focusOffset(), dt.y() - dt.focusOffset(), dt.width() + dt.focusOffset() * 2, dt.height() + dt.focusOffset() * 2, dt.fieldRadius(), dt.drawBg(), dt.drawFocus());
+        }
+    }
+    if (dt.isFocused() == true) {
+        if (dt.enabled() == true) {
+            stageEmitFrame(dt.x() - dt.focusOffset(), dt.y() - dt.focusOffset(), dt.width() + dt.focusOffset() * 2, dt.height() + dt.focusOffset() * 2, dt.fieldRadius(), dt.drawBg(), dt.drawFocus());
+        }
+    }
+    stageEmitFrame(dt.x(), dt.y(), dt.width(), dt.height(), dt.fieldRadius(), dt.drawBg(), dt.drawLine());
+    int gx = dt.x() + dt.width() - dt.fieldPadH() - dt.glyphW();
+    if (gx < dt.x()) { gx = dt.x(); }
+    // Fitted value run (dump demoFitText) ahead of the calendar glyph,
+    // centered in the field box like every centered run (the glyph frame
+    // below keys off the same top, so icon and text ride together).
+    string dtFit = stageFitText(stageFaceR13, dt.value(), gx - (dt.x() + dt.fieldPadH()) - 4);
+    int dtTop = stageCenterBase(stageFaceR13, dt.y(), dt.height()) - stageAscent(stageFaceR13);
+    stageEmitTextTop(stageFaceR13, dtFit, dt.x() + dt.fieldPadH(), dtTop, dt.drawFg());
+    int gy = dtTop;
+    stageEmitFrame(gx, gy, dt.glyphW(), dt.glyphH(), dt.glyphRadius(), dt.drawBg(), dt.drawLine());
+    int glyphCol = themePack(dt.drawDim());
+    double glx0 = gx + 3;
+    double gly0 = gy - 3;
+    double glx1 = gx + 5;
+    double gly1 = gy + 2;
+    double glx2 = gx + 11;
+    double gly2 = gy - 3;
+    double glx3 = gx + 13;
+    double gly3 = gy + 2;
+    double glx4 = gx + 2;
+    double gly4 = gy + 5;
+    double glx5 = gx + 14;
+    stageDiagBar(glx0, gly0, glx1, gly1, 0.0, 1.0, glyphCol);
+    stageDiagBar(glx2, gly2, glx3, gly3, 0.0, 1.0, glyphCol);
+    stageDiagBar(glx4, gly4, glx5, gly4, 0.0, 1.0, glyphCol);
+    // (hover/focus rings emit before the field above: rings first.)
+}
+
+// Overlay pass 3: open calendar, opaque last. Shadow, then an opaque
+// surface fill, then the frame ring, then rows and text.
+void stageEmitCalendarPanel(Control c) {
+    DateTimePicker dt = c as DateTimePicker;
+    if (stageEmitFills()) { dt.draw(); }
+    if (dt.isOpen() == false) { return; }
+    stageShadow(dt.calX(), dt.calY(), dt.calWidth(), dt.calHeight(), dt.panelRadius());
+    stageEmitFill(dt.calX(), dt.calY(), dt.calWidth(), dt.calHeight(), dt.panelRadius(), dt.drawPanel());
+    stageEmitFrame(dt.calX(), dt.calY(), dt.calWidth(), dt.calHeight(), dt.panelRadius(), dt.drawPanel(), dt.drawLine());
+    int nsz = dt.navSize();
+    stageEmitFrame(dt.navPrevX(), dt.navPrevY(), nsz, nsz, dt.navRadius(), dt.drawNav(), dt.drawLine());
+    stageEmitFrame(dt.navNextX(), dt.navNextY(), nsz, nsz, dt.navRadius(), dt.drawNav(), dt.drawLine());
+    int navCol = themePack(dt.drawFg());
+    int npx = dt.navPrevX();
+    int npy = dt.navPrevY();
+    int nnx = dt.navNextX();
+    int nny = dt.navNextY();
+    double nax0 = npx + 16;
+    double nay0 = npy + 8;
+    double nax1 = npx + 10;
+    double nay1 = npy + 13;
+    double nax2 = npx + 16;
+    double nay2 = npy + 18;
+    stageDiagBar(nax0, nay0, nax1, nay1, 0.0, 1.0, navCol);
+    stageDiagBar(nax1, nay1, nax2, nay2, 0.0, 1.0, navCol);
+    double nbx0 = nnx + 10;
+    double nby0 = nny + 8;
+    double nbx1 = nnx + 16;
+    double nby1 = nny + 13;
+    double nbx2 = nnx + 10;
+    double nby2 = nny + 18;
+    stageDiagBar(nbx0, nby0, nbx1, nby1, 0.0, 1.0, navCol);
+    stageDiagBar(nbx1, nby1, nbx2, nby2, 0.0, 1.0, navCol);
+    stageEmitTextTop(stageFaceR13, dt.calTitle(), dt.titleX(), stageCenterBase(stageFaceR13, dt.navPrevY(), dt.navSize()) - stageAscent(stageFaceR13), dt.drawFg());
+    for (int ci = 0; ci < dt.dayCols(); ci++) {
+        int dowx = dt.calX() + dt.calPadSide() + ci * (dt.dayCell() + dt.dayGap());
+        stageEmitTextTop(stageFaceR12, dt.dowLabel(ci), dowx + dt.dowTextDx(), stageCenterBase(stageFaceR12, dt.gridY() - dt.dowHeight(), dt.dowHeight()) - stageAscent(stageFaceR12), dt.drawDim());
+    }
+    for (int ri = 0; ri < dt.dayRows(); ri++) {
+        for (int ki = 0; ki < dt.dayCols(); ki++) {
+            int dn = dt.dayNumber(ri, ki);
+            if (dn == 0) {
+            } else {
+                int ddx = dt.dayX(ri, ki);
+                int ddy = dt.dayY(ri, ki);
+                int dcc = dt.dayCell();
+                int dayBase = stageCenterBase(stageFaceR13, ddy, dcc);
+                if (dn == dt.selectedDay()) {
+                    stageEmitFill(ddx, ddy, dcc, dcc, dt.dayRadius(), dt.drawSelBg());
+                    // Same-colour frame before the digits: EmitFrame fills
+                    // its rect, so a frame emitted after the text would
+                    // overpaint it (auditPaint defect).
+                    stageEmitFrame(ddx - 1, ddy - 1, dcc + 2, dcc + 2, dt.dayRadius(), dt.drawSelBg(), dt.drawSelBg());
+                    stageEmitText(stageFaceR13, dn.toString(), ddx + dt.dayTextDx(), dayBase, dt.drawSelInk());
+                    stageEmitText(stageFaceR13, dn.toString(), ddx + dt.dayTextDx() + 1, dayBase, dt.drawSelInk());
+                } else {
+                    stageEmitFrame(ddx, ddy, dcc, dcc, dt.dayRadius(), dt.drawPanel(), dt.drawLine());
+                    stageEmitText(stageFaceR12, dn.toString(), ddx + dt.dayTextDx(), stageCenterBase(stageFaceR12, ddy, dcc), dt.drawFg());
+                }
+                if (dt.isTodayCell(ri, ki) == true) {
+                    if (dn != dt.selectedDay()) {
+                        stageEmitFrame(ddx + 2, ddy + 2, dcc - 4, dcc - 4, dt.dayRadius(), dt.drawPanel(), dt.drawToday());
+                    } else {
+                        stageEmitFrame(ddx + 2, ddy + 2, dcc - 4, dcc - 4, dt.dayRadius(), dt.drawSelBg(), dt.drawToday());
+                    }
+                }
+            }
+        }
+    }
+    int tyy = dt.timeY();
+    stageEmitFill(dt.calX() + dt.calPadSide(), tyy - dt.timeTop(), dt.calWidth() - dt.calPadSide() * 2, 1, 0, dt.drawLine());
+    int hox = dt.hourX();
+    int mix = dt.minuteX();
+    stageEmitFrame(hox, tyy, dt.stepW(), dt.stepH(), dt.stepRadius(), dt.drawNav(), dt.drawLine());
+    int stepBase = stageCenterBase(stageFaceR13, tyy, dt.stepH());
+    int valBase = stageCenterBase(stageFaceR13, tyy + dt.stepValueDy(), dt.stepH());
+    int downBase = stageCenterBase(stageFaceR13, tyy + dt.stepDownDy(), dt.stepH());
+    stageEmitText(stageFaceR13, "+", hox + 8, stepBase, dt.drawFg());
+    stageEmitText(stageFaceR13, dt.padHour(), hox + 2, valBase, dt.drawFg());
+    stageEmitFrame(hox, tyy + dt.stepDownDy(), dt.stepW(), dt.stepH(), dt.stepRadius(), dt.drawNav(), dt.drawLine());
+    stageEmitText(stageFaceR13, "-", hox + 9, downBase, dt.drawFg());
+    stageEmitText(stageFaceR13, ":", hox + dt.stepW() + dt.colonDx(), valBase, dt.drawDim());
+    stageEmitFrame(mix, tyy, dt.stepW(), dt.stepH(), dt.stepRadius(), dt.drawNav(), dt.drawLine());
+    stageEmitText(stageFaceR13, "+", mix + 8, stepBase, dt.drawFg());
+    stageEmitText(stageFaceR13, dt.padMinute(), mix + 2, valBase, dt.drawFg());
+    stageEmitFrame(mix, tyy + dt.stepDownDy(), dt.stepW(), dt.stepH(), dt.stepRadius(), dt.drawNav(), dt.drawLine());
+    stageEmitText(stageFaceR13, "-", mix + 9, downBase, dt.drawFg());
+    stageEmitFill(dt.doneCalX(), dt.doneCalY(), dt.doneWidth(), dt.doneHeight(), dt.panelRadius(), dt.drawDoneBg());
+    stageEmitFrame(dt.doneCalX(), dt.doneCalY(), dt.doneWidth(), dt.doneHeight(), dt.panelRadius(), dt.drawDoneBg(), dt.drawLine());
+    stageEmitTextMid(stageFaceR12, dt.doneLabel(), dt.doneCalX() + dt.doneWidth() / 2, dt.doneCalY(), dt.doneHeight(), dt.drawDoneInk());
+}
+
+void stageEmitImage(Control c) {
+    Image iv = c as Image;
+    if (stageEmitFills()) { iv.draw(); }
+    stageEmitFrame(iv.x(), iv.y(), iv.width(), iv.height(), iv.cornerRadius(), iv.drawBg(), iv.drawLine());
+    stageEmitFill(iv.bannerTopX(), iv.bannerTopY(), iv.bannerTopW(), iv.bannerTopH(), 0, iv.drawBannerHi());
+    stageEmitFill(iv.bannerBotX(), iv.bannerBotY(), iv.bannerBotW(), iv.bannerBotH(), 0, iv.drawBannerLo());
+    // Caption band is labelTextSize (12) + 2 tall per image.sr labelY();
+    // the caption centers in it like every centered run.
+    stageEmitTextTop(stageFaceR12, iv.caption(), iv.labelX(), stageCenterBase(stageFaceR12, iv.labelY(), 14) - stageAscent(stageFaceR12), iv.drawInk());
+}
+
+void stageEmitSVGView(Control c) {
+    SVGView sv = c as SVGView;
+    if (stageEmitFills()) { sv.draw(); }
+    stageEmitFrame(sv.x(), sv.y(), sv.width(), sv.height(), sv.cornerRadius(), sv.drawBg(), sv.drawLine());
+    if (sv.rectCount() > 0) {
+        int rw = sv.svgRectW();
+        int rh = sv.svgRectH();
+        if (rw > 0) {
+            if (rh > 0) {
+                stageEmitFill(sv.svgRectX(), sv.svgRectY(), rw, rh, sv.svgRectR(), sv.sampleRect());
+            }
+        }
+    }
+    if (sv.circleCount() > 0) {
+        int cs = sv.svgCircleSize();
+        if (cs > 0) {
+            stageEmitFill(sv.svgCircleX(), sv.svgCircleY(), cs, cs, sv.svgCircleR(), sv.sampleCircle());
+        }
+    }
+    if (sv.pathCount() > 0) {
+        int warnCol = themePack(sv.sampleTri());
+        double trx0 = sv.svgTriX0();
+        double try0 = sv.svgTriY0();
+        double trx1 = sv.svgTriX1();
+        double try1 = sv.svgTriY1();
+        double trx2 = sv.svgTriX2();
+        double try2 = sv.svgTriY2();
+        stageTri(trx0, try0, trx1, try1, trx2, try2, warnCol);
+    }
+}
+
+void stageEmitPopup(Control c) {
+    if (c == null) { return; }
+    return;
+}
+
+// Overlay pass 5: toast bubble, opaque last. Opaque surface fill, then
+// the frame ring, then text.
+void stageEmitToastPanel(Control c) {
+    Popup p = c as Popup;
+    if (p.shown() == false) { return; }
+    if (p.modal() == true) { return; }
+    if (stageEmitFills()) { p.draw(); }
+    stageEmitFill(p.x(), p.y(), p.width(), p.height(), p.toastRadius(), p.drawBg());
+    stageEmitFrame(p.x(), p.y(), p.width(), p.height(), p.toastRadius(), p.drawBg(), p.drawLine());
+    stageEmitTextMid(stageFaceR13, p.text(), p.x() + p.width() / 2, p.y(), p.height(), p.drawFg());
+}
+
+// Overlay pass 6: modal dialog, opaque last. Shadow, then an opaque
+// surface fill, then the frame ring, then rows and text.
+void stageEmitModalPanel(Control c) {
+    Popup p = c as Popup;
+    if (p.shown() == false) { return; }
+    if (p.modal() == false) { return; }
+    if (stageEmitFills()) { p.draw(); }
+    stageShadow(p.x(), p.y(), p.width(), p.height(), p.modalRadius());
+    stageEmitFill(p.x(), p.y(), p.width(), p.height(), p.modalRadius(), p.drawBg());
+    stageEmitFrame(p.x(), p.y(), p.width(), p.height(), p.modalRadius(), p.drawBg(), p.drawLine());
+    stageEmitText(stageFaceR14, p.title(), p.titleX(), stageCenterBase(stageFaceR14, p.titleY(), p.bodyY() - p.titleY()), p.drawFg());
+    stageEmitText(stageFaceR13, p.text(), p.bodyX(), stageCenterBase(stageFaceR13, p.bodyY(), p.buttonRowY() - p.bodyY()), p.drawDim());
+    stageEmitFill(p.primaryX(), p.buttonRowY(), p.buttonWidth(), p.buttonHeight(), p.buttonRadius(), p.drawAccent());
+    stageEmitTextMid(stageFaceR13, p.primaryLabel(), p.primaryX() + p.buttonWidth() / 2, p.buttonRowY(), p.buttonHeight(), p.drawInk());
+    stageEmitFrame(p.defaultX(), p.buttonRowY(), p.buttonWidth(), p.buttonHeight(), p.buttonRadius(), p.drawDefault(), p.drawLine());
+    stageEmitTextMid(stageFaceR13, p.defaultLabel(), p.defaultX() + p.buttonWidth() / 2, p.buttonRowY(), p.buttonHeight(), p.drawFg());
+}
+
+void stageEmitTooltip(Control c) {
+    if (c == null) { return; }
+    return;
+}
+
+// Overlay pass 4: tooltip bubble, opaque last. Opaque surface fill,
+// then the frame ring, then text.
+void stageEmitTipPanel(Control c) {
+    Tooltip t = c as Tooltip;
+    if (t.tipVisible() == false) { return; }
+    if (stageEmitFills()) { t.draw(); }
+    stageEmitFill(t.x(), t.y(), t.width(), t.height(), t.bubbleRadius(), t.drawBg());
+    stageEmitFrame(t.x(), t.y(), t.width(), t.height(), t.bubbleRadius(), t.drawBg(), t.drawLine());
+    stageEmitText(stageFaceR12, t.text(), t.tipTextX(), stageCenterBase(stageFaceR12, t.y(), t.height()), t.drawFg());
+}
+
+void stageEmitScrollBar(Control c) {
+    ScrollBar sb = c as ScrollBar;
+    if (sb.thumbVisible() == false) { return; }
+    if (stageEmitFills()) { sb.draw(); }
+    // Focus ring first (behind trough + thumb): EmitFrame fills its rect, so
+    // a ring emitted after the thumb would overpaint it (auditPaint defect).
+    // Mirrors the TextBox emitter's ring-before-body order.
+    if (sb.isFocused()) {
+        if (sb.enabled()) {
+            stageEmitFrame(sb.x() - sb.focusOffset(), sb.y() - sb.focusOffset(), sb.width() + sb.focusOffset() * 2, sb.height() + sb.focusOffset() * 2, sb.cornerRadius(), sb.drawBg(), sb.drawFocus());
+        }
+    }
+    stageEmitFrame(sb.x(), sb.y(), sb.width(), sb.height(), sb.cornerRadius(), sb.drawBg(), sb.drawLine());
+    stageEmitFrame(sb.thumbX(), sb.thumbY(), sb.thumbWidth(), sb.thumbHeight(), sb.thumbRadius(), sb.drawThumb(), sb.drawThumbLine());
+}
+
+void stageEmitCanvas(Control c) {
+    Canvas cv = c as Canvas;
+    if (stageEmitFills()) { cv.draw(); }
+    stageEmitFrame(cv.x(), cv.y(), cv.width(), cv.height(), cv.cornerRadius(), cv.drawBg(), cv.drawLine());
+    int gridCol = themePack(cv.drawGrid());
+    int pitch = cv.gridPitch();
+    if (pitch <= 0) {
+        pitch = 22;
+    }
+    // Grid starts at the interior origin and stays off
+    // the 1px border: full-span lines would overpaint the frame
+    // (auditPaint defect).
+    int gx0 = cv.x() + 1;
+    int gy0 = cv.y() + 1;
+    int gx1 = cv.x() + cv.width() - 1;
+    int gy1 = cv.y() + cv.height() - 1;
+    int gh = gy1 - gy0;
+    int gw = gx1 - gx0;
+    int lx = gx0;
+    while (lx < gx1) {
+        stageFill(lx, gy0, 1, gh, 0, gridCol);
+        lx = lx + pitch;
+    }
+    int ly = gy0;
+    while (ly < gy1) {
+        stageFill(gx0, ly, gw, 1, 0, gridCol);
+        ly = ly + pitch;
+    }
+    stageEmitFill(cv.artCircleX(), cv.artCircleY(), cv.artCircleSize(), cv.artCircleSize(), cv.artCircleSize() / 2, cv.drawAccent());
+    stageEmitFill(cv.artRectX(), cv.artRectY(), cv.artRectW(), cv.artRectH(), cv.artRectRadius(), cv.drawOk());
+}
+
+void stageEmitClipboardCopy(Control c) {
+    ClipboardCopyControl cc = c as ClipboardCopyControl;
+    if (stageEmitFills()) { cc.draw(); }
+    // Focus ring first (behind button + glyph + label): EmitFrame fills its
+    // rect, so a ring emitted after the label would overpaint it (auditPaint
+    // defect). Mirrors the TextBox emitter's ring-before-body order.
+    if (cc.isFocused()) {
+        if (cc.enabled()) {
+            stageEmitFrame(cc.x() - cc.focusOffset(), cc.y() - cc.focusOffset(), cc.width() + cc.focusOffset() * 2, cc.height() + cc.focusOffset() * 2, cc.buttonRadius(), cc.drawBg(), cc.drawFocus());
+        }
+    }
+    stageEmitFrame(cc.x(), cc.y(), cc.width(), cc.height(), cc.buttonRadius(), cc.drawBg(), cc.drawLine());
+    // Two-sheet copy glyph (15 box, 9x9 r2 sheets, 3/2 offset, 1px outlines
+    // in the text colour): the back sheet paints first so the front sheet
+    // overlaps it, matching the svg layering in index.html.
+    stageEmitFrame(cc.backX(), cc.backY(), cc.backW(), cc.backH(), cc.sheetRadius(), cc.drawBg(), cc.drawFg());
+    stageEmitFrame(cc.frontX(), cc.frontY(), cc.frontW(), cc.frontH(), cc.sheetRadius(), cc.drawBg(), cc.drawFg());
+    string clipLabel = cc.text();
+    if (cc.didCopy()) {
+        clipLabel = cc.copiedLabel();
+    }
+    // Fitted label (dump demoFitText) inside the button insets, centered
+    // in the button box like every centered run.
+    clipLabel = stageFitText(stageFaceR13, clipLabel, cc.width() - (cc.labelX() - cc.x()) * 2);
+    stageEmitText(stageFaceR13, clipLabel, cc.labelX(), stageCenterBase(stageFaceR13, cc.y(), cc.height()), cc.drawFg());
+    // (focus ring emits before the button above: rings first.)
+}
+
+void stageEmitTitleBar(Control c) {
+    TitleBar tb = c as TitleBar;
+    if (stageEmitFills()) { tb.draw(); }
+    int x = tb.x();
+    int y = tb.y();
+    int w = tb.width();
+    int h = tb.height();
+    stageEmitFrame(x, y, w, h, tb.cornerRadius(), tb.drawBg(), tb.drawLine());
+    stageEmitFill(x, y + h - 1, w, 1, 0, tb.drawLine());
+    // macOS traffic-light circles (close/min/max on the leading edge) are
+    // commented out: there is no macOS support yet, so the bar carries only
+    // the Windows-style min/max/close actions on the trailing edge below.
+    // int ls = tb.lightSize();
+    // int lr = ls / 2;
+    // int ly = tb.lightY();
+    // stageEmitFill(x + 15, ly, ls, ls, lr, tb.drawClose());
+    // stageEmitFill(x + 35, ly, ls, ls, lr, tb.drawMin());
+    // stageEmitFill(x + 55, ly, ls, ls, lr, tb.drawMax());
+    int ax = tb.titleAlign();
+    string title = tb.title();
+    int tw = stageTextWidth(stageFaceR13, title);
+    // A leading icon is the app logo at the bar's edge; otherwise the icon
+    // and the title travel together as one aligned run.
+    bool lead = tb.hasIcon() && tb.iconLeading();
+    string logo = tb.iconInitial();
+    int iw = tb.iconSize();
+    int lw = stageTextWidth(stageFaceB11, logo) + 8;
+    if (lw > iw) { iw = lw; }
+    int bw = tw;
+    if (tb.hasIcon() && lead == false) {
+        bw = iw + 8 + tw;
+    }
+    // The title lives between the reserved leading strip (the app's menu row
+    // inside the bar) and the caption buttons. A title too wide for that band
+    // is fitted with an ellipsis instead of running under the menus or over
+    // the buttons.
+    int bandL = x + tb.titleInset();
+    int bandR = tb.minBtnX() - 16;
+    if (bandR < bandL) { bandR = bandL; }
+    int avail = bandR - bandL;
+    if (tw > avail) {
+        title = stageFitText(stageFaceR13, title, avail);
+        tw = stageTextWidth(stageFaceR13, title);
+        bw = tw;
+        if (tb.hasIcon() && lead == false) {
+            bw = iw + 8 + tw;
+        }
+    }
+    int cx = x + w / 2;
+    int bx = cx - bw / 2;
+    if (ax == 0) {
+        bx = x + 104;
+        if (lead) { bx = x + 12 + iw + 10; }
+    }
+    if (ax == 2) {
+        bx = tb.minBtnX() - 16 - bw;
+    }
+    // Never leave the band: a centered title that would reach into the
+    // reserved strip slides right to it, and a right-aligned one that would
+    // reach past the buttons slides left.
+    if (bx < bandL) { bx = bandL; }
+    if (bx + bw > bandR) { bx = bandR - bw; }
+    int iy = tb.iconY();
+    int titleBase = stageCenterBase(stageFaceR13, y, h);
+    if (tb.hasIcon()) {
+        int ix = bx;
+        if (lead) { ix = x + 12; }
+        stageEmitFill(ix, iy, iw, tb.iconSize(), tb.iconRadius(), tb.drawIconBg());
+        stageTextCentered(stageFaceB11, logo, ix + iw / 2, titleBase, themePack(tb.drawIconFg()));
+    }
+    int tx = bx;
+    if (tb.hasIcon() && lead == false) {
+        tx = bx + iw + 8;
+    }
+    stageEmitText(stageFaceR13, title, tx, titleBase, tb.drawTitle());
+    // Native-style caption buttons: no resting box, a hover fill across the
+    // full slot (red for close, with light ink), thin glyphs centered in each.
+    int aw = tb.actionW();
+    int ah = h - 1;
+    int gs = tb.actionGlyphSize();
+    int gh = gs / 2;
+    int hov = tb.hoveredAction();
+    int minX = tb.minBtnX();
+    int maxX = tb.maxBtnX();
+    int closeX = tb.closeBtnX();
+    if (hov == 0) { stageEmitFill(minX, y, aw, ah, 0, tb.drawActionHoverBg()); }
+    bool showMax = tb.maximizeShown();
+    if (hov == 1 && showMax) { stageEmitFill(maxX, y, aw, ah, 0, tb.drawActionHoverBg()); }
+    int actCol = themePack(tb.drawActionFg());
+    int closeCol = actCol;
+    if (hov == 2) {
+        stageEmitFill(closeX, y, aw, ah, 0, tb.drawCloseHoverBg());
+        closeCol = themePack(tb.drawCloseHoverFg());
+    }
+    int gy = y + ah / 2;
+    int minCx = minX + aw / 2;
+    stageFill(minCx - gh, gy, gs, 1, 0, actCol);
+    int maxCx = maxX + aw / 2;
+    int sqx = maxCx - gh;
+    int sqy = gy - gh;
+    if (showMax == false) {
+        // no maximize slot (dialog windows)
+    } else if (tb.maximized()) {
+        // Restore glyph: a front square plus the visible top and right edges
+        // of the one behind it.
+        int fs = gs - 2;
+        int fy = sqy + 2;
+        stageFill(sqx, fy, fs, 1, 0, actCol);
+        stageFill(sqx, fy + fs - 1, fs, 1, 0, actCol);
+        stageFill(sqx, fy, 1, fs, 0, actCol);
+        stageFill(sqx + fs - 1, fy, 1, fs, 0, actCol);
+        stageFill(sqx + 2, sqy, fs, 1, 0, actCol);
+        stageFill(sqx + fs + 1, sqy, 1, fs, 0, actCol);
+    } else {
+        stageFill(sqx, sqy, gs, 1, 0, actCol);
+        stageFill(sqx, sqy + gs - 1, gs, 1, 0, actCol);
+        stageFill(sqx, sqy, 1, gs, 0, actCol);
+        stageFill(sqx + gs - 1, sqy, 1, gs, 0, actCol);
+    }
+    int closeCx = closeX + aw / 2;
+    double dcx = closeCx;
+    double dcy = gy;
+    double dh = gh;
+    double doff = 0.35355339;
+    stageDiagBar(dcx - dh, dcy - dh, dcx + dh, dcy + dh, doff, 0.0 - doff, closeCol);
+    stageDiagBar(dcx - dh, dcy + dh, dcx + dh, dcy - dh, doff, doff, closeCol);
+}
+
+// ---- emission census: bounding proof that placed controls spread ----
+//
+// Stored coords stay absolute in page space (PlaceCard bakes card pos +
+// child offset into every descendant at placement time); the walk emits
+// them raw plus the scroll bias. This census mirrors the walk's
+// traversal (visible-only, hidden popups/tooltips and auto-hidden bars
+// skipped, member bars included) and reports the bounding box over all
+// emitted rects. Before the placement fix every card child sat at its
+// 0,0-built local (min/max clustered near 0,0); after the fix the box
+// spans the 1280x2656 page (x 50..1230, y 28..2592). Demos call
+// stageLogSpread(tag) once on first present; the line lands in the
+// capped-run log as non-overlap evidence.
+int[] stageCensusN = [0];
+int[] stageCensusMinX = [0];
+int[] stageCensusMaxX = [0];
+int[] stageCensusMinY = [0];
+int[] stageCensusMaxY = [0];
+
+void stageCensusReset() {
+    stageCensusN[0] = 0;
+    stageCensusMinX[0] = 0;
+    stageCensusMaxX[0] = 0;
+    stageCensusMinY[0] = 0;
+    stageCensusMaxY[0] = 0;
+}
+
+void stageCensusHit(int x, int y, int w, int h) {
+    if (w < 0) { w = 0; }
+    if (h < 0) { h = 0; }
+    if (stageCensusN[0] == 0) {
+        stageCensusMinX[0] = x;
+        stageCensusMaxX[0] = x + w;
+        stageCensusMinY[0] = y;
+        stageCensusMaxY[0] = y + h;
+    } else {
+        if (x < stageCensusMinX[0]) { stageCensusMinX[0] = x; }
+        if (x + w > stageCensusMaxX[0]) { stageCensusMaxX[0] = x + w; }
+        if (y < stageCensusMinY[0]) { stageCensusMinY[0] = y; }
+        if (y + h > stageCensusMaxY[0]) { stageCensusMaxY[0] = y + h; }
+    }
+    stageCensusN[0]++;
+    if (stageCensusN[0] <= 30) {
+        printline("census rect" + stageCensusN[0] + " " + x + "," + y + " " + w + "x" + h);
+    }
+}
+
+void stageCensusTailBars(Control c, int k) {
+    if (k == kindListView) {
+        ListView lvCen = c as ListView;
+        ScrollBar lbCen = lvCen.vScrollBar();
+        if (lbCen != null) { stageCensusTree(lbCen); }
+    }
+    if (k == kindCheckListView) {
+        CheckListView clCen = c as CheckListView;
+        ScrollBar cbCen = clCen.vScrollBar();
+        if (cbCen != null) { stageCensusTree(cbCen); }
+    }
+    if (k == kindTreeView) {
+        TreeView tvCen = c as TreeView;
+        ScrollBar tbCen = tvCen.vScrollBar();
+        if (tbCen != null) { stageCensusTree(tbCen); }
+    }
+    if (k == kindTable) {
+        Table tgCen = c as Table;
+        ScrollBar tvCenBar = tgCen.vScrollBar();
+        if (tvCenBar != null) { stageCensusTree(tvCenBar); }
+        ScrollBar thCenBar = tgCen.hScrollBar();
+        if (thCenBar != null) { stageCensusTree(thCenBar); }
+    }
+    if (k == kindTextArea) {
+        TextArea taCen = c as TextArea;
+        ScrollBar avCenBar = taCen.vScrollBar();
+        if (avCenBar != null) { stageCensusTree(avCenBar); }
+        ScrollBar ahCenBar = taCen.hScrollBar();
+        if (ahCenBar != null) { stageCensusTree(ahCenBar); }
+    }
+}
+
+void stageCensusViewKids(View v) {
+    if (v == null) { return; }
+    for (int i = 0; i < v.childCount(); i++) {
+        Control ch = v.childAt(i);
+        if (ch == null) { continue; }
+        stageCensusTree(ch);
+    }
+}
+
+void stageCensusTree(Control c) {
+    if (c == null) { return; }
+    if (c.visible() == false) { return; }
+    int k = c.controlKind();
+    if (k == kindPopup) {
+        Popup pCen = c as Popup;
+        if (pCen.shown() == false) { return; }
+    }
+    if (k == kindTooltip) {
+        Tooltip tCen = c as Tooltip;
+        if (tCen.tipVisible() == false) { return; }
+    }
+    if (k == kindScrollBar) {
+        ScrollBar sbCen = c as ScrollBar;
+        if (sbCen.thumbVisible() == false) { return; }
+    }
+    if (k == kindView) {
+        View vvCen = c as View;
+        stageCensusViewKids(vvCen);
+        ScrollBar vbCen = vvCen.vScrollBar();
+        if (vbCen != null) { stageCensusTree(vbCen); }
+        return;
+    }
+    stageCensusHit(c.x(), c.y(), c.width(), c.height());
+    if (k == kindColorPicker) {
+        ColorPicker cpCen = c as ColorPicker;
+        if (cpCen.isOpen() == true) {
+            stageCensusHit(cpCen.popupX(), cpCen.popupY(), cpCen.popupWidth(), cpCen.popupHeight());
+        }
+    }
+    if (k == kindDateTimePicker) {
+        DateTimePicker dtCen = c as DateTimePicker;
+        if (dtCen.isOpen() == true) {
+            stageCensusHit(dtCen.calX(), dtCen.calY(), dtCen.calWidth(), dtCen.calHeight());
+        }
+    }
+    for (int i = 0; i < c.childCount(); i++) {
+        Control ch = c.childAt(i);
+        if (ch == null) { continue; }
+        stageCensusTree(ch);
+    }
+    stageCensusTailBars(c, k);
+}
+
+public void stageLogSpread(string tag) {
+    stageCensusReset();
+    for (int i = 0; i < windowCount(); i++) {
+        Window w = windowAt(i);
+        if (w == null) { continue; }
+        View v = w.activeView();
+        if (v == null) { continue; }
+        stageCensusTree(v);
+    }
+    printline(tag + ": census controls=" + stageCensusN[0] + " x=[" + stageCensusMinX[0] + ".." + stageCensusMaxX[0] + "] y=[" + stageCensusMinY[0] + ".." + stageCensusMaxY[0] + "]");
+}
+
+// ---- paint audit (dump auditPaint semantics, sibling-scoped) ----
+//
+// The dump's auditPaint() counts every pairwise rect overlap in its flat
+// tables as a defect: controls must not overpaint each other wrongly. The
+// retained tree nests (children live inside parents; View children scroll
+// under one shared bias, which cancels in a pairwise test), so the rule
+// applies per sibling list: two visible siblings must never overlap.
+// Emitters keep the rule by construction (fills before strokes before text
+// per control, rings before bodies, fitted runs inside their insets).
+//
+// Skipped (they emit nothing): invisible subtrees, hidden popups/tooltips,
+// auto-hidden scroll bars, closed picker panels. Exempt (transient top
+// layer, painted last by construction): shown popups and tooltip bubbles,
+// whose rects float above the page. Open drop/picker panels are panel rects
+// of their field control, not sibling rects, so they never enter the test.
+// No allocs: index loops over childCount()/childAt() only.
+bool stageRectsOverlap(int ax, int ay, int aw, int ah, int bx, int by, int bw, int bh) {
+    if (ax + aw <= bx) { return false; }
+    if (bx + bw <= ax) { return false; }
+    if (ay + ah <= by) { return false; }
+    if (by + bh <= ay) { return false; }
+    return true;
+}
+
+bool stageAuditSkip(Control c, int k) {
+    if (c == null) { return true; }
+    if (c.visible() == false) { return true; }
+    if (k == kindPopup) {
+        Popup p = c as Popup;
+        if (p.shown() == false) { return true; }
+    }
+    if (k == kindTooltip) {
+        Tooltip t = c as Tooltip;
+        if (t.tipVisible() == false) { return true; }
+    }
+    if (k == kindScrollBar) {
+        ScrollBar sb = c as ScrollBar;
+        if (sb.thumbVisible() == false) { return true; }
+    }
+    return false;
+}
+
+bool stageAuditOverlay(int k) {
+    if (k == kindPopup) { return true; }
+    if (k == kindTooltip) { return true; }
+    return false;
+}
+
+int stageAuditKids(Control parent) {
+    int bad = 0;
+    int n = parent.childCount();
+    for (int i = 0; i < n; i++) {
+        Control a = parent.childAt(i);
+        if (a == null) { continue; }
+        int ka = a.controlKind();
+        if (stageAuditSkip(a, ka)) { continue; }
+        if (stageAuditOverlay(ka)) { continue; }
+        for (int j = 0; j < n; j++) {
+            if (j <= i) {
+            } else {
+                Control b2 = parent.childAt(j);
+                if (b2 == null) {
+                } else {
+                    int kb = b2.controlKind();
+                    if (stageAuditSkip(b2, kb)) {
+                    } else {
+                        if (stageAuditOverlay(kb)) {
+                        } else {
+                            if (stageRectsOverlap(a.x(), a.y(), a.width(), a.height(), b2.x(), b2.y(), b2.width(), b2.height())) {
+                                printline("paint overlap kind " + ka + " " + i + " vs kind " + kb + " " + j);
+                                bad++;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for (int i = 0; i < n; i++) {
+        Control ch = parent.childAt(i);
+        if (ch == null) { continue; }
+        int kc = ch.controlKind();
+        if (stageAuditSkip(ch, kc)) { continue; }
+        if (kc == kindView) {
+            View vv = ch as View;
+            bad = bad + stageAuditKids(vv);
+            ScrollBar vb = vv.vScrollBar();
+            if (vb != null) {
+                bad = bad + stageAuditKids(vb);
+            }
+        } else {
+            bad = bad + stageAuditKids(ch);
+        }
+    }
+    return bad;
+}
+
+public int stageAuditPaint() {
+    int bad = 0;
+    for (int i = 0; i < windowCount(); i++) {
+        Window w = windowAt(i);
+        if (w == null) { continue; }
+        View v = w.activeView();
+        if (v == null) { continue; }
+        bad = bad + stageAuditKids(v);
+    }
+    return bad;
+}
+
+// Horizontal offset of the top-level menu items: past the brand when the
+// menu chrome shows, else from the bar's left edge. Paint, the open
+// panel overlay and the pump's hit tests all use it, so they agree.
+int stageMenuShift(DropDownMenu dm) {
+    if (dm.chrome()) {
+        int brandW = stageTextWidth(stageFaceR14, "Silver");
+        return dm.x() + 15 + 16 + brandW + 22 - dm.topItemX(0);
+    }
+    return dm.x() + 6 + dm.topPadX() - dm.topItemX(0);
+}
+

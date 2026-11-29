@@ -1,0 +1,715 @@
+mod export gui;
+
+// extension.sr -- control extensions: how a sibling library adds its own
+// Control subclasses to gui.qs without forking any widget.
+//
+// The scene walk, the input pump, the styling bridge and the Ui builder
+// all dispatch on controlKind() (Silver has no virtual methods), so a
+// subclass from another bundle would otherwise draw nothing, take no
+// input, never lay out its parts and be unknown to EML. An extension
+// claims a range of kinds (EXTENSION_KIND_FIRST() and up; gui.qs itself
+// uses 1..31) and hands over void () hooks. gui.qs calls a hook with one
+// shared ExtensionContext filled in, and the hook reads what it needs
+// from extensionContext() (events are void ()-only, so the context is the
+// payload). Every hook is optional.
+//
+//   ControlExtension e = new ControlExtension(64, 95);
+//   e.onPaint((void () { myPaint(); }));          // fills, then texts
+//   e.onPointer((void () { myPointer(); }));      // hover/press/drag/...
+//   e.onLayout((void () { myLayout(); }));        // after styling sizes it
+//   e.onCreate((void () { myCreate(); }));        // EML element factory
+//   e.addProperty("row-height", false);           // EML attribute -> style
+//   registerControlExtension(e);
+//
+// Hooks and what the context carries:
+//   paint     target; paint*() draw through the staging emitters (phase-
+//             gated: the fill walk stages fills, the reverse text walk
+//             stages texts; paintingFills() tells which pass runs)
+//   pointer   target, phase (POINTER_*()), pointerX/pointerY in the
+//             target's coordinates, wheel delta (120 = one notch),
+//             releasedOver; set handled for WHEEL, cursor for CURSOR
+//   layout    target + resolved style, three times per styling pass:
+//             LAYOUT_MEASURE() right after its style applied and before
+//             its parent flows it (content-sized controls set their own
+//             height here when the style gives none), LAYOUT_BEFORE()
+//             once the target has its final rect and before its
+//             children style (place parts, offer defaults into the style:
+//             it is the one the children flow by), then LAYOUT_AFTER()
+//             once every descendant is styled (fit to content, restack);
+//             path (ending at the target) + sheet resolve per-item rules
+//             such as `Timeline .audio { ... }`; both may be null
+//   create    ui + node (unknown EML element); set result to a Control
+//   child     ui + parent (an extension control) + node; set handled when
+//             the hook consumed the child (item rows, wrappers)
+//   events    kind + event name (lower-case, "onlayerselect"); set
+//             handled when that kind has the event. Handlers bound by
+//             Ui.on() land in gui's binding table; the control fires them
+//             with fireExtensionEvent(this, "onlayerselect") (a void ()
+//             value cannot be read back out of a field, so gui keeps it)
+//   theme     text = Window Theme attribute; set handled when recognized
+//             (the hook installs its theme and base styles itself)
+//   clip      target; set handled and the child clip rect (content
+//             coords) in pointerX, pointerY (x, y), wheel, cursor (w, h):
+//             the target's children paint and take hits only inside it
+//
+// No natives, no region markers, no vk grants: pure dispatch.
+
+int EXTENSION_FIRST = 64;
+
+public int EXTENSION_KIND_FIRST() { return EXTENSION_FIRST; }
+
+public int POINTER_ENTER() { return 1; }
+public int POINTER_MOVE() { return 2; }
+public int POINTER_LEAVE() { return 3; }
+public int POINTER_PRESS() { return 4; }
+public int POINTER_DRAG() { return 5; }
+public int POINTER_RELEASE() { return 6; }
+public int POINTER_WHEEL() { return 7; }
+public int POINTER_CURSOR() { return 8; }
+
+public int LAYOUT_BEFORE() { return 1; }
+public int LAYOUT_AFTER() { return 2; }
+public int LAYOUT_MEASURE() { return 3; }
+
+
+class ExtensionContext {
+    public Control target;
+    public Style style;
+    public StylePath path;
+    public StyleSheet sheet;
+    public Ui ui;
+    public EmlNode node;
+    public Control parent;
+    public Control result;
+    public int kind;
+    public int phase;
+    public int pointerX;
+    public int pointerY;
+    public int wheel;
+    public int cursor;
+    public bool releasedOver;
+    public bool handled;
+    public string evt;
+    public string text;
+
+    construct() {
+        this.kind = 0;
+        this.phase = 0;
+        this.pointerX = 0;
+        this.pointerY = 0;
+        this.wheel = 0;
+        this.cursor = 0;
+        this.releasedOver = false;
+        this.handled = false;
+        this.evt = "";
+        this.text = "";
+    }
+
+    public void reset() {
+        this.target = null;
+        this.style = null;
+        this.path = null;
+        this.sheet = null;
+        this.ui = null;
+        this.node = null;
+        this.parent = null;
+        this.result = null;
+        this.kind = 0;
+        this.phase = 0;
+        this.pointerX = 0;
+        this.pointerY = 0;
+        this.wheel = 0;
+        this.cursor = 0;
+        this.releasedOver = false;
+        this.handled = false;
+        this.evt = "";
+        this.text = "";
+    }
+}
+
+class ControlExtension {
+    private int efirst;
+    private int elast;
+    private bool eopaque;
+    private string[] eprops;
+    private bool[] etextProps;
+    void () paintFn;
+    void () pointerFn;
+    void () layoutFn;
+    void () createFn;
+    void () childFn;
+    void () eventFn;
+    void () themeFn;
+    void () clipFn;
+    private bool hasClip;
+    private bool hasPaint;
+    private bool hasPointer;
+    private bool hasLayout;
+    private bool hasCreate;
+    private bool hasChild;
+    private bool hasEvent;
+    private bool hasTheme;
+
+    construct(int firstKind, int lastKind) {
+        if (firstKind < EXTENSION_FIRST) { firstKind = EXTENSION_FIRST; }
+        if (lastKind < firstKind) { lastKind = firstKind; }
+        this.efirst = firstKind;
+        this.elast = lastKind;
+        this.eopaque = true;
+        this.eprops = [];
+        this.etextProps = [];
+        this.paintFn = (void () { });
+        this.pointerFn = (void () { });
+        this.layoutFn = (void () { });
+        this.createFn = (void () { });
+        this.childFn = (void () { });
+        this.eventFn = (void () { });
+        this.themeFn = (void () { });
+        this.clipFn = (void () { });
+        this.hasClip = false;
+        this.hasPaint = false;
+        this.hasPointer = false;
+        this.hasLayout = false;
+        this.hasCreate = false;
+        this.hasChild = false;
+        this.hasEvent = false;
+        this.hasTheme = false;
+    }
+
+    public int firstKind() { return this.efirst; }
+
+    public int lastKind() { return this.elast; }
+
+    public bool owns(int kind) {
+        if (kind < this.efirst) { return false; }
+        if (kind > this.elast) { return false; }
+        return true;
+    }
+
+    // Opaque extension controls cover their whole rect, so text runs of
+    // lower controls under them are culled (the default). Clear it for
+    // controls that paint only part of their rect.
+    public bool opaque() { return this.eopaque; }
+
+    public void setOpaque(bool v) { this.eopaque = v; }
+
+    // An EML attribute name (kebab-case, e.g. "row-height") that becomes
+    // a style property instead of an unknown-attribute warning. Text
+    // properties keep their exact text (quoted into the style).
+    public void addProperty(string name, bool isText) {
+        this.eprops.push(ecssLower(name));
+        this.etextProps.push(isText);
+    }
+
+    public bool hasProperty(string name) {
+        for (int i = 0; i < this.eprops.length; i++) {
+            if (this.eprops[i] == name) { return true; }
+        }
+        return false;
+    }
+
+    public bool isTextProperty(string name) {
+        for (int i = 0; i < this.eprops.length; i++) {
+            if (this.eprops[i] == name) { return this.etextProps[i]; }
+        }
+        return false;
+    }
+
+    public void onPaint(void () h) { this.paintFn = h; this.hasPaint = true; }
+    public void onPointer(void () h) { this.pointerFn = h; this.hasPointer = true; }
+    public void onLayout(void () h) { this.layoutFn = h; this.hasLayout = true; }
+    public void onCreate(void () h) { this.createFn = h; this.hasCreate = true; }
+    public void onChild(void () h) { this.childFn = h; this.hasChild = true; }
+    public void onEvent(void () h) { this.eventFn = h; this.hasEvent = true; }
+    public void onTheme(void () h) { this.themeFn = h; this.hasTheme = true; }
+    public void onClip(void () h) { this.clipFn = h; this.hasClip = true; }
+
+    public bool paints() { return this.hasPaint; }
+    public bool takesPointer() { return this.hasPointer; }
+    public bool lays() { return this.hasLayout; }
+    public bool creates() { return this.hasCreate; }
+    public bool adopts() { return this.hasChild; }
+    public bool routes() { return this.hasEvent; }
+    public bool themes() { return this.hasTheme; }
+
+    public void runPaint() { if (this.hasPaint) { this.paintFn(); } }
+    public void runPointer() { if (this.hasPointer) { this.pointerFn(); } }
+    public void runLayout() { if (this.hasLayout) { this.layoutFn(); } }
+    public void runCreate() { if (this.hasCreate) { this.createFn(); } }
+    public void runChild() { if (this.hasChild) { this.childFn(); } }
+    public void runEvent() { if (this.hasEvent) { this.eventFn(); } }
+    public void runTheme() { if (this.hasTheme) { this.themeFn(); } }
+    public bool clips() { return this.hasClip; }
+    public void runClip() { if (this.hasClip) { this.clipFn(); } }
+}
+
+// One Ui.on() binding of an extension control event.
+class ExtensionBinding {
+    public Control target;
+    public string evt;
+    void () fn;
+
+    construct(Control target, string evt, void () h) {
+        this.target = target;
+        this.evt = evt;
+        this.fn = h;
+    }
+
+    public void rebind(void () h) { this.fn = h; }
+
+    public void invoke() { this.fn(); }
+}
+
+class ExtensionRegistry {
+    public ControlExtension[] all;
+    public ExtensionBinding[] binds;
+    public ExtensionContext ctx;
+    public string baseStyles;
+    public bool themePinned;
+
+    construct() {
+        this.all = [];
+        this.binds = [];
+        this.ctx = new ExtensionContext();
+        this.baseStyles = "";
+        this.themePinned = false;
+    }
+}
+
+ExtensionRegistry[] extensionSlot = [];
+
+ExtensionRegistry extensionRegistry() {
+    if (extensionSlot.length == 0) { extensionSlot.push(new ExtensionRegistry()); }
+    return extensionSlot[0];
+}
+
+public void registerControlExtension(ControlExtension e) {
+    if (e == null) { return; }
+    ExtensionRegistry reg = extensionRegistry();
+    for (int i = 0; i < reg.all.length; i++) {
+        if (reg.all[i] == e) { return; }
+    }
+    reg.all.push(e);
+}
+
+public int controlExtensionCount() {
+    ExtensionRegistry reg = extensionRegistry();
+    return reg.all.length;
+}
+
+public ExtensionContext extensionContext() {
+    ExtensionRegistry reg = extensionRegistry();
+    return reg.ctx;
+}
+
+public bool isExtensionKind(int kind) { return kind >= EXTENSION_FIRST; }
+
+public ControlExtension extensionFor(int kind) {
+    if (kind < EXTENSION_FIRST) { return null; }
+    if (extensionSlot.length == 0) { return null; }
+    ExtensionRegistry reg = extensionSlot[0];
+    for (int i = 0; i < reg.all.length; i++) {
+        ControlExtension e = reg.all[i];
+        if (e.owns(kind)) { return e; }
+    }
+    return null;
+}
+
+// ---- base styles + theme pin (library looks layered under app sheets) ----
+
+// Stylesheet text every Ui parses BEFORE its own StyleSheet, so a look
+// library's defaults (variables, per-type rules) sit under the app's rules.
+public void setBaseStyles(string ecssText) {
+    ExtensionRegistry reg = extensionRegistry();
+    reg.baseStyles = ecssText;
+}
+
+public string baseStyles() {
+    if (extensionSlot.length == 0) { return ""; }
+    ExtensionRegistry reg = extensionSlot[0];
+    return reg.baseStyles;
+}
+
+// setTheme() plus a pin: App keeps it instead of detecting the system
+// theme on its first frame.
+public void pinTheme(Theme t) {
+    if (t == null) { return; }
+    setTheme(t);
+    ExtensionRegistry reg = extensionRegistry();
+    reg.themePinned = true;
+}
+
+public bool themePinned() {
+    if (extensionSlot.length == 0) { return false; }
+    ExtensionRegistry reg = extensionSlot[0];
+    return reg.themePinned;
+}
+
+// ---- dispatch (called by the scene walk, pump, styling and Ui) ----
+
+public void extensionPaint(Control c) {
+    if (c == null) { return; }
+    ControlExtension e = extensionFor(c.controlKind());
+    if (e == null) { return; }
+    if (e.paints() == false) { return; }
+    ExtensionContext x = extensionContext();
+    x.reset();
+    x.target = c;
+    x.kind = c.controlKind();
+    e.runPaint();
+}
+
+public bool extensionOpaque(Control c) {
+    if (c == null) { return false; }
+    ControlExtension e = extensionFor(c.controlKind());
+    if (e == null) { return false; }
+    if (e.paints() == false) { return false; }
+    return e.opaque();
+}
+
+// Runs the clip hook; true when c clips its children (rect in context:
+// pointerX, pointerY, wheel = width, cursor = height; content coords).
+public bool extensionClip(Control c) {
+    if (c == null) { return false; }
+    ControlExtension e = extensionFor(c.controlKind());
+    if (e == null) { return false; }
+    if (e.clips() == false) { return false; }
+    ExtensionContext x = extensionContext();
+    x.reset();
+    x.target = c;
+    x.kind = c.controlKind();
+    e.runClip();
+    return x.handled;
+}
+
+public bool extensionTakesPointer(Control c) {
+    if (c == null) { return false; }
+    ControlExtension e = extensionFor(c.controlKind());
+    if (e == null) { return false; }
+    return e.takesPointer();
+}
+
+// Runs the pointer hook; returns the context's handled flag.
+public bool extensionPointer(Control c, int phase, int px, int py, int wheel, bool over) {
+    if (c == null) { return false; }
+    ControlExtension e = extensionFor(c.controlKind());
+    if (e == null) { return false; }
+    if (e.takesPointer() == false) { return false; }
+    ExtensionContext x = extensionContext();
+    x.reset();
+    x.target = c;
+    x.kind = c.controlKind();
+    x.phase = phase;
+    x.pointerX = px;
+    x.pointerY = py;
+    x.wheel = wheel;
+    x.releasedOver = over;
+    e.runPointer();
+    return x.handled;
+}
+
+public int extensionCursor(Control c) {
+    if (c == null) { return 0; }
+    ControlExtension e = extensionFor(c.controlKind());
+    if (e == null) { return 0; }
+    if (e.takesPointer() == false) { return 0; }
+    ExtensionContext x = extensionContext();
+    x.reset();
+    x.target = c;
+    x.kind = c.controlKind();
+    x.phase = POINTER_CURSOR();
+    e.runPointer();
+    return x.cursor;
+}
+
+public void extensionLayout(Control c, Style s, StylePath path, StyleSheet sheet) {
+    extensionLayoutPhase(c, s, path, sheet, 1);
+}
+
+public void extensionLayoutAfter(Control c, Style s, StylePath path, StyleSheet sheet) {
+    extensionLayoutPhase(c, s, path, sheet, 2);
+}
+
+public void extensionMeasure(Control c, Style s, StylePath path, StyleSheet sheet) {
+    extensionLayoutPhase(c, s, path, sheet, 3);
+}
+
+void extensionLayoutPhase(Control c, Style s, StylePath path, StyleSheet sheet, int phase) {
+    if (c == null) { return; }
+    ControlExtension e = extensionFor(c.controlKind());
+    if (e == null) { return; }
+    if (e.lays() == false) { return; }
+    ExtensionContext x = extensionContext();
+    x.reset();
+    x.target = c;
+    x.kind = c.controlKind();
+    x.phase = phase;
+    x.path = path;
+    x.sheet = sheet;
+    x.style = s;
+    if (x.style == null) { x.style = new Style(); }
+    e.runLayout();
+}
+
+public Control extensionCreate(Ui ui, EmlNode n) {
+    if (extensionSlot.length == 0) { return null; }
+    ExtensionRegistry reg = extensionSlot[0];
+    for (int i = 0; i < reg.all.length; i++) {
+        ControlExtension e = reg.all[i];
+        if (e.creates() == false) { continue; }
+        // A13: chained field access -- a local bound from reg.ctx copies
+        // the context on copy-on-bind compilers (v0.7.11); the hook fills
+        // the ORIGINAL through extensionContext(), so the result must be
+        // read from the original too.
+        reg.ctx.reset();
+        reg.ctx.ui = ui;
+        reg.ctx.node = n;
+        e.runCreate();
+        if (reg.ctx.result != null) { return reg.ctx.result; }
+    }
+    return null;
+}
+
+public bool extensionChild(Ui ui, Control parent, EmlNode n) {
+    if (parent == null) { return false; }
+    ControlExtension e = extensionFor(parent.controlKind());
+    if (e == null) { return false; }
+    if (e.adopts() == false) { return false; }
+    ExtensionContext x = extensionContext();
+    x.reset();
+    x.ui = ui;
+    x.parent = parent;
+    x.target = parent;
+    x.kind = parent.controlKind();
+    x.node = n;
+    e.runChild();
+    return x.handled;
+}
+
+public bool extensionSupports(int kind, string evt) {
+    ControlExtension e = extensionFor(kind);
+    if (e == null) { return false; }
+    if (e.routes() == false) { return false; }
+    ExtensionContext x = extensionContext();
+    x.reset();
+    x.kind = kind;
+    x.evt = evt;
+    e.runEvent();
+    return x.handled;
+}
+
+// Ui.on() for an extension control: one slot per (control, event), a
+// later binding replaces the earlier one (like every built-in onX).
+public void extensionAttach(Control c, string evt, void () h) {
+    if (c == null) { return; }
+    ExtensionRegistry reg = extensionRegistry();
+    for (int i = 0; i < reg.binds.length; i++) {
+        ExtensionBinding b = reg.binds[i];
+        if (b.target == c && b.evt == evt) {
+            b.rebind(h);
+            return;
+        }
+    }
+    reg.binds.push(new ExtensionBinding(c, evt, h));
+}
+
+// Called by an extension control when its event happens (after its own
+// code-set handler): runs the markup-bound handler, if any.
+public void fireExtensionEvent(Control c, string evt) {
+    if (c == null) { return; }
+    if (extensionSlot.length == 0) { return; }
+    ExtensionRegistry reg = extensionSlot[0];
+    for (int i = 0; i < reg.binds.length; i++) {
+        ExtensionBinding b = reg.binds[i];
+        if (b.target == c && b.evt == evt) { b.invoke(); }
+    }
+}
+
+// Drops every binding of c (extension destroy()).
+public void dropExtensionEvents(Control c) {
+    if (c == null) { return; }
+    if (extensionSlot.length == 0) { return; }
+    ExtensionRegistry reg = extensionSlot[0];
+    ExtensionBinding[] kept = [];
+    for (int i = 0; i < reg.binds.length; i++) {
+        ExtensionBinding b = reg.binds[i];
+        if (b.target == c) { continue; }
+        kept.push(b);
+    }
+    reg.binds = kept;
+}
+
+public bool extensionProperty(string p) {
+    if (extensionSlot.length == 0) { return false; }
+    ExtensionRegistry reg = extensionSlot[0];
+    for (int i = 0; i < reg.all.length; i++) {
+        ControlExtension e = reg.all[i];
+        if (e.hasProperty(p)) { return true; }
+    }
+    return false;
+}
+
+public bool extensionTextProperty(string p) {
+    if (extensionSlot.length == 0) { return false; }
+    ExtensionRegistry reg = extensionSlot[0];
+    for (int i = 0; i < reg.all.length; i++) {
+        ControlExtension e = reg.all[i];
+        if (e.hasProperty(p)) { return e.isTextProperty(p); }
+    }
+    return false;
+}
+
+public bool extensionTheme(string name) {
+    if (name == "") { return false; }
+    if (extensionSlot.length == 0) { return false; }
+    ExtensionRegistry reg = extensionSlot[0];
+    for (int i = 0; i < reg.all.length; i++) {
+        ControlExtension e = reg.all[i];
+        if (e.themes() == false) { continue; }
+        // A13: chained field access (the copy-on-bind rule, see above).
+        reg.ctx.reset();
+        reg.ctx.text = name;
+        e.runTheme();
+        if (reg.ctx.handled) { return true; }
+    }
+    return false;
+}
+
+// ---- paint primitives for extension paint hooks ----
+// Thin public wrappers over the staging emitters: scroll bias, view clip
+// and the fill/text phase gate all apply exactly as for built-in widgets.
+// Sizes pick the nearest loaded face (11 and 12 -> 12px, 13, 14, 18+ ->
+// 19px). Text never clips to a rect: fit it first (paintFitText).
+
+public bool paintingFills() { return stageEmitFills(); }
+
+int paintFace(int size) {
+    if (size <= 12) { return stageFaceR12; }
+    if (size == 13) { return stageFaceR13; }
+    if (size < 18) { return stageFaceR14; }
+    return stageFaceR19;
+}
+
+int paintBoldFace(int size) {
+    if (size <= 11) { return stageFaceB11; }
+    if (size <= 13) { return stageFaceB13; }
+    return stageFaceB14;
+}
+
+public void paintFill(int x, int y, int width, int height, Color fill) {
+    if (width <= 0 || height <= 0) { return; }
+    stageEmitFill(x, y, width, height, 0, fill);
+}
+
+public void paintRoundFill(int x, int y, int width, int height, int radius, Color fill) {
+    if (width <= 0 || height <= 0) { return; }
+    stageEmitFill(x, y, width, height, radius, fill);
+}
+
+// Fill plus a 1px outline in line (the outline is drawn over the fill).
+public void paintFrame(int x, int y, int width, int height, int radius, Color fill, Color line) {
+    if (width <= 0 || height <= 0) { return; }
+    stageEmitFrame(x, y, width, height, radius, fill, line);
+}
+
+// Outline only: four 1px edges, no fill (selection rings over content).
+public void paintOutline(int x, int y, int width, int height, Color line) {
+    if (width <= 0 || height <= 0) { return; }
+    stageEmitFill(x, y, width, 1, 0, line);
+    stageEmitFill(x, y + height - 1, width, 1, 0, line);
+    stageEmitFill(x, y, 1, height, 0, line);
+    stageEmitFill(x + width - 1, y, 1, height, 0, line);
+}
+
+public void paintTriangle(int ax, int ay, int bx, int by, int cx, int cy, Color fill) {
+    double dax = ax;
+    double day = ay;
+    double dbx = bx;
+    double dby = by;
+    double dcx = cx;
+    double dcy = cy;
+    stageTri(dax, day, dbx, dby, dcx, dcy, themePack(fill));
+}
+
+public int paintTextWidth(string s, int size) {
+    return stageTextWidth(paintFace(size), s);
+}
+
+public int paintBoldTextWidth(string s, int size) {
+    return stageTextWidth(paintBoldFace(size), s);
+}
+
+public string paintFitText(string s, int maxWidth, int size) {
+    if (maxWidth <= 0) { return ""; }
+    return stageFitText(paintFace(size), s, maxWidth);
+}
+
+// Text left-aligned at x, vertically centered in the (y, height) band.
+public void paintText(string s, int x, int y, int height, Color ink, int size) {
+    if (s == "") { return; }
+    if (stageEmitFills()) { return; }
+    int face = paintFace(size);
+    stageEmitText(face, s, x, stageCenterBase(face, y, height), ink);
+}
+
+public void paintBoldText(string s, int x, int y, int height, Color ink, int size) {
+    if (s == "") { return; }
+    if (stageEmitFills()) { return; }
+    int face = paintBoldFace(size);
+    stageEmitText(face, s, x, stageCenterBase(face, y, height), ink);
+}
+
+// Text centered in the (x, y, width, height) box.
+public void paintTextCentered(string s, int x, int y, int width, int height, Color ink, int size) {
+    if (s == "") { return; }
+    if (stageEmitFills()) { return; }
+    int face = paintFace(size);
+    stageTextCentered(face, s, x + width / 2, stageCenterBase(face, y, height), themePack(ink));
+}
+
+// Text whose right edge sits at rightX.
+public void paintTextRight(string s, int rightX, int y, int height, Color ink, int size) {
+    if (s == "") { return; }
+    if (stageEmitFills()) { return; }
+    int face = paintFace(size);
+    stageTextRight(face, s, rightX, stageCenterBase(face, y, height), themePack(ink));
+}
+
+// ---- code text (fixed-pitch faces) ----
+//
+// Two monospace faces: 14px (editor) and 12px (dense panels). Pick one with
+// paintCodeUse(size), then emit runs by byte range -- no substring per
+// token, so a code view repaints without allocating. Every glyph of a face
+// shares paintCodeAdvance(): column -> x is a multiplication.
+
+int[] PAINT_CODE_FACE = [8];
+
+public void paintCodeUse(int size) {
+    if (size <= 12) {
+        PAINT_CODE_FACE[0] = stageFaceCode12;
+        return;
+    }
+    PAINT_CODE_FACE[0] = stageFaceCode14;
+}
+
+public int paintCodeSize() { return stageFaceSize(PAINT_CODE_FACE[0]); }
+
+// Advance of one cell ("M"; a size-based estimate before fonts load).
+public int paintCodeAdvance() {
+    int face = PAINT_CODE_FACE[0];
+    int w = stageTextWidth(face, "M");
+    if (w <= 0) { return (stageFaceSize(face) * 55 + 50) / 100; }
+    return w;
+}
+
+public int paintCodeAscent() { return stageAscent(PAINT_CODE_FACE[0]); }
+
+public bool paintCodeReady() { return stageFaceReady(PAINT_CODE_FACE[0]); }
+
+// Bytes [off, off+len) of s with the glyph top at top.
+public void paintCodeRun(string s, int off, int len, int x, int top, Color ink) {
+    if (len <= 0) { return; }
+    if (stageEmitFills()) { return; }
+    int face = PAINT_CODE_FACE[0];
+    stageTextRange(face, s, off, len, x, top + stageAscent(face), themePack(ink));
+}

@@ -1,8 +1,8 @@
 mod export gui;
 
-// button.sr -- GuiButton: rounded, theme-driven push button.
+// button.sr -- Button: rounded, theme-driven push button.
 //
-// Depends ONLY on SPEC S6 foundations (Control, GuiColor, GuiTheme,
+// Depends ONLY on SPEC S6 foundations (Control, Color, Theme,
 // currentTheme()) plus the vulkan.qs shape emitters (drawRoundRectStroke,
 // drawRoundRectFill, stroke-text runs, drawLineSeg). No sibling
 // imports: the gui.qs bundle merges every src/*.sr flat. No #on regions,
@@ -26,23 +26,26 @@ mod export gui;
 // is danger fill + danger border + accent-ink (white) label. Hover lightens
 // the kind fill +4% toward full strength (brightness(1.04)) keeping the kind
 // border and label; pressed keeps the kind colors and shifts the label 1px
-// down (translateY(1px)); disabled keeps the kind fill/border with a textDim
-// label and fires no events; focused draws a second 2px accent outline ring
-// outside the body via cornerSeg. Kinds are additive state:
+// down (translateY(1px)); disabled blends the kind fill and rim 45% over the
+// card paper (surface) with a textDim label and fires no events
+// (GALLERY_SPEC 2.6: whole control at 45% opacity; fixed light sample
+// (244,245,246) is 45% surface-2 over surface white, documented here and
+// never a literal at the draw site); focused draws a second 2px accent
+// outline ring outside the body via cornerSeg. Kinds are additive state:
 // kind()/setKind("default"|"primary"|"danger") (unknown names are ignored),
 // defaulting to "default"; the constructor keeps its 120x32 behavior on the
-// default kind. Corners use cornerRadius() (the GUI_CORNER_RADIUS
+// default kind. Corners use cornerRadius() (the CORNER_RADIUS
 // default of 8 until overridden) and insets use padX()/padY() below
-// (16 horizontal / 7 vertical per gallery .btn padding) with GUI_FOCUS_WIDTH
-// for the focus ring; GUI_PADDING stays only as the narrow-button edge guard
+// (16 horizontal / 7 vertical per gallery .btn padding) with FOCUS_WIDTH
+// for the focus ring; PADDING stays only as the narrow-button edge guard
 // in paintOn.
 //
 // Gallery metrics (example/styles.css .btn lines 240-252, index.html lines
 // 197-212): 13.5px text, 7px vertical / 16px horizontal padding, radius 8,
-// minimum height 32. The 13.5px gallery text maps to GUI_FONT_SIZE 14 here
-// (nearest int pixel size). minHeight 32 covers 2 * padY (14) plus one
-// GUI_FONT_SIZE line (14) plus 4px line and border slop, matching the
-// gallery default. Construct stays 120x32: height 32 equals minHeight and
+// minimum height 35.5 (36 int: 2 * padY (14) plus one FONT_SIZE line (14)
+// plus 8px line and border slop, matching the gallery default). The 13.5px
+// gallery text maps to FONT_SIZE 14 here (nearest int pixel size).
+// Construct stays 120x36: height 36 is the 35.5 reference rounded up and
 // width 120 clears the minWidth of every short label, so defaults already
 // satisfy the gallery. setSize is the inherited Control one (clamps negatives
 // to zero, no minimum clamp here): minimums are advisory, callers query
@@ -51,13 +54,13 @@ mod export gui;
 // (gallery .btn.iconbtn compact 6px vertical / 10px horizontal); no icon
 // state lives here.
 //
-// Label placement: vertically centered via (bh - GUI_FONT_SIZE) / 2 and
+// Label placement: vertically centered via (bh - FONT_SIZE) / 2 and
 // horizontally centered via an approximate text width of
 // 0.6 * fontSize per char (textW = len * fontSize * 6 / 10), clamped to a
-// GUI_PADDING minimum inset so narrow buttons keep text off the edge. The
+// PADDING minimum inset so narrow buttons keep text off the edge. The
 // 0.6 factor is the average glyph advance for the 13.5-14px gallery body
 // face; contentWidth() exposes the same estimate so callers and paintOn()
-// agree, and contentHeight() exposes the GUI_FONT_SIZE line height.
+// agree, and contentHeight() exposes the FONT_SIZE line height.
 //
 // Memory safety: no buffers to over-allocate here; destroy() is an
 // unconditional teardown block (clears text, resets kind to "default",
@@ -67,7 +70,7 @@ mod export gui;
 // Style: nested ifs only (never else-if chains), no field-increment counters,
 // whole-string checks only, string length bound to locals before use.
 
-class GuiButton : Control {
+class Button : Control {
     string value;
     string bkind;
     void () clickCb;
@@ -75,14 +78,14 @@ class GuiButton : Control {
     bool hovered;
     bool pressed;
     bool focused;
-    GuiColor bg;
-    GuiColor fg;
-    GuiColor line;
-    GuiColor focus;
+    Color bg;
+    Color fg;
+    Color line;
+    Color focus;
     construct(string text) {
-        super(0, 0, 120, 32);
+        super(0, 0, 120, 36);
         this.setPosition(0, 0);
-        this.setSize(120, 32);
+        this.setSize(120, 36);
         this.value = text;
         this.bkind = "default";
         this.clickCb = (void () { });
@@ -90,6 +93,7 @@ class GuiButton : Control {
         this.hovered = false;
         this.pressed = false;
         this.focused = false;
+        this.setControlKind(kindButton);
         this.draw();
     }
     int padX() {
@@ -98,13 +102,16 @@ class GuiButton : Control {
     int padY() {
         return 7;
     }
+    int disabledOpacity() {
+        return 45;
+    }
     int minHeight() {
-        return 32;
+        return 36;
     }
     int minWidth() {
         string cur = this.value;
         int textLen = cur.length;
-        int fontSize = GUI_FONT_SIZE;
+        int fontSize = FONT_SIZE;
         int textW = textLen * fontSize * 6 / 10;
         int edge = this.padX() * 2;
         return textW + edge;
@@ -112,17 +119,19 @@ class GuiButton : Control {
     int contentWidth() {
         string cur = this.value;
         int textLen = cur.length;
-        int fontSize = GUI_FONT_SIZE;
+        int fontSize = FONT_SIZE;
         return textLen * fontSize * 6 / 10;
     }
     int contentHeight() {
-        return GUI_FONT_SIZE;
+        return FONT_SIZE;
     }
     string text() {
         return this.value;
     }
-    void setText(string t) {
-        this.value = t;
+    void setText(string newText) {
+        this.value = newText;
+        this.draw();
+        this.markDirty();
     }
     string kind() {
         return this.bkind;
@@ -138,43 +147,56 @@ class GuiButton : Control {
             this.bkind = "danger";
         }
         this.draw();
+        this.markDirty();
     }
     void onClick(void () handler) {
         this.clickCb = handler;
         this.hasClick = true;
+        this.markDirty();
     }
     void click() {
         if (this.enabled() == false) {
             return;
         }
+        if (this.visible() == false) {
+            return;
+        }
         if (this.hasClick == false) {
             return;
         }
-        this.clickCb();
+        if (this.clickCb != null) {
+            this.clickCb();
+        }
     }
     bool isHovered() {
         return this.hovered;
     }
     void setHovered(bool v) {
         this.hovered = v;
+        this.draw();
+        this.markDirty();
     }
     bool isPressed() {
         return this.pressed;
     }
     void setPressed(bool v) {
         this.pressed = v;
+        this.draw();
+        this.markDirty();
     }
     bool isFocused() {
         return this.focused;
     }
     void setFocused(bool v) {
         this.focused = v;
+        this.draw();
+        this.markDirty();
     }
     void draw() {
-        GuiTheme th = currentTheme();
-        GuiColor baseBg = th.surface2();
-        GuiColor baseFg = th.foreground();
-        GuiColor baseLine = th.border();
+        Theme th = currentTheme();
+        Color baseBg = th.surface2();
+        Color baseFg = th.foreground();
+        Color baseLine = th.border();
         if (this.bkind == "primary") {
             baseBg = th.accent();
             baseFg = th.accentInk();
@@ -186,22 +208,30 @@ class GuiButton : Control {
             baseLine = th.danger();
         }
         if (this.enabled() == false) {
-            this.bg = baseBg;
+            Color paper = th.surface();
+            int mix = this.disabledOpacity();
+            int rest = 100 - mix;
+            int dimR = (baseBg.r() * mix + paper.r() * rest) / 100;
+            int dimG = (baseBg.g() * mix + paper.g() * rest) / 100;
+            int dimB = (baseBg.b() * mix + paper.b() * rest) / 100;
+            this.bg = new Color(dimR, dimG, dimB, baseBg.a());
             this.fg = th.textDim();
-            this.line = baseLine;
+            int rimR = (baseLine.r() * mix + paper.r() * rest) / 100;
+            int rimG = (baseLine.g() * mix + paper.g() * rest) / 100;
+            int rimB = (baseLine.b() * mix + paper.b() * rest) / 100;
+            this.line = new Color(rimR, rimG, rimB, baseLine.a());
         } else {
             if (this.pressed == true) {
-                this.bg = baseBg;
+                this.bg = buttonShade(baseBg, -10);
                 this.fg = baseFg;
                 this.line = baseLine;
             } else {
                 if (this.hovered == true) {
-                    int hovR = baseBg.r() * 104 / 100;
-                    int hovG = baseBg.g() * 104 / 100;
-                    int hovB = baseBg.b() * 104 / 100;
-                    this.bg = new GuiColor(hovR, hovG, hovB, baseBg.a());
+                    // Hover must read on dark fills too: the old x1.04 moved a
+                    // #3e3e3e body by 2 levels (2026-10-27, Dynamo QA).
+                    this.bg = buttonShade(baseBg, 14);
                     this.fg = baseFg;
-                    this.line = baseLine;
+                    this.line = buttonShade(baseLine, 14);
                 } else {
                     this.bg = baseBg;
                     this.fg = baseFg;
@@ -211,16 +241,16 @@ class GuiButton : Control {
         }
         this.focus = th.accent();
     }
-    GuiColor drawBg() {
-        return this.bg;
+    Color drawBg() {
+        return this.styleBg(this.bg);
     }
-    GuiColor drawFg() {
-        return this.fg;
+    Color drawFg() {
+        return this.styleFg(this.fg);
     }
-    GuiColor drawLine() {
-        return this.line;
+    Color drawLine() {
+        return this.styleLine(this.line);
     }
-    GuiColor drawFocus() {
+    Color drawFocus() {
         return this.focus;
     }
 
@@ -261,11 +291,11 @@ class GuiButton : Control {
         // Approximate center: text width ~= len * 0.6 * fontSize per char.
         string cur = this.value;
         int textLen = cur.length;
-        int fontSize = GUI_FONT_SIZE;
+        int fontSize = FONT_SIZE;
         int textW = textLen * fontSize * 6 / 10;
         int tx = bx + (bw - textW) / 2;
-        if (tx < bx + GUI_PADDING) {
-            tx = bx + GUI_PADDING;
+        if (tx < bx + PADDING) {
+            tx = bx + PADDING;
         }
         int ty = by + (bh - fontSize) / 2;
         if (ty < by) {
@@ -277,10 +307,10 @@ class GuiButton : Control {
         // NOTEXT: vtx = drawText(staging, vtx, cur, tx, ty, 2, fbW, fbH, cap);
         if (this.focused == true) {
             if (this.enabled() == true) {
-                int fx = bx - GUI_FOCUS_WIDTH;
-                int fy = by - GUI_FOCUS_WIDTH;
-                int fw = bw + GUI_FOCUS_WIDTH * 2;
-                int fh = bh + GUI_FOCUS_WIDTH * 2;
+                int fx = bx - FOCUS_WIDTH;
+                int fy = by - FOCUS_WIDTH;
+                int fw = bw + FOCUS_WIDTH * 2;
+                int fh = bh + FOCUS_WIDTH * 2;
                 vtx = this.cornerSeg(staging, vtx, cap, fbW, fbH, fx, fy, fw, fh, this.cornerRadius());
             }
         }
@@ -296,4 +326,21 @@ class GuiButton : Control {
         this.focused = false;
         this.draw();
     }
+}
+
+// A state shade of c: pct > 0 moves it pct% toward white on dark colours
+// and toward black on light ones (so hover always shows); pct < 0 does the
+// opposite (pressed).
+Color buttonShade(Color c, int pct) {
+    int lum = (c.r() * 3 + c.g() * 6 + c.b()) / 10;
+    int p = pct;
+    if (lum >= 140) { p = 0 - pct; }
+    if (p >= 0) {
+        int r = c.r() + (255 - c.r()) * p / 100;
+        int g = c.g() + (255 - c.g()) * p / 100;
+        int b = c.b() + (255 - c.b()) * p / 100;
+        return new Color(r, g, b, c.a());
+    }
+    int k = 100 + p;
+    return new Color(c.r() * k / 100, c.g() * k / 100, c.b() * k / 100, c.a());
 }

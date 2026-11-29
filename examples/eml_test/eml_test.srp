@@ -1,0 +1,19 @@
+{
+    name: "eml_test",
+    version: "0.1.0",
+    description: "Headless EML plus ecss checks - markup parse, build, styling, layout and handler binding",
+    author: "Silver",
+    copyright: "Copyright 2026 Silver",
+    entry: "test.sr",
+    sources: [ "test.sr" ],
+    output: "build/eml_test.exe",
+    type: "console",
+    imports: [
+        "../../../vulkan-silver/build/vulkan.qs",
+        "../../../ecss/build/ecss.qs",
+        "../../build/gui.qs"
+    ],
+    nativeModules: [
+        { module: "vulkan1", windows: "vulkan-1.dll", linux: "libvulkan.so.1" }
+    ]
+}

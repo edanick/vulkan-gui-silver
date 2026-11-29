@@ -19,7 +19,7 @@ mod export gui;
 // through drawIconBg() plus drawIconFg() so headless checks stay exact.
 // This file declares NO natives and NO imports.
 //
-// Depends ONLY on SPEC S6 foundations (Control, GuiColor, GuiTheme,
+// Depends ONLY on SPEC S6 foundations (Control, Color, Theme,
 // currentTheme()) plus the vulkan.qs shape emitters (drawLineSeg,
 // drawRoundRectStroke, drawRoundRectFill, drawText). No sibling imports:
 // the gui.qs bundle merges every src file flat. No region markers, no
@@ -62,6 +62,11 @@ class TitleBar : Control {
     private string barTitle;
     private int barAlign;
     private string barIcon;
+    private bool iconLead;
+    private string iconLabel;
+    private int barInset;
+    private bool maxed;
+    private bool maxShown;
     void () minHandler;
     private bool hasMin;
     void () maxHandler;
@@ -69,25 +74,34 @@ class TitleBar : Control {
     void () closeHandler;
     private bool hasClosePress;
     private bool hovered;
-    GuiColor bg;
-    GuiColor fg;
-    GuiColor line;
-    GuiColor closeC;
-    GuiColor minC;
-    GuiColor maxC;
-    GuiColor iconBg;
-    GuiColor iconFg;
-    GuiColor titleC;
-    GuiColor actBg;
-    GuiColor actLine;
-    GuiColor actFg;
-    GuiColor focus;
+    private int hoverAct;
+    Color bg;
+    Color fg;
+    Color line;
+    Color closeC;
+    Color minC;
+    Color maxC;
+    Color iconBg;
+    Color iconFg;
+    Color titleC;
+    Color actBg;
+    Color actLine;
+    Color actFg;
+    Color actHover;
+    Color closeHoverBg;
+    Color closeHoverFg;
+    Color focus;
 
     construct(string title) {
         super(0, 0, 640, 38);
         this.barTitle = title;
         this.barAlign = 1;
         this.barIcon = "";
+        this.iconLead = false;
+        this.iconLabel = "";
+        this.barInset = 0;
+        this.maxed = false;
+        this.maxShown = true;
         this.minHandler = (void () { });
         this.hasMin = false;
         this.maxHandler = (void () { });
@@ -95,14 +109,29 @@ class TitleBar : Control {
         this.closeHandler = (void () { });
         this.hasClosePress = false;
         this.hovered = false;
+        this.hoverAct = -1;
+        this.setControlKind(kindTitleBar);
         this.draw();
     }
 
     public string title() { return this.barTitle; }
 
-    public void setTitle(string t) { this.barTitle = t; }
+    public void setTitle(string title) { this.barTitle = title; this.draw(); this.markDirty(); }
 
     public int titleAlign() { return this.barAlign; }
+
+    // The leading strip the title must stay clear of, measured from the bar's
+    // left edge: an app that draws its menus inside the title bar (a flat
+    // menu row) reserves that space, so the centered title never runs under
+    // the menu labels. 0 (the default) reserves nothing.
+    public int titleInset() { return this.barInset; }
+
+    public void setTitleInset(int px) {
+        if (px < 0) { px = 0; }
+        if (px == this.barInset) { return; }
+        this.barInset = px;
+        this.markDirty();
+    }
 
     public void setTitleAlign(int a) {
         if (a < 0) {
@@ -112,11 +141,45 @@ class TitleBar : Control {
             a = 1;
         }
         this.barAlign = a;
+        this.draw();
+        this.markDirty();
     }
 
     public string iconPath() { return this.barIcon; }
 
-    public void setIcon(string p) { this.barIcon = p; }
+    public void setIcon(string p) { this.barIcon = p; this.draw(); this.markDirty(); }
+
+    // Icon placement: false (default) keeps the icon beside the title as one
+    // aligned run; true pins it to the leading edge as an app logo and the
+    // title aligns on its own (centered by default).
+    public bool iconLeading() { return this.iconLead; }
+
+    public void setIconLeading(bool v) { this.iconLead = v; this.markDirty(); }
+
+    // Text inside the icon square (e.g. "VN"); empty = the title's initial.
+    public string iconText() { return this.iconLabel; }
+
+    public void setIconText(string t) { this.iconLabel = t; this.markDirty(); }
+
+    // Window maximized: set by the host from the OS window so the maximize
+    // button shows the restore glyph (two stacked squares) while it is on.
+    public bool maximized() { return this.maxed; }
+
+    // Dialog windows hide the maximize button (2026-10-27, Dynamo's New
+    // Project window): its slot disappears, minimize sits next to close.
+    public bool maximizeShown() { return this.maxShown; }
+
+    public void setMaximizeShown(bool v) {
+        if (v == this.maxShown) { return; }
+        this.maxShown = v;
+        this.markDirty();
+    }
+
+    public void setMaximized(bool v) {
+        if (v == this.maxed) { return; }
+        this.maxed = v;
+        this.markDirty();
+    }
 
     public void onMinimize(void () handler) {
         this.minHandler = handler;
@@ -139,6 +202,25 @@ class TitleBar : Control {
 
     public void setHovered(bool v) {
         this.hovered = v;
+        if (v == false) {
+            this.hoverAct = -1;
+        }
+        this.draw();
+        this.markDirty();
+    }
+
+    // Hovered caption button: 0 minimize, 1 maximize, 2 close, -1 none.
+    public int hoveredAction() {
+        return this.hoverAct;
+    }
+
+    public void setHoveredAction(int a) {
+        if (a < -1) { a = -1; }
+        if (a > 2) { a = -1; }
+        if (a == this.hoverAct) { return; }
+        this.hoverAct = a;
+        this.draw();
+        this.markDirty();
     }
 
     public bool hasIcon() {
@@ -149,6 +231,7 @@ class TitleBar : Control {
     }
 
     public string iconInitial() {
+        if (this.iconLabel != "") { return this.iconLabel; }
         string cur = this.barTitle;
         int n = cur.length;
         if (n <= 0) {
@@ -253,38 +336,48 @@ class TitleBar : Control {
         return cx;
     }
 
+    // Caption buttons follow native Windows 11: borderless slots the full bar
+    // height, flush to the trailing edge with no gaps, no resting box (only a
+    // hover fill), a thin glyph centered in each. Sized at the native 125%
+    // metrics (46px slots and 10px glyphs at 100%).
     public int actionRadius() {
-        return 7;
+        return 0;
     }
 
     public int actionGap() {
-        return 6;
+        return 0;
     }
 
     public int actionW() {
-        return 28;
+        return 58;
     }
 
     public int actionH() {
-        return 20;
+        return this.height();
     }
 
-    // Gallery action width by single-size name (example/styles.css
-    // .win-actions button padding 3px 9px at a 12px label: 28 wide sitting
-    // 20 tall); the height reads back through actionH().
     public int actionSize() {
-        return 28;
+        return 58;
+    }
+
+    public int actionGlyphSize() {
+        return 12;
     }
 
     public int actionY() {
-        return this.y() + this.height() / 2 - 10;
+        return this.y();
     }
 
     public int minBtnX() {
-        return this.x() + this.width() - 14 - 28 - 6 - 28 - 6 - 28;
+        int slots = 3;
+        if (this.maxShown == false) { slots = 2; }
+        return this.x() + this.width() - slots * this.actionW();
     }
 
+    // With the maximize button hidden its slot has no width: close follows
+    // minimize directly.
     public int maxBtnX() {
+        if (this.maxShown == false) { return this.minBtnX(); }
         return this.minBtnX() + this.actionW() + this.actionGap();
     }
 
@@ -292,8 +385,54 @@ class TitleBar : Control {
         return this.maxBtnX() + this.actionW() + this.actionGap();
     }
 
+    // Caption button under (px,py) in this control's coordinate space:
+    // 0 minimize, 1 maximize, 2 close, -1 none. Press, hover and the drag
+    // test all read this one rect set.
+    public int actionAt(int px, int py) {
+        int ay = this.actionY();
+        if (py < ay) { return -1; }
+        if (py >= ay + this.actionH()) { return -1; }
+        int aw = this.actionW();
+        int ax0 = this.minBtnX();
+        if (px >= ax0) {
+            if (px < ax0 + aw) { return 0; }
+        }
+        int ax1 = this.maxBtnX();
+        if (this.maxShown && px >= ax1) {
+            if (px < ax1 + aw) { return 1; }
+        }
+        int ax2 = this.closeBtnX();
+        if (px >= ax2) {
+            if (px < ax2 + aw) { return 2; }
+        }
+        return -1;
+    }
+
+    // True when (px,py) -- in this control's own coordinate space -- lands on
+    // the title-bar body and NOT on an action button: the region that should
+    // start a window drag. Uses the same rects the press dispatch
+    // (pumpTitlePress) routes to handlers, so a drag never starts on a
+    // clickable control. The macOS traffic-light exclusion is gone with the
+    // (now-commented-out) leading circles, so the whole leading body drags.
+    public bool isDragPoint(int px, int py) {
+        if (this.enabled() == false) { return false; }
+        if (this.visible() == false) { return false; }
+        if (px < this.x()) { return false; }
+        if (py < this.y()) { return false; }
+        if (px >= this.x() + this.width()) { return false; }
+        if (py >= this.y() + this.height()) { return false; }
+        // Traffic-light circles removed (no macOS support): no leading-edge
+        // exclusion. The body from the leading edge up to the action buttons
+        // is now a drag region.
+        if (this.actionAt(px, py) >= 0) { return false; }
+        return true;
+    }
+
     public void minimize() {
         if (this.enabled() == false) {
+            return;
+        }
+        if (this.visible() == false) {
             return;
         }
         if (this.hasMin == false) {
@@ -309,6 +448,12 @@ class TitleBar : Control {
         if (this.enabled() == false) {
             return;
         }
+        if (this.maxShown == false) {
+            return;
+        }
+        if (this.visible() == false) {
+            return;
+        }
         if (this.hasMax == false) {
             return;
         }
@@ -320,6 +465,9 @@ class TitleBar : Control {
 
     public void pressClose() {
         if (this.enabled() == false) {
+            return;
+        }
+        if (this.visible() == false) {
             return;
         }
         if (this.hasClosePress == false) {
@@ -336,19 +484,19 @@ class TitleBar : Control {
     }
 
     public void draw() {
-        GuiTheme th = currentTheme();
+        Theme th = currentTheme();
         this.bg = th.surface();
         this.line = th.border();
         this.focus = th.accent();
-        GuiColor baseTitle = th.foreground();
+        Color baseTitle = th.foreground();
         if (this.enabled() == false) {
             baseTitle = th.textDim();
         }
         this.fg = baseTitle;
         this.titleC = baseTitle;
-        GuiColor baseClose = th.danger();
-        GuiColor baseMin = th.warn();
-        GuiColor baseMax = th.ok();
+        Color baseClose = th.danger();
+        Color baseMin = th.warn();
+        Color baseMax = th.ok();
         if (this.enabled() == false) {
             this.closeC = th.textDim();
             this.minC = th.textDim();
@@ -358,15 +506,15 @@ class TitleBar : Control {
                 int cr = baseClose.r() * 105 / 100;
                 int cg = baseClose.g() * 105 / 100;
                 int cb = baseClose.b() * 105 / 100;
-                this.closeC = new GuiColor(cr, cg, cb, baseClose.a());
+                this.closeC = new Color(cr, cg, cb, baseClose.a());
                 int mr = baseMin.r() * 105 / 100;
                 int mg = baseMin.g() * 105 / 100;
                 int mb = baseMin.b() * 105 / 100;
-                this.minC = new GuiColor(mr, mg, mb, baseMin.a());
+                this.minC = new Color(mr, mg, mb, baseMin.a());
                 int xr = baseMax.r() * 105 / 100;
                 int xg = baseMax.g() * 105 / 100;
                 int xb = baseMax.b() * 105 / 100;
-                this.maxC = new GuiColor(xr, xg, xb, baseMax.a());
+                this.maxC = new Color(xr, xg, xb, baseMax.a());
             } else {
                 this.closeC = baseClose;
                 this.minC = baseMin;
@@ -384,68 +532,86 @@ class TitleBar : Control {
         if (this.enabled() == false) {
             this.actFg = th.textDim();
         } else {
-            if (this.hovered == true) {
-                this.actFg = th.foreground();
-            } else {
-                this.actFg = th.textDim();
-            }
+            this.actFg = th.foreground();
         }
+        // Native caption hover: a faint wash of the ink over the bar surface
+        // (about 10%), and the close button turns danger red with light ink.
+        Color sf = th.surface();
+        Color ink = th.foreground();
+        int hr = sf.r() + (ink.r() - sf.r()) * 10 / 100;
+        int hg = sf.g() + (ink.g() - sf.g()) * 10 / 100;
+        int hb = sf.b() + (ink.b() - sf.b()) * 10 / 100;
+        this.actHover = new Color(hr, hg, hb, sf.a());
+        this.closeHoverBg = th.danger();
+        this.closeHoverFg = th.accentInk();
     }
 
-    public GuiColor drawBg() {
-        return this.bg;
+    public Color drawBg() {
+        return this.styleBg(this.bg);
     }
 
-    public GuiColor drawFg() {
-        return this.fg;
+    public Color drawFg() {
+        return this.styleFg(this.fg);
     }
 
-    public GuiColor drawLine() {
-        return this.line;
+    public Color drawLine() {
+        return this.styleLine(this.line);
     }
 
-    public GuiColor drawClose() {
+    public Color drawClose() {
         return this.closeC;
     }
 
-    public GuiColor drawMin() {
+    public Color drawMin() {
         return this.minC;
     }
 
-    public GuiColor drawMax() {
+    public Color drawMax() {
         return this.maxC;
     }
 
-    public GuiColor drawIconBg() {
+    public Color drawIconBg() {
         return this.iconBg;
     }
 
-    public GuiColor drawIconFg() {
+    public Color drawIconFg() {
         return this.iconFg;
     }
 
-    public GuiColor drawTitle() {
+    public Color drawTitle() {
         return this.titleC;
     }
 
-    public GuiColor drawActionBg() {
+    public Color drawActionBg() {
         return this.actBg;
     }
 
-    public GuiColor drawActionLine() {
+    public Color drawActionLine() {
         return this.actLine;
     }
 
-    public GuiColor drawActionFg() {
+    public Color drawActionFg() {
         return this.actFg;
     }
 
-    public GuiColor drawFocus() {
+    public Color drawActionHoverBg() {
+        return this.actHover;
+    }
+
+    public Color drawCloseHoverBg() {
+        return this.closeHoverBg;
+    }
+
+    public Color drawCloseHoverFg() {
+        return this.closeHoverFg;
+    }
+
+    public Color drawFocus() {
         return this.focus;
     }
 
-    public GuiColor fillColor() {
-        GuiTheme look = currentTheme();
+    public Color fillColor() {
+        Theme look = currentTheme();
         return look.surface();
     }
 
@@ -521,6 +687,7 @@ class TitleBar : Control {
         this.barTitle = "";
         this.barAlign = 1;
         this.barIcon = "";
+        this.barInset = 0;
         this.minHandler = (void () { });
         this.hasMin = false;
         this.maxHandler = (void () { });
@@ -528,6 +695,7 @@ class TitleBar : Control {
         this.closeHandler = (void () { });
         this.hasClosePress = false;
         this.hovered = false;
+        this.hoverAct = -1;
         this.draw();
     }
 }

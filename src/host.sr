@@ -1,6 +1,6 @@
 mod export gui;
 
-// gallery_host.sr -- GalleryHost: the single DOM frame owner (internal).
+// host.sr -- GuiHost: the single DOM frame owner.
 //
 // Owner-directive mapping (C# sketch -> SPEC S6, names frozen by the
 // TEMPORARY block; no aliases added, mapping documented instead):
@@ -19,13 +19,13 @@ mod export gui;
 // are the only have/not-have paths (plus per-view append/remove). Look
 // ownership: toggleTheme()/setRadius()/alignTitle() mutate live look data
 // and dirty the tree. No drawing, no staging, no natives, no regions here;
-// the staging emitters (gallery_stage.sr) run under this host's dirty flag.
+// the staging emitters (stage.sr) run under this host's dirty flag.
 //
 // Memory safety: destroy() is one unconditional teardown block (quit, tear
 // down the window, destroy + drop every view, clear names, park the index),
 // null-safe and idempotent across partial setup and repeat calls.
 
-class GalleryHost {
+class GuiHost {
     private App hostApp;
     private Window hostWin;
     private View[] hostViews;
@@ -120,9 +120,6 @@ class GalleryHost {
     }
 
     // Swap the active tree by index (out-of-range swaps are silent no-ops).
-    // Also registers this host as the toolbar-press owner, so the chrome
-    // SegmentedStrip handlers (wired at build through the host slot) route
-    // here with no consumer code.
     public void showViewAt(int i) {
         if (this.hostDead) { return; }
         if (i < 0 || i >= this.hostViews.length) { return; }
@@ -139,7 +136,6 @@ class GalleryHost {
         }
         v.markDirty();
         this.syncTitle();
-        gallerySetToolbarHost(this);
     }
 
     // Title follows the active view (OLD unified setMainTitle/setSecTitle):
@@ -209,7 +205,7 @@ class GalleryHost {
 
     // Flip Dark <-> Light through live theme data, then dirty the tree.
     public void toggleTheme() {
-        if (galleryThemeDark()) {
+        if (themeIsDark()) {
             setTheme(themeLight());
         } else {
             setTheme(themeDark());
@@ -309,8 +305,7 @@ class GalleryHost {
             if (c == null) { continue; }
             if (c.controlKind() == kindSlider) {
                 if (n == index) {
-                    Slider s = c as Slider;
-                    return s;
+                    return (c as Slider);
                 }
                 n++;
             }
@@ -319,8 +314,7 @@ class GalleryHost {
                 if (d == null) { continue; }
                 if (d.controlKind() == kindSlider) {
                     if (n == index) {
-                        Slider t = d as Slider;
-                        return t;
+                        return (d as Slider);
                     }
                     n++;
                 }
@@ -584,11 +578,13 @@ public int pumpCursorKind(App app) {
     if (k == kindTextBox) { return 2; }
     if (k == kindTextArea) { return 2; }
     if (k == kindLabel) {
-        Label lab = c as Label;
-        if (lab.isLink() == true) { return 1; }
+        if ((c as Label).isLink() == true) { return 1; }
         return 0;
     }
-    if (k == kindTitleBar) { return 0; }
+    if (k == kindTitleBar) {
+        if ((c as TitleBar).hoveredAction() >= 0) { return 1; }
+        return 0;
+    }
     if (k == kindButton) { return 1; }
     if (k == kindCheckBox) { return 1; }
     if (k == kindRadioButton) { return 1; }
@@ -707,18 +703,48 @@ Control pumpHitOpenPanel(Control c, int px, int cy) {
     if (c.enabled() == false) { return null; }
     int k = c.controlKind();
     if (k == kindDropDownMenu) {
-        DropDownMenu dm = c as DropDownMenu;
-        int om = dm.openDropMenu();
+        int om = (c as DropDownMenu).openDropMenu();
         if (om >= 0) {
-            int mpx = dm.panelX(om);
-            int mpy = dm.panelY();
+            int mpx = (c as DropDownMenu).panelX(om);
+            int mpy = (c as DropDownMenu).panelY();
             if (px >= mpx) {
                 if (cy >= mpy) {
-                    if (px < mpx + dm.panelWidth()) {
-                        if (cy < mpy + dm.panelHeight(om)) { return c; }
+                    if (px < mpx + (c as DropDownMenu).panelWidth()) {
+                        if (cy < mpy + (c as DropDownMenu).panelHeight(om)) { return c; }
                     }
                 }
             }
+        }
+    }
+    if (k == kindDropDownSelector) {
+        if ((c as DropDownSelector).isOpen() == true) {
+            int dlx = (c as DropDownSelector).listX();
+            int dly = (c as DropDownSelector).listY();
+            if (px >= dlx) {
+                if (cy >= dly) {
+                    if (px < dlx + (c as DropDownSelector).listWidth()) {
+                        if (cy < dly + (c as DropDownSelector).listHeight()) { return c; }
+                    }
+                }
+            }
+        }
+    }
+    if (k == kindDateTimePicker) {
+        if ((c as DateTimePicker).isOpen() == true) {
+            int dcx = (c as DateTimePicker).calX();
+            int dcy = (c as DateTimePicker).calY();
+            if (px >= dcx) {
+                if (cy >= dcy) {
+                    if (px < dcx + (c as DateTimePicker).calWidth()) {
+                        if (cy < dcy + (c as DateTimePicker).calHeight()) { return c; }
+                    }
+                }
+            }
+        }
+    }
+    if (k == kindColorPicker) {
+        if ((c as ColorPicker).isOpen() == true) {
+            if ((c as ColorPicker).inPopup(px, cy) == true) { return c; }
         }
     }
     for (int i = c.childCount() - 1; i >= 0; i--) {
@@ -736,67 +762,62 @@ Control pumpHitSub(Control c, int px, int cy) {
     if (c.enabled() == false) { return null; }
     int k = c.controlKind();
     if (k == kindDropDownSelector) {
-        DropDownSelector dd = c as DropDownSelector;
-        if (dd.isOpen() == true) {
-            if (px >= dd.listX()) {
-                if (cy >= dd.listY()) {
-                    if (px < dd.listX() + dd.listWidth()) {
-                        if (cy < dd.listY() + dd.listHeight()) { return c; }
+        if ((c as DropDownSelector).isOpen() == true) {
+            if (px >= (c as DropDownSelector).listX()) {
+                if (cy >= (c as DropDownSelector).listY()) {
+                    if (px < (c as DropDownSelector).listX() + (c as DropDownSelector).listWidth()) {
+                        if (cy < (c as DropDownSelector).listY() + (c as DropDownSelector).listHeight()) { return c; }
                     }
                 }
             }
         }
     }
     if (k == kindDropDownMenu) {
-        DropDownMenu dm = c as DropDownMenu;
-        int om = dm.openDropMenu();
+        int om = (c as DropDownMenu).openDropMenu();
         if (om >= 0) {
-            int mpx = dm.panelX(om);
-            int mpy = dm.panelY();
+            int mpx = (c as DropDownMenu).panelX(om);
+            int mpy = (c as DropDownMenu).panelY();
             if (px >= mpx) {
                 // Gap bridge: claim from the bar bottom (not the panel
                 // top) so hover glides bar->gap->panel with no dead strip
                 // blinking the highlight mid-travel.
-                if (cy >= dm.y() + dm.height()) {
-                    if (px < mpx + dm.panelWidth()) {
-                        if (cy < mpy + dm.panelHeight(om)) { return c; }
+                if (cy >= (c as DropDownMenu).y() + (c as DropDownMenu).height()) {
+                    if (px < mpx + (c as DropDownMenu).panelWidth()) {
+                        if (cy < mpy + (c as DropDownMenu).panelHeight(om)) { return c; }
                     }
                 }
             }
         } else {
             // Same bridge while closed: the strip below the bar tracks top
             // hover instead of dropping it.
-            if (px >= dm.x()) {
-                if (cy >= dm.y() + dm.height()) {
-                    if (px < dm.x() + dm.width()) {
-                        if (cy < dm.y() + dm.height() + dm.panelGap()) { return c; }
+            if (px >= (c as DropDownMenu).x()) {
+                if (cy >= (c as DropDownMenu).y() + (c as DropDownMenu).height()) {
+                    if (px < (c as DropDownMenu).x() + (c as DropDownMenu).width()) {
+                        if (cy < (c as DropDownMenu).y() + (c as DropDownMenu).height() + (c as DropDownMenu).panelGap()) { return c; }
                     }
                 }
             }
         }
     }
     if (k == kindDateTimePicker) {
-        DateTimePicker dp = c as DateTimePicker;
-        if (dp.isOpen() == true) {
-            if (px >= dp.calX()) {
-                if (cy >= dp.calY()) {
-                    if (px < dp.calX() + dp.calWidth()) {
-                        if (cy < dp.calY() + dp.calHeight()) { return c; }
+        if ((c as DateTimePicker).isOpen() == true) {
+            if (px >= (c as DateTimePicker).calX()) {
+                if (cy >= (c as DateTimePicker).calY()) {
+                    if (px < (c as DateTimePicker).calX() + (c as DateTimePicker).calWidth()) {
+                        if (cy < (c as DateTimePicker).calY() + (c as DateTimePicker).calHeight()) { return c; }
                     }
                 }
             }
         }
     }
     if (k == kindColorPicker) {
-        ColorPicker cpp = c as ColorPicker;
-        if (cpp.isOpen() == true) {
-            if (cpp.inPopup(px, cy) == true) { return c; }
+        if ((c as ColorPicker).isOpen() == true) {
+            if ((c as ColorPicker).inPopup(px, cy) == true) { return c; }
         }
-        if (cpp.presetAt(px, cy) >= 0) { return c; }
+        if ((c as ColorPicker).presetAt(px, cy) >= 0) { return c; }
     }
     if (k == kindListView) {
-        ListView lvb = c as ListView;
-        ScrollBar lb = lvb.vScrollBar();
+        ScrollBar lb = (c as ListView).vScrollBar();
         if (lb != null) {
             if (lb.visible() == true) {
                 if (lb.enabled() == true) {
@@ -808,8 +829,7 @@ Control pumpHitSub(Control c, int px, int cy) {
         }
     }
     if (k == kindCheckListView) {
-        CheckListView clb = c as CheckListView;
-        ScrollBar cb = clb.vScrollBar();
+        ScrollBar cb = (c as CheckListView).vScrollBar();
         if (cb != null) {
             if (cb.visible() == true) {
                 if (cb.enabled() == true) {
@@ -821,8 +841,7 @@ Control pumpHitSub(Control c, int px, int cy) {
         }
     }
     if (k == kindTreeView) {
-        TreeView tvb = c as TreeView;
-        ScrollBar tb = tvb.vScrollBar();
+        ScrollBar tb = (c as TreeView).vScrollBar();
         if (tb != null) {
             if (tb.visible() == true) {
                 if (tb.enabled() == true) {
@@ -834,8 +853,7 @@ Control pumpHitSub(Control c, int px, int cy) {
         }
     }
     if (k == kindTable) {
-        Table tgb = c as Table;
-        ScrollBar tv = tgb.vScrollBar();
+        ScrollBar tv = (c as Table).vScrollBar();
         if (tv != null) {
             if (tv.visible() == true) {
                 if (tv.enabled() == true) {
@@ -845,7 +863,7 @@ Control pumpHitSub(Control c, int px, int cy) {
                 }
             }
         }
-        ScrollBar th = tgb.hScrollBar();
+        ScrollBar th = (c as Table).hScrollBar();
         if (th != null) {
             if (th.visible() == true) {
                 if (th.enabled() == true) {
@@ -857,8 +875,7 @@ Control pumpHitSub(Control c, int px, int cy) {
         }
     }
     if (k == kindTextArea) {
-        TextArea tab = c as TextArea;
-        ScrollBar av = tab.vScrollBar();
+        ScrollBar av = (c as TextArea).vScrollBar();
         if (av != null) {
             if (av.visible() == true) {
                 if (av.enabled() == true) {
@@ -868,7 +885,7 @@ Control pumpHitSub(Control c, int px, int cy) {
                 }
             }
         }
-        ScrollBar ah = tab.hScrollBar();
+        ScrollBar ah = (c as TextArea).hScrollBar();
         if (ah != null) {
             if (ah.visible() == true) {
                 if (ah.enabled() == true) {
@@ -894,8 +911,7 @@ Control pumpHitSub(Control c, int px, int cy) {
         }
     }
     if (k == kindScrollBar) {
-        ScrollBar sb = c as ScrollBar;
-        if (sb.thumbVisible() == false) { return null; }
+        if ((c as ScrollBar).thumbVisible() == false) { return null; }
         if (pumpInRect(c, px, cy) == true) { return c; }
         return null;
     }
@@ -972,8 +988,7 @@ Control pumpHitSub(Control c, int px, int cy) {
         return null;
     }
     if (k == kindLabel) {
-        Label labHit = c as Label;
-        if (labHit.isLink() == false) { return null; }
+        if ((c as Label).isLink() == false) { return null; }
         if (pumpInRect(c, px, cy) == true) { return c; }
         return null;
     }
@@ -1005,44 +1020,35 @@ bool pumpTreeHeld(Control c) {
     if (c == null) { return false; }
     int k = c.controlKind();
     if (k == kindSlider) {
-        Slider sl = c as Slider;
-        if (sl.dragging() == true) { return true; }
+        if ((c as Slider).dragging() == true) { return true; }
     }
     if (k == kindScrollBar) {
-        ScrollBar sb = c as ScrollBar;
-        if (sb.dragging() == true) { return true; }
+        if ((c as ScrollBar).dragging() == true) { return true; }
     }
     if (k == kindColorPicker) {
-        ColorPicker pk = c as ColorPicker;
-        if (pk.svDragging() == true) { return true; }
-        if (pk.hueDragging() == true) { return true; }
+        if ((c as ColorPicker).svDragging() == true) { return true; }
+        if ((c as ColorPicker).hueDragging() == true) { return true; }
     }
     if (k == kindListView) {
-        ListView lv = c as ListView;
-        if (pumpBarHeld(lv.vScrollBar()) == true) { return true; }
+        if (pumpBarHeld((c as ListView).vScrollBar()) == true) { return true; }
     }
     if (k == kindCheckListView) {
-        CheckListView cl = c as CheckListView;
-        if (pumpBarHeld(cl.vScrollBar()) == true) { return true; }
+        if (pumpBarHeld((c as CheckListView).vScrollBar()) == true) { return true; }
     }
     if (k == kindTreeView) {
-        TreeView tv = c as TreeView;
-        if (pumpBarHeld(tv.vScrollBar()) == true) { return true; }
+        if (pumpBarHeld((c as TreeView).vScrollBar()) == true) { return true; }
     }
     if (k == kindTable) {
-        Table tg = c as Table;
-        if (pumpBarHeld(tg.vScrollBar()) == true) { return true; }
-        if (pumpBarHeld(tg.hScrollBar()) == true) { return true; }
+        if (pumpBarHeld((c as Table).vScrollBar()) == true) { return true; }
+        if (pumpBarHeld((c as Table).hScrollBar()) == true) { return true; }
     }
     if (k == kindTextBox) {
-        TextBox heldBox = c as TextBox;
-        if (heldBox.selecting() == true) { return true; }
+        if ((c as TextBox).selecting() == true) { return true; }
     }
     if (k == kindTextArea) {
-        TextArea ta = c as TextArea;
-        if (ta.selecting() == true) { return true; }
-        if (pumpBarHeld(ta.vScrollBar()) == true) { return true; }
-        if (pumpBarHeld(ta.hScrollBar()) == true) { return true; }
+        if ((c as TextArea).selecting() == true) { return true; }
+        if (pumpBarHeld((c as TextArea).vScrollBar()) == true) { return true; }
+        if (pumpBarHeld((c as TextArea).hScrollBar()) == true) { return true; }
     }
     for (int i = 0; i < c.childCount(); i++) {
         if (pumpTreeHeld(c.childAt(i)) == true) { return true; }
@@ -1088,11 +1094,10 @@ public bool pumpHover(App app, int px, int py) {
     int cy = py + pumpBiasGet();
     if (hit != null) {
         if (hit.controlKind() == kindDropDownMenu) {
-            DropDownMenu hm = hit as DropDownMenu;
-            if (hm.trigger() == MENU_TRIGGER_HOVER()) {
-                int top = pumpMenuTopAt(hm, px);
+            if ((hit as DropDownMenu).trigger() == MENU_TRIGGER_HOVER()) {
+                int top = pumpMenuTopAt((hit as DropDownMenu), px);
                 if (top >= 0) {
-                    if (hm.openDropMenu() != top) { hm.pressMenu(top); }
+                    if ((hit as DropDownMenu).openDropMenu() != top) { (hit as DropDownMenu).pressMenu(top); }
                 }
             }
         }
@@ -1110,9 +1115,8 @@ public bool pumpHover(App app, int px, int py) {
     if (cur != null) {
         if (hit != cur) {
             if (cur.controlKind() == kindDropDownMenu) {
-                DropDownMenu pdm = cur as DropDownMenu;
-                if (pdm.trigger() == MENU_TRIGGER_HOVER()) {
-                    if (pdm.openDropMenu() >= 0) { pdm.closeMenu(); }
+                if ((cur as DropDownMenu).trigger() == MENU_TRIGGER_HOVER()) {
+                    if ((cur as DropDownMenu).openDropMenu() >= 0) { (cur as DropDownMenu).closeMenu(); }
                 }
             }
         }
@@ -1142,26 +1146,21 @@ void pumpClearHoverTree(Control c) {
     pumpClearHoverOne(c);
     int k = c.controlKind();
     if (k == kindListView) {
-        ListView lv = c as ListView;
-        pumpClearHoverOne(lv.vScrollBar());
+        pumpClearHoverOne((c as ListView).vScrollBar());
     }
     if (k == kindCheckListView) {
-        CheckListView cl = c as CheckListView;
-        pumpClearHoverOne(cl.vScrollBar());
+        pumpClearHoverOne((c as CheckListView).vScrollBar());
     }
     if (k == kindTreeView) {
-        TreeView tv = c as TreeView;
-        pumpClearHoverOne(tv.vScrollBar());
+        pumpClearHoverOne((c as TreeView).vScrollBar());
     }
     if (k == kindTable) {
-        Table tg = c as Table;
-        pumpClearHoverOne(tg.vScrollBar());
-        pumpClearHoverOne(tg.hScrollBar());
+        pumpClearHoverOne((c as Table).vScrollBar());
+        pumpClearHoverOne((c as Table).hScrollBar());
     }
     if (k == kindTextArea) {
-        TextArea ta = c as TextArea;
-        pumpClearHoverOne(ta.vScrollBar());
-        pumpClearHoverOne(ta.hScrollBar());
+        pumpClearHoverOne((c as TextArea).vScrollBar());
+        pumpClearHoverOne((c as TextArea).hScrollBar());
     }
     for (int i = 0; i < c.childCount(); i++) {
         pumpClearHoverTree(c.childAt(i));
@@ -1179,106 +1178,95 @@ void pumpClearHoverOne(Control c) {
         return;
     }
     if (k == kindButton) {
-        Button b = c as Button;
-        if (b.isHovered() == true) { b.setHovered(false); }
+        if ((c as Button).isHovered() == true) { (c as Button).setHovered(false); }
+        return;
+    }
+    if (k == kindTextBox) {
+        if ((c as TextBox).isHovered() == true) { (c as TextBox).setHovered(false); }
+        return;
+    }
+    if (k == kindTextArea) {
+        if ((c as TextArea).isHovered() == true) { (c as TextArea).setHovered(false); }
         return;
     }
     if (k == kindCheckBox) {
-        CheckBox cb = c as CheckBox;
-        if (cb.isHovered() == true) { cb.setHovered(false); }
+        if ((c as CheckBox).isHovered() == true) { (c as CheckBox).setHovered(false); }
         return;
     }
     if (k == kindRadioButton) {
-        RadioButton rb = c as RadioButton;
-        if (rb.isHovered() == true) { rb.setHovered(false); }
+        if ((c as RadioButton).isHovered() == true) { (c as RadioButton).setHovered(false); }
         return;
     }
     if (k == kindToggleSwitch) {
-        ToggleSwitch ts = c as ToggleSwitch;
-        if (ts.isHovered() == true) { ts.setHovered(false); }
+        if ((c as ToggleSwitch).isHovered() == true) { (c as ToggleSwitch).setHovered(false); }
         return;
     }
     if (k == kindSlider) {
-        Slider sl = c as Slider;
-        if (sl.isHovered() == true) { sl.setHovered(false); }
+        if ((c as Slider).isHovered() == true) { (c as Slider).setHovered(false); }
         return;
     }
     if (k == kindScrollBar) {
-        ScrollBar sb = c as ScrollBar;
-        if (sb.isHovered() == true) { sb.setHovered(false); }
+        if ((c as ScrollBar).isHovered() == true) { (c as ScrollBar).setHovered(false); }
         return;
     }
     if (k == kindClipboardCopy) {
-        ClipboardCopyControl cp = c as ClipboardCopyControl;
-        if (cp.isHovered() == true) { cp.setHovered(false); }
+        if ((c as ClipboardCopyControl).isHovered() == true) { (c as ClipboardCopyControl).setHovered(false); }
         return;
     }
     if (k == kindColorPicker) {
-        ColorPicker pk = c as ColorPicker;
-        if (pk.isHovered() == true) { pk.setHovered(false); }
-        if (pk.hoverIndex() != -1) { pk.setHoverCell(-1); }
+        if ((c as ColorPicker).isHovered() == true) { (c as ColorPicker).setHovered(false); }
+        if ((c as ColorPicker).hoverIndex() != -1) { (c as ColorPicker).setHoverCell(-1); }
         return;
     }
     if (k == kindDateTimePicker) {
-        DateTimePicker dp = c as DateTimePicker;
-        if (dp.isHovered() == true) { dp.setHovered(false); }
+        if ((c as DateTimePicker).isHovered() == true) { (c as DateTimePicker).setHovered(false); }
         return;
     }
     if (k == kindListView) {
-        ListView lv = c as ListView;
-        if (lv.hoverIndex() != -1) { lv.setHoverIndex(-1); }
+        if ((c as ListView).hoverIndex() != -1) { (c as ListView).setHoverIndex(-1); }
         return;
     }
     if (k == kindCheckListView) {
-        CheckListView cl = c as CheckListView;
-        if (cl.hoverIndex() != -1) { cl.setHoverIndex(-1); }
+        if ((c as CheckListView).hoverIndex() != -1) { (c as CheckListView).setHoverIndex(-1); }
         return;
     }
     if (k == kindTreeView) {
-        TreeView tv = c as TreeView;
-        if (tv.hoverIndex() != -1) { tv.setHoverIndex(-1); }
+        if ((c as TreeView).hoverIndex() != -1) { (c as TreeView).setHoverIndex(-1); }
         return;
     }
     if (k == kindTable) {
-        Table tg = c as Table;
         bool has = false;
-        if (tg.hoverRow() != -1) { has = true; }
-        if (tg.hoverColumn() != -1) { has = true; }
-        if (has == true) { tg.clearHover(); }
+        if ((c as Table).hoverRow() != -1) { has = true; }
+        if ((c as Table).hoverColumn() != -1) { has = true; }
+        if (has == true) { (c as Table).clearHover(); }
         return;
     }
     if (k == kindTabControl) {
-        TabControl tc = c as TabControl;
-        if (tc.hoverTab() != -1) { tc.setHoverTab(-1); }
+        if ((c as TabControl).hoverTab() != -1) { (c as TabControl).setHoverTab(-1); }
         return;
     }
     if (k == kindSegmentedStrip) {
-        SegmentedStrip sg = c as SegmentedStrip;
-        if (sg.hoverSegment() != -1) { sg.setHoverSegment(-1); }
+        if ((c as SegmentedStrip).hoverSegment() != -1) { (c as SegmentedStrip).setHoverSegment(-1); }
         return;
     }
     if (k == kindDropDownSelector) {
-        DropDownSelector dd = c as DropDownSelector;
-        if (dd.isHovered() == true) { dd.setHovered(false); }
-        if (dd.hoverIndex() != -1) { dd.setHoverIndex(-1); }
+        if ((c as DropDownSelector).isHovered() == true) { (c as DropDownSelector).setHovered(false); }
+        if ((c as DropDownSelector).hoverIndex() != -1) { (c as DropDownSelector).setHoverIndex(-1); }
         return;
     }
     if (k == kindDropDownMenu) {
-        DropDownMenu dm = c as DropDownMenu;
         bool mh = false;
-        if (dm.hoveredMenu() != -1) { mh = true; }
-        if (dm.hoveredItem() != -1) { mh = true; }
-        if (mh == true) { dm.clearHover(); }
+        if ((c as DropDownMenu).hoveredMenu() != -1) { mh = true; }
+        if ((c as DropDownMenu).hoveredItem() != -1) { mh = true; }
+        if (mh == true) { (c as DropDownMenu).clearHover(); }
         return;
     }
     if (k == kindLabel) {
-        Label labClear = c as Label;
-        if (labClear.isHovered() == true) { labClear.setHovered(false); }
+        if ((c as Label).isHovered() == true) { (c as Label).setHovered(false); }
         return;
     }
     if (k == kindTitleBar) {
-        TitleBar barClear = c as TitleBar;
-        if (barClear.isHovered() == true) { barClear.setHovered(false); }
+        TitleBar tbClear = c as TitleBar; if (tbClear != null && tbClear.isHovered() == true) { tbClear.setHovered(false); }
         return;
     }
 }
@@ -1293,148 +1281,137 @@ void pumpSetHoverCue(Control c, int px, int cy) {
         return;
     }
     if (k == kindButton) {
-        Button b = c as Button;
-        if (b.isHovered() == false) { b.setHovered(true); }
+        if ((c as Button).isHovered() == false) { (c as Button).setHovered(true); }
+        return;
+    }
+    if (k == kindTextBox) {
+        if ((c as TextBox).isHovered() == false) { (c as TextBox).setHovered(true); }
+        return;
+    }
+    if (k == kindTextArea) {
+        if ((c as TextArea).isHovered() == false) { (c as TextArea).setHovered(true); }
         return;
     }
     if (k == kindCheckBox) {
-        CheckBox cb = c as CheckBox;
-        if (cb.isHovered() == false) { cb.setHovered(true); }
+        if ((c as CheckBox).isHovered() == false) { (c as CheckBox).setHovered(true); }
         return;
     }
     if (k == kindRadioButton) {
-        RadioButton rb = c as RadioButton;
-        if (rb.isHovered() == false) { rb.setHovered(true); }
+        if ((c as RadioButton).isHovered() == false) { (c as RadioButton).setHovered(true); }
         return;
     }
     if (k == kindToggleSwitch) {
-        ToggleSwitch ts = c as ToggleSwitch;
-        if (ts.isHovered() == false) { ts.setHovered(true); }
+        if ((c as ToggleSwitch).isHovered() == false) { (c as ToggleSwitch).setHovered(true); }
         return;
     }
     if (k == kindSlider) {
-        Slider sl = c as Slider;
-        if (sl.isHovered() == false) { sl.setHovered(true); }
+        if ((c as Slider).isHovered() == false) { (c as Slider).setHovered(true); }
         return;
     }
     if (k == kindScrollBar) {
-        ScrollBar sb = c as ScrollBar;
-        if (sb.isHovered() == false) { sb.setHovered(true); }
+        if ((c as ScrollBar).isHovered() == false) { (c as ScrollBar).setHovered(true); }
         return;
     }
     if (k == kindClipboardCopy) {
-        ClipboardCopyControl cc = c as ClipboardCopyControl;
-        if (cc.isHovered() == false) { cc.setHovered(true); }
+        if ((c as ClipboardCopyControl).isHovered() == false) { (c as ClipboardCopyControl).setHovered(true); }
         return;
     }
     if (k == kindColorPicker) {
-        ColorPicker pk = c as ColorPicker;
-        if (pk.isHovered() == false) { pk.setHovered(true); }
-        int pre = pk.presetAt(px, cy);
-        if (pk.hoverIndex() != pre) { pk.setHoverCell(pre); }
+        if ((c as ColorPicker).isHovered() == false) { (c as ColorPicker).setHovered(true); }
+        int pre = (c as ColorPicker).presetAt(px, cy);
+        if ((c as ColorPicker).hoverIndex() != pre) { (c as ColorPicker).setHoverCell(pre); }
         return;
     }
     if (k == kindDateTimePicker) {
-        DateTimePicker dp = c as DateTimePicker;
-        if (dp.isHovered() == false) { dp.setHovered(true); }
+        if ((c as DateTimePicker).isHovered() == false) { (c as DateTimePicker).setHovered(true); }
         return;
     }
     if (k == kindListView) {
-        ListView lv = c as ListView;
-        int r = pumpListRowAt(lv, cy);
-        if (lv.hoverIndex() != r) { lv.setHoverIndex(r); }
+        int r = pumpListRowAt((c as ListView), cy);
+        if ((c as ListView).hoverIndex() != r) { (c as ListView).setHoverIndex(r); }
         return;
     }
     if (k == kindCheckListView) {
-        CheckListView cl = c as CheckListView;
-        int r2 = pumpCheckRowAt(cl, cy);
-        if (cl.hoverIndex() != r2) { cl.setHoverIndex(r2); }
+        int r2 = pumpCheckRowAt((c as CheckListView), cy);
+        if ((c as CheckListView).hoverIndex() != r2) { (c as CheckListView).setHoverIndex(r2); }
         return;
     }
     if (k == kindTreeView) {
-        TreeView tv = c as TreeView;
-        int r3 = pumpTreeRowAt(tv, cy);
-        if (tv.hoverIndex() != r3) { tv.setHoverIndex(r3); }
+        int r3 = pumpTreeRowAt((c as TreeView), cy);
+        if ((c as TreeView).hoverIndex() != r3) { (c as TreeView).setHoverIndex(r3); }
         return;
     }
     if (k == kindTable) {
-        Table tg = c as Table;
-        int rr = pumpTableRowAt(tg, cy);
-        int cc2 = pumpTableColAt(tg, px);
+        int rr = pumpTableRowAt((c as Table), cy);
+        int cc2 = pumpTableColAt((c as Table), px);
         if (rr < 0) { return; }
         if (cc2 < 0) { return; }
         bool same2 = false;
-        if (tg.hoverRow() == rr) {
-            if (tg.hoverColumn() == cc2) { same2 = true; }
+        if ((c as Table).hoverRow() == rr) {
+            if ((c as Table).hoverColumn() == cc2) { same2 = true; }
         }
-        if (same2 == false) { tg.setHoverCell(rr, cc2); }
+        if (same2 == false) { (c as Table).setHoverCell(rr, cc2); }
         return;
     }
     if (k == kindTabControl) {
-        TabControl tc = c as TabControl;
-        int ti = pumpTabAt(tc, px);
-        if (tc.hoverTab() != ti) { tc.setHoverTab(ti); }
+        int ti = pumpTabAt((c as TabControl), px);
+        if ((c as TabControl).hoverTab() != ti) { (c as TabControl).setHoverTab(ti); }
         return;
     }
     if (k == kindSegmentedStrip) {
-        SegmentedStrip sg = c as SegmentedStrip;
-        int si = pumpSegAt(sg, px);
-        if (sg.hoverSegment() != si) { sg.setHoverSegment(si); }
+        int si = pumpSegAt((c as SegmentedStrip), px);
+        if ((c as SegmentedStrip).hoverSegment() != si) { (c as SegmentedStrip).setHoverSegment(si); }
         return;
     }
     if (k == kindDropDownSelector) {
-        DropDownSelector dd = c as DropDownSelector;
-        if (dd.isHovered() == false) { dd.setHovered(true); }
-        if (dd.isOpen() == true) {
-            int o = pumpDdOptAt(dd, cy);
-            if (dd.hoverIndex() != o) { dd.setHoverIndex(o); }
+        if ((c as DropDownSelector).isHovered() == false) { (c as DropDownSelector).setHovered(true); }
+        if ((c as DropDownSelector).isOpen() == true) {
+            int o = pumpDdOptAt((c as DropDownSelector), cy);
+            if ((c as DropDownSelector).hoverIndex() != o) { (c as DropDownSelector).setHoverIndex(o); }
         }
         return;
     }
     if (k == kindDropDownMenu) {
-        DropDownMenu dm = c as DropDownMenu;
-        int om = dm.openDropMenu();
+        int om = (c as DropDownMenu).openDropMenu();
         if (om < 0) {
-            int t = pumpMenuTopAt(dm, px);
-            if (t != dm.hoveredMenu()) {
+            int t = pumpMenuTopAt((c as DropDownMenu), px);
+            if (t != (c as DropDownMenu).hoveredMenu()) {
                 if (t >= 0) {
-                    dm.setHoverMenu(t);
+                    (c as DropDownMenu).setHoverMenu(t);
                 } else {
-                    dm.clearHover();
+                    (c as DropDownMenu).clearHover();
                 }
             }
             return;
         }
-        int rk = pumpMenuRowAt(dm, om, cy);
+        int rk = pumpMenuRowAt((c as DropDownMenu), om, cy);
         if (rk >= 0) {
             bool mSame = false;
-            if (dm.hoveredMenu() == om) {
-                if (dm.hoveredItem() == rk) { mSame = true; }
+            if ((c as DropDownMenu).hoveredMenu() == om) {
+                if ((c as DropDownMenu).hoveredItem() == rk) { mSame = true; }
             }
-            if (mSame == false) { dm.setHover(om, rk); }
+            if (mSame == false) { (c as DropDownMenu).setHover(om, rk); }
             return;
         }
-        int t2 = pumpMenuTopAt(dm, px);
-        if (t2 != dm.hoveredMenu()) {
+        int t2 = pumpMenuTopAt((c as DropDownMenu), px);
+        if (t2 != (c as DropDownMenu).hoveredMenu()) {
             if (t2 >= 0) {
-                dm.setHoverMenu(t2);
+                (c as DropDownMenu).setHoverMenu(t2);
             } else {
-                dm.clearHover();
+                (c as DropDownMenu).clearHover();
             }
         } else {
-            if (dm.hoveredItem() != -1) { dm.setHoverMenu(t2); }
+            if ((c as DropDownMenu).hoveredItem() != -1) { (c as DropDownMenu).setHoverMenu(t2); }
         }
         return;
     }
     if (k == kindLabel) {
-        Label labCue = c as Label;
-        if (labCue.isHovered() == false) { labCue.setHovered(true); }
+        if ((c as Label).isHovered() == false) { (c as Label).setHovered(true); }
         return;
     }
     if (k == kindTitleBar) {
-        TitleBar barCue = c as TitleBar;
-        if (barCue.isHovered() == false) { barCue.setHovered(true); }
-        barCue.setHoveredAction(barCue.actionAt(px, cy));
+        TitleBar tbHov = c as TitleBar;
+        if (tbHov != null) { if (tbHov.isHovered() == false) { tbHov.setHovered(true); } tbHov.setHoveredAction(tbHov.actionAt(px, cy)); }
         return;
     }
 }
@@ -1462,29 +1439,24 @@ int pumpCaptureRank(Control c) {
     if (c.visible() == false) { return -1; }
     int k = c.controlKind();
     if (k == kindDropDownMenu) {
-        DropDownMenu dm = c as DropDownMenu;
-        if (dm.openDropMenu() >= 0) { return 0; }
+        if ((c as DropDownMenu).openDropMenu() >= 0) { return 0; }
         return -1;
     }
     if (k == kindDropDownSelector) {
-        DropDownSelector dd = c as DropDownSelector;
-        if (dd.isOpen() == true) { return 1; }
+        if ((c as DropDownSelector).isOpen() == true) { return 1; }
         return -1;
     }
     if (k == kindColorPicker) {
-        ColorPicker pk = c as ColorPicker;
-        if (pk.isOpen() == true) { return 2; }
+        if ((c as ColorPicker).isOpen() == true) { return 2; }
         return -1;
     }
     if (k == kindDateTimePicker) {
-        DateTimePicker dp = c as DateTimePicker;
-        if (dp.isOpen() == true) { return 3; }
+        if ((c as DateTimePicker).isOpen() == true) { return 3; }
         return -1;
     }
     if (k == kindPopup) {
-        Popup pp = c as Popup;
-        if (pp.shown() == false) { return -1; }
-        if (pp.modal() == true) { return 6; }
+        if ((c as Popup).shown() == false) { return -1; }
+        if ((c as Popup).modal() == true) { return 6; }
         return -1;
     }
     return -1;
@@ -1494,24 +1466,23 @@ bool pumpCaptureInside(Control c, int x, int y) {
     if (c == null) { return false; }
     int k = c.controlKind();
     if (k == kindDropDownMenu) {
-        DropDownMenu dm = c as DropDownMenu;
-        if (x >= dm.x()) {
-            if (y >= dm.y()) {
-                if (x < dm.x() + dm.width()) {
-                    if (y < dm.y() + dm.height()) { return true; }
+        if (x >= (c as DropDownMenu).x()) {
+            if (y >= (c as DropDownMenu).y()) {
+                if (x < (c as DropDownMenu).x() + (c as DropDownMenu).width()) {
+                    if (y < (c as DropDownMenu).y() + (c as DropDownMenu).height()) { return true; }
                 }
             }
         }
-        int om = dm.openDropMenu();
+        int om = (c as DropDownMenu).openDropMenu();
         if (om < 0) { return false; }
-        int nm = dm.menuCount();
+        int nm = (c as DropDownMenu).menuCount();
         if (om >= nm) { return false; }
-        int bx = dm.x();
-        int shift = galleryMenuShift(dm);
-        int px = dm.panelX(om) + shift;
-        int py = dm.panelY();
-        int pw = dm.panelWidth();
-        int ph = dm.panelHeight(om);
+        int bx = (c as DropDownMenu).x();
+        int shift = stageMenuShift((c as DropDownMenu));
+        int px = (c as DropDownMenu).panelX(om) + shift;
+        int py = (c as DropDownMenu).panelY();
+        int pw = (c as DropDownMenu).panelWidth();
+        int ph = (c as DropDownMenu).panelHeight(om);
         if (pw <= 0) { return false; }
         if (ph <= 0) { return false; }
         if (x >= px) {
@@ -1524,19 +1495,18 @@ bool pumpCaptureInside(Control c, int x, int y) {
         return false;
     }
     if (k == kindDropDownSelector) {
-        DropDownSelector dd = c as DropDownSelector;
-        if (x >= dd.x()) {
-            if (y >= dd.y()) {
-                if (x < dd.x() + dd.width()) {
-                    if (y < dd.y() + dd.height()) { return true; }
+        if (x >= (c as DropDownSelector).x()) {
+            if (y >= (c as DropDownSelector).y()) {
+                if (x < (c as DropDownSelector).x() + (c as DropDownSelector).width()) {
+                    if (y < (c as DropDownSelector).y() + (c as DropDownSelector).height()) { return true; }
                 }
             }
         }
-        if (dd.isOpen() == false) { return false; }
-        int lx = dd.listX();
-        int ly = dd.listY();
-        int lw = dd.listWidth();
-        int lh = dd.listHeight();
+        if ((c as DropDownSelector).isOpen() == false) { return false; }
+        int lx = (c as DropDownSelector).listX();
+        int ly = (c as DropDownSelector).listY();
+        int lw = (c as DropDownSelector).listWidth();
+        int lh = (c as DropDownSelector).listHeight();
         if (lw <= 0) { return false; }
         if (lh <= 0) { return false; }
         if (x >= lx) {
@@ -1549,10 +1519,9 @@ bool pumpCaptureInside(Control c, int x, int y) {
         return false;
     }
     if (k == kindColorPicker) {
-        ColorPicker pk = c as ColorPicker;
-        int tx = pk.triggerX();
-        int ty = pk.triggerY();
-        int ts = pk.triggerSize();
+        int tx = (c as ColorPicker).triggerX();
+        int ty = (c as ColorPicker).triggerY();
+        int ts = (c as ColorPicker).triggerSize();
         if (x >= tx) {
             if (y >= ty) {
                 if (x < tx + ts) {
@@ -1560,25 +1529,24 @@ bool pumpCaptureInside(Control c, int x, int y) {
                 }
             }
         }
-        if (pk.presetAt(x, y) >= 0) { return true; }
-        if (pk.isOpen() == false) { return false; }
-        if (pk.inPopup(x, y) == true) { return true; }
+        if ((c as ColorPicker).presetAt(x, y) >= 0) { return true; }
+        if ((c as ColorPicker).isOpen() == false) { return false; }
+        if ((c as ColorPicker).inPopup(x, y) == true) { return true; }
         return false;
     }
     if (k == kindDateTimePicker) {
-        DateTimePicker dp = c as DateTimePicker;
-        if (x >= dp.x()) {
-            if (y >= dp.y()) {
-                if (x < dp.x() + dp.width()) {
-                    if (y < dp.y() + dp.height()) { return true; }
+        if (x >= (c as DateTimePicker).x()) {
+            if (y >= (c as DateTimePicker).y()) {
+                if (x < (c as DateTimePicker).x() + (c as DateTimePicker).width()) {
+                    if (y < (c as DateTimePicker).y() + (c as DateTimePicker).height()) { return true; }
                 }
             }
         }
-        if (dp.isOpen() == false) { return false; }
-        int cx = dp.calX();
-        int cy = dp.calY();
-        int cw = dp.calWidth();
-        int ch = dp.calHeight();
+        if ((c as DateTimePicker).isOpen() == false) { return false; }
+        int cx = (c as DateTimePicker).calX();
+        int cy = (c as DateTimePicker).calY();
+        int cw = (c as DateTimePicker).calWidth();
+        int ch = (c as DateTimePicker).calHeight();
         if (cw <= 0) { return false; }
         if (ch <= 0) { return false; }
         if (x >= cx) {
@@ -1591,11 +1559,10 @@ bool pumpCaptureInside(Control c, int x, int y) {
         return false;
     }
     if (k == kindPopup) {
-        Popup pp = c as Popup;
-        if (x >= pp.x()) {
-            if (y >= pp.y()) {
-                if (x < pp.x() + pp.width()) {
-                    if (y < pp.y() + pp.height()) { return true; }
+        if (x >= (c as Popup).x()) {
+            if (y >= (c as Popup).y()) {
+                if (x < (c as Popup).x() + (c as Popup).width()) {
+                    if (y < (c as Popup).y() + (c as Popup).height()) { return true; }
                 }
             }
         }
@@ -1724,8 +1691,7 @@ public bool pumpPress(App app, int px, int py) {
                 pumpClearFocusAll();
                 pumpDownFlag[0] = 1;
                 pumpPressSet(null);
-                Popup p = cap as Popup;
-                pumpModalPress(p, px, qy);
+                pumpModalPress((cap as Popup), px, qy);
                 pumpClearHoverAll();
                 pumpHoverSet(cap);
                 return true;
@@ -1751,20 +1717,16 @@ public bool pumpPress(App app, int px, int py) {
         pumpDownFlag[0] = 1;
         pumpPressSet(null);
         if (k2 == kindDropDownMenu) {
-            DropDownMenu dm = cap as DropDownMenu;
-            dm.closeMenu();
+            (cap as DropDownMenu).closeMenu();
         }
         if (k2 == kindDropDownSelector) {
-            DropDownSelector dd = cap as DropDownSelector;
-            dd.closeList();
+            (cap as DropDownSelector).closeList();
         }
         if (k2 == kindColorPicker) {
-            ColorPicker pk = cap as ColorPicker;
-            pk.closePopup();
+            (cap as ColorPicker).closePopup();
         }
         if (k2 == kindDateTimePicker) {
-            DateTimePicker dp = cap as DateTimePicker;
-            dp.closeCalendar();
+            (cap as DateTimePicker).closeCalendar();
         }
         return true;
     }
@@ -1813,26 +1775,21 @@ void pumpClearFocusTree(Control c) {
     pumpClearFocusOne(c);
     int k = c.controlKind();
     if (k == kindListView) {
-        ListView lv = c as ListView;
-        pumpClearFocusOne(lv.vScrollBar());
+        pumpClearFocusOne((c as ListView).vScrollBar());
     }
     if (k == kindCheckListView) {
-        CheckListView cl = c as CheckListView;
-        pumpClearFocusOne(cl.vScrollBar());
+        pumpClearFocusOne((c as CheckListView).vScrollBar());
     }
     if (k == kindTreeView) {
-        TreeView tv = c as TreeView;
-        pumpClearFocusOne(tv.vScrollBar());
+        pumpClearFocusOne((c as TreeView).vScrollBar());
     }
     if (k == kindTable) {
-        Table tg = c as Table;
-        pumpClearFocusOne(tg.vScrollBar());
-        pumpClearFocusOne(tg.hScrollBar());
+        pumpClearFocusOne((c as Table).vScrollBar());
+        pumpClearFocusOne((c as Table).hScrollBar());
     }
     if (k == kindTextArea) {
-        TextArea ta = c as TextArea;
-        pumpClearFocusOne(ta.vScrollBar());
-        pumpClearFocusOne(ta.hScrollBar());
+        pumpClearFocusOne((c as TextArea).vScrollBar());
+        pumpClearFocusOne((c as TextArea).hScrollBar());
     }
     for (int i = 0; i < c.childCount(); i++) {
         pumpClearFocusTree(c.childAt(i));
@@ -1848,88 +1805,71 @@ void pumpClearFocusOne(Control c) {
     if (c == null) { return; }
     int k = c.controlKind();
     if (k == kindButton) {
-        Button b = c as Button;
-        if (b.isFocused() == true) { b.setFocused(false); }
+        if ((c as Button).isFocused() == true) { (c as Button).setFocused(false); }
         return;
     }
     if (k == kindTextBox) {
-        TextBox tb = c as TextBox;
-        if (tb.isFocused() == true) { tb.setFocused(false); }
+        if ((c as TextBox).isFocused() == true) { (c as TextBox).setFocused(false); }
         return;
     }
     if (k == kindTextArea) {
-        TextArea ta = c as TextArea;
-        if (ta.isFocused() == true) { ta.setFocused(false); }
+        if ((c as TextArea).isFocused() == true) { (c as TextArea).setFocused(false); }
         return;
     }
     if (k == kindCheckBox) {
-        CheckBox cb = c as CheckBox;
-        if (cb.isFocused() == true) { cb.setFocused(false); }
+        if ((c as CheckBox).isFocused() == true) { (c as CheckBox).setFocused(false); }
         return;
     }
     if (k == kindRadioButton) {
-        RadioButton rb = c as RadioButton;
-        if (rb.isFocused() == true) { rb.setFocused(false); }
+        if ((c as RadioButton).isFocused() == true) { (c as RadioButton).setFocused(false); }
         return;
     }
     if (k == kindToggleSwitch) {
-        ToggleSwitch ts = c as ToggleSwitch;
-        if (ts.isFocused() == true) { ts.setFocused(false); }
+        if ((c as ToggleSwitch).isFocused() == true) { (c as ToggleSwitch).setFocused(false); }
         return;
     }
     if (k == kindSlider) {
-        Slider sl = c as Slider;
-        if (sl.isFocused() == true) { sl.setFocused(false); }
+        if ((c as Slider).isFocused() == true) { (c as Slider).setFocused(false); }
         return;
     }
     if (k == kindScrollBar) {
-        ScrollBar sb = c as ScrollBar;
-        if (sb.isFocused() == true) { sb.setFocused(false); }
+        if ((c as ScrollBar).isFocused() == true) { (c as ScrollBar).setFocused(false); }
         return;
     }
     if (k == kindListView) {
-        ListView lv = c as ListView;
-        if (lv.isFocused() == true) { lv.setFocused(false); }
+        if ((c as ListView).isFocused() == true) { (c as ListView).setFocused(false); }
         return;
     }
     if (k == kindCheckListView) {
-        CheckListView cl = c as CheckListView;
-        if (cl.isFocused() == true) { cl.setFocused(false); }
+        if ((c as CheckListView).isFocused() == true) { (c as CheckListView).setFocused(false); }
         return;
     }
     if (k == kindTreeView) {
-        TreeView tv = c as TreeView;
-        if (tv.isFocused() == true) { tv.setFocused(false); }
+        if ((c as TreeView).isFocused() == true) { (c as TreeView).setFocused(false); }
         return;
     }
     if (k == kindTable) {
-        Table tg = c as Table;
-        if (tg.isFocused() == true) { tg.setFocused(false); }
+        if ((c as Table).isFocused() == true) { (c as Table).setFocused(false); }
         return;
     }
     if (k == kindTabControl) {
-        TabControl tc = c as TabControl;
-        if (tc.isFocused() == true) { tc.setFocused(false); }
+        if ((c as TabControl).isFocused() == true) { (c as TabControl).setFocused(false); }
         return;
     }
     if (k == kindSegmentedStrip) {
-        SegmentedStrip sg = c as SegmentedStrip;
-        if (sg.isFocused() == true) { sg.setFocused(false); }
+        if ((c as SegmentedStrip).isFocused() == true) { (c as SegmentedStrip).setFocused(false); }
         return;
     }
     if (k == kindColorPicker) {
-        ColorPicker pk = c as ColorPicker;
-        if (pk.isFocused() == true) { pk.setFocused(false); }
+        if ((c as ColorPicker).isFocused() == true) { (c as ColorPicker).setFocused(false); }
         return;
     }
     if (k == kindDateTimePicker) {
-        DateTimePicker dp = c as DateTimePicker;
-        if (dp.isFocused() == true) { dp.setFocused(false); }
+        if ((c as DateTimePicker).isFocused() == true) { (c as DateTimePicker).setFocused(false); }
         return;
     }
     if (k == kindClipboardCopy) {
-        ClipboardCopyControl cc = c as ClipboardCopyControl;
-        if (cc.isFocused() == true) { cc.setFocused(false); }
+        if ((c as ClipboardCopyControl).isFocused() == true) { (c as ClipboardCopyControl).setFocused(false); }
         return;
     }
 }
@@ -1938,90 +1878,73 @@ void pumpFocusOne(Control c) {
     if (c == null) { return; }
     int k = c.controlKind();
     if (k == kindTextBox) {
-        TextBox tb = c as TextBox;
-        tb.setFocused(true);
-        tb.setCaretIndex(1000000);
+        (c as TextBox).setFocused(true);
+        (c as TextBox).setCaretIndex(1000000);
         return;
     }
     if (k == kindTextArea) {
-        TextArea ta = c as TextArea;
-        ta.setFocused(true);
-        ta.setCaretIndex(1000000);
+        (c as TextArea).setFocused(true);
+        (c as TextArea).setCaretIndex(1000000);
         return;
     }
     if (k == kindButton) {
-        Button b = c as Button;
-        b.setFocused(true);
+        (c as Button).setFocused(true);
         return;
     }
     if (k == kindCheckBox) {
-        CheckBox cb = c as CheckBox;
-        cb.setFocused(true);
+        (c as CheckBox).setFocused(true);
         return;
     }
     if (k == kindRadioButton) {
-        RadioButton rb = c as RadioButton;
-        rb.setFocused(true);
+        (c as RadioButton).setFocused(true);
         return;
     }
     if (k == kindToggleSwitch) {
-        ToggleSwitch ts = c as ToggleSwitch;
-        ts.setFocused(true);
+        (c as ToggleSwitch).setFocused(true);
         return;
     }
     if (k == kindSlider) {
-        Slider sl = c as Slider;
-        sl.setFocused(true);
+        (c as Slider).setFocused(true);
         return;
     }
     if (k == kindScrollBar) {
-        ScrollBar sb = c as ScrollBar;
-        sb.setFocused(true);
+        (c as ScrollBar).setFocused(true);
         return;
     }
     if (k == kindListView) {
-        ListView lv = c as ListView;
-        lv.setFocused(true);
+        (c as ListView).setFocused(true);
         return;
     }
     if (k == kindCheckListView) {
-        CheckListView cl = c as CheckListView;
-        cl.setFocused(true);
+        (c as CheckListView).setFocused(true);
         return;
     }
     if (k == kindTreeView) {
-        TreeView tv = c as TreeView;
-        tv.setFocused(true);
+        (c as TreeView).setFocused(true);
         return;
     }
     if (k == kindTable) {
-        Table tg = c as Table;
-        tg.setFocused(true);
+        (c as Table).setFocused(true);
         return;
     }
     if (k == kindTabControl) {
-        TabControl tc = c as TabControl;
-        tc.setFocused(true);
+        (c as TabControl).setFocused(true);
         return;
     }
     if (k == kindSegmentedStrip) {
-        SegmentedStrip sg = c as SegmentedStrip;
-        sg.setFocused(true);
+        (c as SegmentedStrip).setFocused(true);
         return;
     }
     if (k == kindColorPicker) {
-        ColorPicker pk = c as ColorPicker;
-        pk.setFocused(true);
+        (c as ColorPicker).setFocused(true);
         return;
     }
     if (k == kindDateTimePicker) {
-        DateTimePicker dp = c as DateTimePicker;
-        dp.setFocused(true);
+        (c as DateTimePicker).setFocused(true);
         return;
     }
     if (k == kindClipboardCopy) {
-        ClipboardCopyControl cc = c as ClipboardCopyControl;
-        cc.setFocused(true);
+        (c as ClipboardCopyControl).setFocused(true);
         return;
     }
 }
@@ -2036,142 +1959,121 @@ void pumpPressOne(Control c, int px, int cy) {
         return;
     }
     if (k == kindButton) {
-        Button b = c as Button;
-        b.setPressed(true);
+        (c as Button).setPressed(true);
         return;
     }
     if (k == kindClipboardCopy) {
-        ClipboardCopyControl cc = c as ClipboardCopyControl;
-        cc.setPressed(true);
+        (c as ClipboardCopyControl).setPressed(true);
         return;
     }
     if (k == kindToggleSwitch) {
-        ToggleSwitch ts = c as ToggleSwitch;
-        ts.setPressed(true);
+        (c as ToggleSwitch).setPressed(true);
         return;
     }
     if (k == kindCheckBox) {
-        CheckBox cb = c as CheckBox;
-        bool cur = cb.checked();
-        if (cur == true) { cb.setChecked(false); }
-        if (cur == false) { cb.setChecked(true); }
+        bool cur = (c as CheckBox).checked();
+        if (cur == true) { (c as CheckBox).setChecked(false); }
+        if (cur == false) { (c as CheckBox).setChecked(true); }
         return;
     }
     if (k == kindRadioButton) {
-        RadioButton rb = c as RadioButton;
-        rb.setSelected(true);
+        (c as RadioButton).setSelected(true);
         return;
     }
     if (k == kindSlider) {
-        Slider sl = c as Slider;
-        sl.setDragging(true);
-        sl.pressAt(px);
+        (c as Slider).setDragging(true);
+        (c as Slider).pressAt(px);
         return;
     }
     if (k == kindScrollBar) {
-        ScrollBar sb = c as ScrollBar;
-        sb.setDragging(true);
-        if (sb.isVertical() == true) { sb.setFromPos(cy); }
-        if (sb.isVertical() == false) { sb.setFromPos(px); }
-        pumpSyncViewForBar(sb);
-        pumpSyncListForBar(sb);
+        (c as ScrollBar).setDragging(true);
+        if ((c as ScrollBar).isVertical() == true) { (c as ScrollBar).setFromPos(cy); }
+        if ((c as ScrollBar).isVertical() == false) { (c as ScrollBar).setFromPos(px); }
+        pumpSyncViewForBar((c as ScrollBar));
+        pumpSyncListForBar((c as ScrollBar));
         return;
     }
     if (k == kindListView) {
-        ListView lv = c as ListView;
-        int r = pumpListRowAt(lv, cy);
+        int r = pumpListRowAt((c as ListView), cy);
         if (r >= 0) {
-            lv.pressItem(r);
-            lv.setHoverIndex(r);
+            (c as ListView).pressItem(r);
+            (c as ListView).setHoverIndex(r);
         }
         return;
     }
     if (k == kindCheckListView) {
-        CheckListView cl = c as CheckListView;
-        int r2 = pumpCheckRowAt(cl, cy);
+        int r2 = pumpCheckRowAt((c as CheckListView), cy);
         if (r2 >= 0) {
-            cl.pressItem(r2);
-            cl.setHoverIndex(r2);
+            (c as CheckListView).pressItem(r2);
+            (c as CheckListView).setHoverIndex(r2);
         }
         return;
     }
     if (k == kindTreeView) {
-        TreeView tv = c as TreeView;
-        int r3 = pumpTreeRowAt(tv, cy);
+        int r3 = pumpTreeRowAt((c as TreeView), cy);
         if (r3 >= 0) {
-            tv.pressNode(r3);
-            tv.setHoverIndex(r3);
+            (c as TreeView).pressNode(r3);
+            (c as TreeView).setHoverIndex(r3);
         }
         return;
     }
     if (k == kindTable) {
-        Table tg = c as Table;
-        int rr = pumpTableRowAt(tg, cy);
-        int cc2 = pumpTableColAt(tg, px);
+        int rr = pumpTableRowAt((c as Table), cy);
+        int cc2 = pumpTableColAt((c as Table), px);
         if (rr >= 0) {
             if (cc2 >= 0) {
-                tg.pressCell(rr, cc2);
-                tg.setHoverCell(rr, cc2);
+                (c as Table).pressCell(rr, cc2);
+                (c as Table).setHoverCell(rr, cc2);
             }
         }
         return;
     }
     if (k == kindTabControl) {
-        TabControl tc = c as TabControl;
-        int ti = pumpTabAt(tc, px);
+        int ti = pumpTabAt((c as TabControl), px);
         if (ti >= 0) {
-            tc.setActiveTab(ti);
-            tc.setHoverTab(ti);
+            (c as TabControl).setActiveTab(ti);
+            (c as TabControl).setHoverTab(ti);
         }
         return;
     }
     if (k == kindSegmentedStrip) {
-        SegmentedStrip sg = c as SegmentedStrip;
-        int si = pumpSegAt(sg, px);
+        int si = pumpSegAt((c as SegmentedStrip), px);
         if (si >= 0) {
-            sg.setPressed(si);
-            sg.setHoverSegment(si);
+            (c as SegmentedStrip).setPressed(si);
+            (c as SegmentedStrip).setHoverSegment(si);
         }
         return;
     }
     if (k == kindDropDownSelector) {
-        DropDownSelector dd = c as DropDownSelector;
-        pumpDdPress(dd, px, cy);
+        pumpDdPress((c as DropDownSelector), px, cy);
         return;
     }
     if (k == kindDropDownMenu) {
-        DropDownMenu dm = c as DropDownMenu;
-        pumpMenuPress(dm, px, cy);
+        pumpMenuPress((c as DropDownMenu), px, cy);
         return;
     }
     if (k == kindColorPicker) {
-        ColorPicker pk = c as ColorPicker;
-        pumpColorPress(pk, px, cy);
+        pumpColorPress((c as ColorPicker), px, cy);
         return;
     }
     if (k == kindDateTimePicker) {
-        DateTimePicker dp = c as DateTimePicker;
-        pumpDatePress(dp, px, cy);
+        pumpDatePress((c as DateTimePicker), px, cy);
         return;
     }
     if (k == kindTextBox) {
-        TextBox pickBox = c as TextBox;
-        pickBox.beginSelect(pumpTextBoxIndexAt(pickBox, px));
+        (c as TextBox).beginSelect(pumpTextBoxIndexAt((c as TextBox), px));
         return;
     }
     if (k == kindTextArea) {
-        TextArea pickArea = c as TextArea;
-        pickArea.beginSelect(pumpTextAreaOffsetAt(pickArea, px, cy));
+        (c as TextArea).beginSelect(pumpTextAreaOffsetAt((c as TextArea), px, cy));
         return;
     }
     if (k == kindLabel) {
-        Label labPress = c as Label;
-        labPress.openLink();
+        (c as Label).openLink();
         return;
     }
     if (k == kindTitleBar) {
-        TitleBar barPress = c as TitleBar;
-        pumpTitlePress(barPress, px, cy);
+        TitleBar tbPrs = c as TitleBar; pumpTitlePress(tbPrs, px, cy);
         return;
     }
 }
@@ -2208,10 +2110,11 @@ public bool pumpTitleDragHit(App app, int px, int py) {
     Control hit = pumpHitAt(app, px, py);
     if (hit == null) { return false; }
     if (hit.controlKind() != kindTitleBar) { return false; }
-    TitleBar bar = hit as TitleBar;
-    if (bar == null) { return false; }
+    TitleBar tbDrag = hit as TitleBar;
+    if (tbDrag == null) { return false; }
     int cyy = py + pumpBiasGet();
-    return bar.isDragPoint(px, cyy);
+    if (tbDrag.isDragPoint(px, cyy)) { return true; }
+    return false;
 }
 
 // Release entry: end every held press visual and drag session; a click,
@@ -2272,94 +2175,81 @@ bool pumpReleaseTree(Control c, Control rel, int px, int cy) {
     bool fired = false;
     int k = c.controlKind();
     if (k == kindButton) {
-        Button b = c as Button;
-        if (b.isPressed() == true) {
-            b.setPressed(false);
+        if ((c as Button).isPressed() == true) {
+            (c as Button).setPressed(false);
             if (c == rel) {
-                b.click();
+                (c as Button).click();
                 fired = true;
             }
         }
     }
     if (k == kindClipboardCopy) {
-        ClipboardCopyControl cc = c as ClipboardCopyControl;
-        if (cc.isPressed() == true) {
-            cc.setPressed(false);
+        if ((c as ClipboardCopyControl).isPressed() == true) {
+            (c as ClipboardCopyControl).setPressed(false);
             if (c == rel) {
-                cc.copy();
+                (c as ClipboardCopyControl).copy();
                 // Stage into the app-wide text clipboard too, so the pump can
                 // flush the copy to the OS clipboard like a Ctrl+C.
-                if (cc.enabled() == true) { textClipStore(cc.lastCopy()); }
+                if ((c as ClipboardCopyControl).enabled() == true) { textClipStore((c as ClipboardCopyControl).lastCopy()); }
                 fired = true;
             }
         }
     }
     if (k == kindToggleSwitch) {
-        ToggleSwitch ts = c as ToggleSwitch;
-        if (ts.isPressed() == true) {
-            ts.setPressed(false);
+        if ((c as ToggleSwitch).isPressed() == true) {
+            (c as ToggleSwitch).setPressed(false);
             if (c == rel) {
-                bool cur = ts.on();
-                if (cur == true) { ts.setOn(false); }
-                if (cur == false) { ts.setOn(true); }
+                bool cur = (c as ToggleSwitch).on();
+                if (cur == true) { (c as ToggleSwitch).setOn(false); }
+                if (cur == false) { (c as ToggleSwitch).setOn(true); }
                 fired = true;
             }
         }
     }
     if (k == kindDropDownMenu) {
-        DropDownMenu dm = c as DropDownMenu;
-        if (dm.armedMenu() >= 0) {
-            int am = dm.armedMenu();
-            int ak = dm.armedItem();
-            dm.disarm();
+        if ((c as DropDownMenu).armedMenu() >= 0) {
+            int am = (c as DropDownMenu).armedMenu();
+            int ak = (c as DropDownMenu).armedItem();
+            (c as DropDownMenu).disarm();
             if (c == rel) {
-                int rk = pumpMenuRowAt(dm, am, cy);
+                int rk = pumpMenuRowAt((c as DropDownMenu), am, cy);
                 if (rk == ak) {
-                    dm.pressItem(am, ak);
+                    (c as DropDownMenu).pressItem(am, ak);
                     fired = true;
                 }
             }
         }
     }
     if (k == kindTextBox) {
-        TextBox relBox = c as TextBox;
-        if (relBox.selecting() == true) { relBox.endSelect(); }
+        if ((c as TextBox).selecting() == true) { (c as TextBox).endSelect(); }
     }
     if (k == kindSlider) {
-        Slider sl = c as Slider;
-        if (sl.dragging() == true) { sl.setDragging(false); }
+        if ((c as Slider).dragging() == true) { (c as Slider).setDragging(false); }
     }
     if (k == kindScrollBar) {
-        ScrollBar sb = c as ScrollBar;
-        if (sb.dragging() == true) { sb.setDragging(false); }
+        if ((c as ScrollBar).dragging() == true) { (c as ScrollBar).setDragging(false); }
     }
     if (k == kindColorPicker) {
-        ColorPicker pkr = c as ColorPicker;
-        if (pkr.svDragging() == true) { pkr.setSvDragging(false); }
-        if (pkr.hueDragging() == true) { pkr.setHueDragging(false); }
+        if ((c as ColorPicker).svDragging() == true) { (c as ColorPicker).setSvDragging(false); }
+        if ((c as ColorPicker).hueDragging() == true) { (c as ColorPicker).setHueDragging(false); }
     }
     if (k == kindListView) {
-        ListView lv = c as ListView;
-        if (pumpReleaseBar(lv.vScrollBar(), rel) == true) { fired = true; }
+        if (pumpReleaseBar((c as ListView).vScrollBar(), rel) == true) { fired = true; }
     }
     if (k == kindCheckListView) {
-        CheckListView cl = c as CheckListView;
-        if (pumpReleaseBar(cl.vScrollBar(), rel) == true) { fired = true; }
+        if (pumpReleaseBar((c as CheckListView).vScrollBar(), rel) == true) { fired = true; }
     }
     if (k == kindTreeView) {
-        TreeView tv = c as TreeView;
-        if (pumpReleaseBar(tv.vScrollBar(), rel) == true) { fired = true; }
+        if (pumpReleaseBar((c as TreeView).vScrollBar(), rel) == true) { fired = true; }
     }
     if (k == kindTable) {
-        Table tg = c as Table;
-        if (pumpReleaseBar(tg.vScrollBar(), rel) == true) { fired = true; }
-        if (pumpReleaseBar(tg.hScrollBar(), rel) == true) { fired = true; }
+        if (pumpReleaseBar((c as Table).vScrollBar(), rel) == true) { fired = true; }
+        if (pumpReleaseBar((c as Table).hScrollBar(), rel) == true) { fired = true; }
     }
     if (k == kindTextArea) {
-        TextArea relArea = c as TextArea;
-        if (relArea.selecting() == true) { relArea.endSelect(); }
-        if (pumpReleaseBar(relArea.vScrollBar(), rel) == true) { fired = true; }
-        if (pumpReleaseBar(relArea.hScrollBar(), rel) == true) { fired = true; }
+        if ((c as TextArea).selecting() == true) { (c as TextArea).endSelect(); }
+        if (pumpReleaseBar((c as TextArea).vScrollBar(), rel) == true) { fired = true; }
+        if (pumpReleaseBar((c as TextArea).hScrollBar(), rel) == true) { fired = true; }
     }
     for (int i = 0; i < c.childCount(); i++) {
         if (pumpReleaseTree(c.childAt(i), rel, px, cy) == true) { fired = true; }
@@ -2399,12 +2289,11 @@ public bool pumpDrag(App app, int px, int py) {
                 int hk = hov.controlKind();
                 int hcy = py + pumpBiasGet();
                 if (hk == kindTable) {
-                    Table tg = hov as Table;
-                    int rr = pumpTableRowAt(tg, hcy);
-                    int cc2 = pumpTableColAt(tg, px);
+                    int rr = pumpTableRowAt((hov as Table), hcy);
+                    int cc2 = pumpTableColAt((hov as Table), px);
                     if (rr >= 0) {
                         if (cc2 >= 0) {
-                            tg.pressCell(rr, cc2);
+                            (hov as Table).pressCell(rr, cc2);
                             moved = true;
                         }
                     }
@@ -2430,64 +2319,55 @@ bool pumpDragTree(Control c, int px, int cy) {
     bool moved = false;
     int k = c.controlKind();
     if (k == kindTextBox) {
-        TextBox dragBox = c as TextBox;
-        if (dragBox.selecting() == true) {
-            dragBox.extendSelect(pumpTextBoxIndexAt(dragBox, px));
+        if ((c as TextBox).selecting() == true) {
+            (c as TextBox).extendSelect(pumpTextBoxIndexAt((c as TextBox), px));
             moved = true;
         }
     }
     if (k == kindSlider) {
-        Slider sl = c as Slider;
-        if (sl.dragging() == true) {
-            if (sl.dual() == true) { sl.pressAt(px); }
-            if (sl.dual() == false) { sl.setFromX(px); }
+        if ((c as Slider).dragging() == true) {
+            if ((c as Slider).dual() == true) { (c as Slider).pressAt(px); }
+            if ((c as Slider).dual() == false) { (c as Slider).setFromX(px); }
             moved = true;
         }
     }
     if (k == kindScrollBar) {
-        ScrollBar sb = c as ScrollBar;
-        if (sb.dragging() == true) {
-            if (sb.isVertical() == true) { sb.setFromPos(cy); }
-            if (sb.isVertical() == false) { sb.setFromPos(px); }
+        if ((c as ScrollBar).dragging() == true) {
+            if ((c as ScrollBar).isVertical() == true) { (c as ScrollBar).setFromPos(cy); }
+            if ((c as ScrollBar).isVertical() == false) { (c as ScrollBar).setFromPos(px); }
             moved = true;
         }
     }
     if (k == kindColorPicker) {
-        ColorPicker pkd = c as ColorPicker;
-        if (pkd.svDragging() == true) {
-            pkd.setFromSv(px, cy);
+        if ((c as ColorPicker).svDragging() == true) {
+            (c as ColorPicker).setFromSv(px, cy);
             moved = true;
         }
-        if (pkd.hueDragging() == true) {
-            pkd.setFromHue(px);
+        if ((c as ColorPicker).hueDragging() == true) {
+            (c as ColorPicker).setFromHue(px);
             moved = true;
         }
     }
     if (k == kindListView) {
-        ListView lv = c as ListView;
-        if (pumpDragBar(lv.vScrollBar(), px, cy) == true) { moved = true; }
+        if (pumpDragBar((c as ListView).vScrollBar(), px, cy) == true) { moved = true; }
     }
     if (k == kindCheckListView) {
-        CheckListView cl = c as CheckListView;
-        if (pumpDragBar(cl.vScrollBar(), px, cy) == true) { moved = true; }
+        if (pumpDragBar((c as CheckListView).vScrollBar(), px, cy) == true) { moved = true; }
     }
     if (k == kindTreeView) {
-        TreeView tv = c as TreeView;
-        if (pumpDragBar(tv.vScrollBar(), px, cy) == true) { moved = true; }
+        if (pumpDragBar((c as TreeView).vScrollBar(), px, cy) == true) { moved = true; }
     }
     if (k == kindTable) {
-        Table tg = c as Table;
-        if (pumpDragBar(tg.vScrollBar(), px, cy) == true) { moved = true; }
-        if (pumpDragBar(tg.hScrollBar(), px, cy) == true) { moved = true; }
+        if (pumpDragBar((c as Table).vScrollBar(), px, cy) == true) { moved = true; }
+        if (pumpDragBar((c as Table).hScrollBar(), px, cy) == true) { moved = true; }
     }
     if (k == kindTextArea) {
-        TextArea dragArea = c as TextArea;
-        if (dragArea.selecting() == true) {
-            dragArea.extendSelect(pumpTextAreaOffsetAt(dragArea, px, cy));
+        if ((c as TextArea).selecting() == true) {
+            (c as TextArea).extendSelect(pumpTextAreaOffsetAt((c as TextArea), px, cy));
             moved = true;
         }
-        if (pumpDragBar(dragArea.vScrollBar(), px, cy) == true) { moved = true; }
-        if (pumpDragBar(dragArea.hScrollBar(), px, cy) == true) { moved = true; }
+        if (pumpDragBar((c as TextArea).vScrollBar(), px, cy) == true) { moved = true; }
+        if (pumpDragBar((c as TextArea).hScrollBar(), px, cy) == true) { moved = true; }
     }
     for (int i = 0; i < c.childCount(); i++) {
         if (pumpDragTree(c.childAt(i), px, cy) == true) { moved = true; }
@@ -2535,26 +2415,21 @@ Control pumpBarOwnerTree(Control c, ScrollBar sb) {
     if (sb == null) { return null; }
     int k = c.controlKind();
     if (k == kindListView) {
-        ListView lv = c as ListView;
-        if (lv.vScrollBar() == sb) { return c; }
+        if ((c as ListView).vScrollBar() == sb) { return c; }
     }
     if (k == kindCheckListView) {
-        CheckListView cl = c as CheckListView;
-        if (cl.vScrollBar() == sb) { return c; }
+        if ((c as CheckListView).vScrollBar() == sb) { return c; }
     }
     if (k == kindTreeView) {
-        TreeView tv = c as TreeView;
-        if (tv.vScrollBar() == sb) { return c; }
+        if ((c as TreeView).vScrollBar() == sb) { return c; }
     }
     if (k == kindTable) {
-        Table tg = c as Table;
-        if (tg.vScrollBar() == sb) { return c; }
-        if (tg.hScrollBar() == sb) { return c; }
+        if ((c as Table).vScrollBar() == sb) { return c; }
+        if ((c as Table).hScrollBar() == sb) { return c; }
     }
     if (k == kindTextArea) {
-        TextArea ta = c as TextArea;
-        if (ta.vScrollBar() == sb) { return c; }
-        if (ta.hScrollBar() == sb) { return c; }
+        if ((c as TextArea).vScrollBar() == sb) { return c; }
+        if ((c as TextArea).hScrollBar() == sb) { return c; }
     }
     for (int i = 0; i < c.childCount(); i++) {
         Control f = pumpBarOwnerTree(c.childAt(i), sb);
@@ -2581,40 +2456,35 @@ void pumpSyncListForBar(ScrollBar sb) {
     if (o == null) { return; }
     int k = o.controlKind();
     if (k == kindListView) {
-        ListView lv = o as ListView;
-        lv.setScrollTop(sb.value());
+        (o as ListView).setScrollTop(sb.value());
         return;
     }
     if (k == kindCheckListView) {
-        CheckListView cl = o as CheckListView;
-        cl.setScrollTop(sb.value());
+        (o as CheckListView).setScrollTop(sb.value());
         return;
     }
     if (k == kindTreeView) {
-        TreeView tv = o as TreeView;
-        tv.setScrollTop(sb.value());
+        (o as TreeView).setScrollTop(sb.value());
         return;
     }
     if (k == kindTable) {
-        Table tg = o as Table;
-        if (tg.vScrollBar() == sb) {
-            tg.setScrollTop(sb.value());
+        if ((o as Table).vScrollBar() == sb) {
+            (o as Table).setScrollTop(sb.value());
             return;
         }
-        if (tg.hScrollBar() == sb) {
-            tg.setScrollLeft(sb.value());
+        if ((o as Table).hScrollBar() == sb) {
+            (o as Table).setScrollLeft(sb.value());
             return;
         }
         return;
     }
     if (k == kindTextArea) {
-        TextArea ta = o as TextArea;
-        if (ta.vScrollBar() == sb) {
-            ta.scrollToLine(sb.value());
+        if ((o as TextArea).vScrollBar() == sb) {
+            (o as TextArea).scrollToLine(sb.value());
             return;
         }
-        if (ta.hScrollBar() == sb) {
-            ta.setScrollLeft(sb.value());
+        if ((o as TextArea).hScrollBar() == sb) {
+            (o as TextArea).setScrollLeft(sb.value());
             return;
         }
         return;
@@ -2889,15 +2759,15 @@ int pumpTextBoxIndexAt(TextBox t, int px) {
     if (t == null) { return 0; }
     string shown = t.displayText();
     int maxW = t.width() - t.padX() * 2;
-    shown = galleryFitText(galleryFaceR13, shown, maxW);
+    shown = stageFitText(stageFaceR13, shown, maxW);
     int n = t.text().length;
     int rel = px - t.fieldTextX();
     if (rel <= 0) { return 0; }
-    int full = galleryRangeWidth(galleryFaceR13, shown, 0, shown.length);
+    int full = stageRangeWidth(stageFaceR13, shown, 0, shown.length);
     if (rel >= full) { return n; }
     int sn = shown.length;
     for (int i = 1; i <= sn; i++) {
-        int w = galleryRangeWidth(galleryFaceR13, shown, 0, i);
+        int w = stageRangeWidth(stageFaceR13, shown, 0, i);
         if (w >= rel) {
             if (i > n) { return n; }
             return i;
@@ -2925,16 +2795,16 @@ int pumpTextAreaOffsetAt(TextArea t, int px, int cy) {
     if (line >= total) { line = total - 1; }
     string raw = t.lineAt(line);
     int maxW = t.width() - t.padX() * 2;
-    string shown = galleryFitText(galleryFaceR13, raw, maxW);
+    string shown = stageFitText(stageFaceR13, raw, maxW);
     int L = raw.length;
     int base = t.lineStartAt(line);
     int off = px - (t.x() + t.padX());
     if (off <= 0) { return base; }
-    int full = galleryRangeWidth(galleryFaceR13, shown, 0, shown.length);
+    int full = stageRangeWidth(stageFaceR13, shown, 0, shown.length);
     if (off >= full) { return base + L; }
     int sn = shown.length;
     for (int i = 1; i <= sn; i++) {
-        int w = galleryRangeWidth(galleryFaceR13, shown, 0, i);
+        int w = stageRangeWidth(stageFaceR13, shown, 0, i);
         if (w >= off) {
             if (i > L) { return base + L; }
             return base + i;
@@ -3017,7 +2887,7 @@ void pumpDdPress(DropDownSelector dd, int px, int cy) {
 int pumpMenuTopAt(DropDownMenu dm, int px) {
     if (dm == null) { return -1; }
     int n = dm.menuCount();
-    int shift = galleryMenuShift(dm);
+    int shift = stageMenuShift(dm);
     int padX = dm.topPadX();
     for (int i = 0; i < n; i++) {
         int pillX = dm.topItemX(i) + shift - padX;
@@ -3253,13 +3123,11 @@ public void pumpKey(App app, int keysym, int state) {
             if (dv != null) { pumpScrollViewBy(dv, keysym); }
             return;
         }
-        TextBox tb = f as TextBox;
-        pumpKeyTextBox(tb, keysym, state);
+        pumpKeyTextBox((f as TextBox), keysym, state);
         return;
     }
     if (k == kindTextArea) {
-        TextArea ta = f as TextArea;
-        pumpKeyTextArea(ta, keysym, state);
+        pumpKeyTextArea((f as TextArea), keysym, state);
         return;
     }
     if (k == kindButton) {
@@ -3299,18 +3167,15 @@ public void pumpKey(App app, int keysym, int state) {
         return;
     }
     if (k == kindSlider) {
-        Slider sl = f as Slider;
-        pumpKeySlider(sl, keysym);
+        pumpKeySlider((f as Slider), keysym);
         return;
     }
     if (k == kindScrollBar) {
-        ScrollBar sb = f as ScrollBar;
-        pumpKeyScrollBar(sb, keysym);
+        pumpKeyScrollBar((f as ScrollBar), keysym);
         return;
     }
     if (k == kindColorPicker) {
-        ColorPicker pk = f as ColorPicker;
-        pumpKeyColorPicker(pk, keysym, state);
+        pumpKeyColorPicker((f as ColorPicker), keysym, state);
         return;
     }
     if (pumpKeyViewArrow(keysym)) {
@@ -3334,16 +3199,13 @@ public string pumpFocusedText(App app) {
     if (c == null) { return ""; }
     int k = c.controlKind();
     if (k == kindTextBox) {
-        TextBox tb = c as TextBox;
-        return tb.text();
+        return (c as TextBox).text();
     }
     if (k == kindTextArea) {
-        TextArea ta = c as TextArea;
-        return ta.text();
+        return (c as TextArea).text();
     }
     if (k == kindColorPicker) {
-        ColorPicker pkx = c as ColorPicker;
-        return pkx.hexLabel();
+        return (c as ColorPicker).hexLabel();
     }
     return "";
 }
@@ -3372,72 +3234,55 @@ bool pumpIsFocused(Control c) {
     if (c == null) { return false; }
     int k = c.controlKind();
     if (k == kindButton) {
-        Button b = c as Button;
-        return b.isFocused();
+        return (c as Button).isFocused();
     }
     if (k == kindTextBox) {
-        TextBox tb = c as TextBox;
-        return tb.isFocused();
+        return (c as TextBox).isFocused();
     }
     if (k == kindTextArea) {
-        TextArea ta = c as TextArea;
-        return ta.isFocused();
+        return (c as TextArea).isFocused();
     }
     if (k == kindCheckBox) {
-        CheckBox cb = c as CheckBox;
-        return cb.isFocused();
+        return (c as CheckBox).isFocused();
     }
     if (k == kindRadioButton) {
-        RadioButton rb = c as RadioButton;
-        return rb.isFocused();
+        return (c as RadioButton).isFocused();
     }
     if (k == kindToggleSwitch) {
-        ToggleSwitch ts = c as ToggleSwitch;
-        return ts.isFocused();
+        return (c as ToggleSwitch).isFocused();
     }
     if (k == kindSlider) {
-        Slider sl = c as Slider;
-        return sl.isFocused();
+        return (c as Slider).isFocused();
     }
     if (k == kindScrollBar) {
-        ScrollBar sb = c as ScrollBar;
-        return sb.isFocused();
+        return (c as ScrollBar).isFocused();
     }
     if (k == kindListView) {
-        ListView lv = c as ListView;
-        return lv.isFocused();
+        return (c as ListView).isFocused();
     }
     if (k == kindCheckListView) {
-        CheckListView cl = c as CheckListView;
-        return cl.isFocused();
+        return (c as CheckListView).isFocused();
     }
     if (k == kindTreeView) {
-        TreeView tv = c as TreeView;
-        return tv.isFocused();
+        return (c as TreeView).isFocused();
     }
     if (k == kindTable) {
-        Table tg = c as Table;
-        return tg.isFocused();
+        return (c as Table).isFocused();
     }
     if (k == kindTabControl) {
-        TabControl tc = c as TabControl;
-        return tc.isFocused();
+        return (c as TabControl).isFocused();
     }
     if (k == kindSegmentedStrip) {
-        SegmentedStrip sg = c as SegmentedStrip;
-        return sg.isFocused();
+        return (c as SegmentedStrip).isFocused();
     }
     if (k == kindColorPicker) {
-        ColorPicker pk = c as ColorPicker;
-        return pk.isFocused();
+        return (c as ColorPicker).isFocused();
     }
     if (k == kindDateTimePicker) {
-        DateTimePicker dp = c as DateTimePicker;
-        return dp.isFocused();
+        return (c as DateTimePicker).isFocused();
     }
     if (k == kindClipboardCopy) {
-        ClipboardCopyControl cc = c as ClipboardCopyControl;
-        return cc.isFocused();
+        return (c as ClipboardCopyControl).isFocused();
     }
     return false;
 }
@@ -3854,27 +3699,23 @@ void pumpKeyActivate(Control f, int keysym) {
     if (go == false) { return; }
     int k = f.controlKind();
     if (k == kindButton) {
-        Button b = f as Button;
-        b.click();
+        (f as Button).click();
         return;
     }
     if (k == kindCheckBox) {
-        CheckBox cb = f as CheckBox;
-        bool cur = cb.checked();
-        if (cur == true) { cb.setChecked(false); }
-        if (cur == false) { cb.setChecked(true); }
+        bool cur = (f as CheckBox).checked();
+        if (cur == true) { (f as CheckBox).setChecked(false); }
+        if (cur == false) { (f as CheckBox).setChecked(true); }
         return;
     }
     if (k == kindRadioButton) {
-        RadioButton rb = f as RadioButton;
-        rb.setSelected(true);
+        (f as RadioButton).setSelected(true);
         return;
     }
     if (k == kindToggleSwitch) {
-        ToggleSwitch ts = f as ToggleSwitch;
-        bool cur2 = ts.on();
-        if (cur2 == true) { ts.setOn(false); }
-        if (cur2 == false) { ts.setOn(true); }
+        bool cur2 = (f as ToggleSwitch).on();
+        if (cur2 == true) { (f as ToggleSwitch).setOn(false); }
+        if (cur2 == false) { (f as ToggleSwitch).setOn(true); }
         return;
     }
 }
@@ -4001,28 +3842,94 @@ void pumpCloseOpensTree(Control c) {
     if (c == null) { return; }
     int k = c.controlKind();
     if (k == kindDropDownSelector) {
-        DropDownSelector dd = c as DropDownSelector;
-        if (dd.isOpen() == true) { dd.closeList(); }
+        if ((c as DropDownSelector).isOpen() == true) { (c as DropDownSelector).closeList(); }
     }
     if (k == kindDropDownMenu) {
-        DropDownMenu dm = c as DropDownMenu;
-        if (dm.openDropMenu() >= 0) { dm.closeMenu(); }
+        if ((c as DropDownMenu).openDropMenu() >= 0) { (c as DropDownMenu).closeMenu(); }
     }
     if (k == kindColorPicker) {
-        ColorPicker pk = c as ColorPicker;
-        if (pk.isOpen() == true) { pk.closePopup(); }
+        if ((c as ColorPicker).isOpen() == true) { (c as ColorPicker).closePopup(); }
     }
     if (k == kindDateTimePicker) {
-        DateTimePicker dp = c as DateTimePicker;
-        if (dp.isOpen() == true) { dp.closeCalendar(); }
+        if ((c as DateTimePicker).isOpen() == true) { (c as DateTimePicker).closeCalendar(); }
     }
     if (k == kindPopup) {
-        Popup pp = c as Popup;
-        if (pp.shown() == true) {
-            if (pp.modal() == false) { pp.dismiss(); }
+        if ((c as Popup).shown() == true) {
+            if ((c as Popup).modal() == false) { (c as Popup).dismiss(); }
         }
     }
     for (int i = 0; i < c.childCount(); i++) {
         pumpCloseOpensTree(c.childAt(i));
+    }
+}
+
+// Shift a control's member-held scroll bars by (dx, dy).
+void shiftControlScrollBars(Control c, int dx, int dy) {
+    if (c == null) { return; }
+    int k = c.controlKind();
+    if (k == kindListView) {
+        ListView lvShift = c as ListView;
+        ScrollBar lbShift = lvShift.vScrollBar();
+        if (lbShift != null) {
+            lbShift.setPosition(lbShift.x() + dx, lbShift.y() + dy);
+        }
+    }
+    if (k == kindCheckListView) {
+        CheckListView clShift = c as CheckListView;
+        ScrollBar cbShift = clShift.vScrollBar();
+        if (cbShift != null) {
+            cbShift.setPosition(cbShift.x() + dx, cbShift.y() + dy);
+        }
+    }
+    if (k == kindTreeView) {
+        TreeView tvShift = c as TreeView;
+        ScrollBar tbShift = tvShift.vScrollBar();
+        if (tbShift != null) {
+            tbShift.setPosition(tbShift.x() + dx, tbShift.y() + dy);
+        }
+    }
+    if (k == kindTable) {
+        Table tgShift = c as Table;
+        ScrollBar tvShiftBar = tgShift.vScrollBar();
+        if (tvShiftBar != null) {
+            tvShiftBar.setPosition(tvShiftBar.x() + dx, tvShiftBar.y() + dy);
+        }
+        ScrollBar thShiftBar = tgShift.hScrollBar();
+        if (thShiftBar != null) {
+            thShiftBar.setPosition(thShiftBar.x() + dx, thShiftBar.y() + dy);
+        }
+    }
+    if (k == kindTextArea) {
+        TextArea taShift = c as TextArea;
+        ScrollBar avShiftBar = taShift.vScrollBar();
+        if (avShiftBar != null) {
+            avShiftBar.setPosition(avShiftBar.x() + dx, avShiftBar.y() + dy);
+        }
+        ScrollBar ahShiftBar = taShift.hScrollBar();
+        if (ahShiftBar != null) {
+            ahShiftBar.setPosition(ahShiftBar.x() + dx, ahShiftBar.y() + dy);
+        }
+    }
+    if (k == kindView) {
+        View vShift = c as View;
+        ScrollBar vbShift = vShift.vScrollBar();
+        if (vbShift != null) {
+            vbShift.setPosition(vbShift.x() + dx, vbShift.y() + dy);
+        }
+    }
+}
+
+// Shift every descendant of parent (including member-held scroll bars) by (dx, dy).
+public void shiftControlTree(Control parent, int dx, int dy) {
+    if (parent == null) { return; }
+    if (dx == 0) {
+        if (dy == 0) { return; }
+    }
+    for (int i = 0; i < parent.childCount(); i++) {
+        Control ch = parent.childAt(i);
+        if (ch == null) { continue; }
+        ch.setPosition(ch.x() + dx, ch.y() + dy);
+        shiftControlScrollBars(ch, dx, dy);
+        shiftControlTree(ch, dx, dy);
     }
 }

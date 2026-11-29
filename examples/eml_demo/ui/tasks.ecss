@@ -1,0 +1,38 @@
+// Silver Tasks look. Everything here could also be an attribute in
+// tasks.eml; attributes win over these rules.
+
+$pad: 24;
+$row: 48;
+
+Window {
+    padding: 48, $pad, $pad, $pad;   // top leaves room for the menu bar
+    gap: 12;
+    align: stretch;                  // children span the content width
+
+    DropDownMenu {
+        location: 0, 0;              // pinned to the top edge, out of the flow
+        size: 100%, 32;
+    }
+}
+
+.title {
+    font-size: large;
+    font-weight: bold;
+    height: 28;
+}
+
+.row {
+    layout: row;
+    gap: 8;
+    padding: 6;
+    height: $row;
+
+    TextBox { size: 530, 36; }
+    Button  { size: 120, 36; }
+}
+
+CheckListView { height: 220; }
+
+#Done { height: 10; }
+
+.status { dim: true; }

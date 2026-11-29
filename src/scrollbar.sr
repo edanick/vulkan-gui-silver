@@ -1,0 +1,829 @@
+mod export gui;
+
+// scrollbar.sr -- ScrollBar: vertical/horizontal scroll offset control.
+//
+// A ScrollBar is pure Silver state plus void () events: no natives, no
+// sibling imports, no region markers. Geometry comes from Control through
+// super(x, y, w, h). Depends ONLY on SPEC S6 foundations (Control, Color,
+// Theme, currentTheme()) plus the vulkan.qs shape emitters
+// (drawLineSeg, drawRoundRectStroke, drawRoundRectFill). The frame pump reads
+// fillColor() every frame, resolved from currentTheme() -- never a hardcoded
+// channel value -- and issues the rounded vulkan.qs draws itself.
+//
+// Constructor choice (TextBox-kind style): construct(string kind) takes the
+// whole-string orientation "vertical" or "horizontal" (unknown names fall
+// back to "vertical", the TextBox unknown-kind precedent). Vertical starts
+// narrow/tall (14x200), horizontal starts wide/short (200x14); both are
+// advisory defaults -- geometry afterwards is the inherited Control
+// setPosition()/setSize() (negative sizes clamp to zero there). Flipping
+// orientation later via setOrientation()/setOrientationInt() changes only the
+// axis the thumb travels on, never the rect, so callers resize explicitly:
+//   ScrollBar bar = new ScrollBar("vertical");
+//   bar.setPosition(0, 0);
+//   bar.setSize(14, 200);
+// Int interop uses the SCROLLBAR_VERTICAL()/SCROLLBAR_HORIZONTAL() free
+// functions below (the TITLE_ALIGN_* precedent); orientationInt() reads the
+// axis back as 0/1 and isVertical()/isHorizontal() read it as bools.
+//
+// Range model: minimum()/maximum() bound value(); setValue() clamps into the
+// range. setMinimum()/setMaximum()/setRange() swap inverted ends (the Slider
+// constructor precedent) and then clamp a stranded value SILENTLY -- a range
+// change is not a value change, so no event fires (the Slider setDual
+// precedent). pageStep() is the visible amount (drives thumb length and the
+// pageUp()/pageDown() distance); singleStep() is the line distance for
+// stepUp()/stepDown(). Negative page steps clamp to 0 (unknown page reads as
+// the minimum thumb), negative line steps clamp to 0 (steps become no-ops).
+// scrollBy() and setFromPos() both store through setValue(), so clamping and
+// the fire-on-change rule stay in one place. setFromPos() maps an absolute
+// click/drag coordinate along the travel axis into a value (y for vertical,
+// x for horizontal); a zero or negative track is a silent no-op and a
+// collapsed range parks at minimum.
+//
+// Thumb geometry (all ints, all derived, no stored layout): trackLen() is the
+// travel extent (height() vertical, width() horizontal) and trackThickness()
+// is the cross extent. span() is maximum()-minimum(). thumbLen() is
+// proportional to the visible fraction -- track * page / (span + page) --
+// clamped into [minThumbSize(), trackLen()]; a collapsed span fills the
+// track, an unknown page (<= 0) reads as the minimum grab, and a short track
+// never grows a thumb past itself. minThumbSize() is 16, the smallest grab
+// that stays clickable. thumbOffset() is the leading-edge travel,
+// off * (track - thumb) / span with off clamped into the span, so the thumb
+// rests exactly on the end stops. thumbX()/thumbY()/thumbWidth()/
+// thumbHeight() place the thumb rect; thumbRadius() is pill 999 (the Slider
+// track precedent -- the emitters clamp it to the roundest shape the rect
+// allows, so the thumb rounds itself when room allows).
+//
+// Scroll-bar ownership (SPEC S6 scoping): a ScrollBar is standalone chrome,
+// owned ONLY by controls whose content can overflow their rect. Owners hold
+// their bar(s) as private members (never auto-added to the Control tree, so
+// childCount() keeps counting caller content and View.contentBottom()
+// never sees its own chrome); tree parenting through add()/remove() stays
+// manual for custom placement. Every owned bar starts with autoHide ON: no
+// track or thumb draws until the content overflows (the bar's needsScroll(),
+// driven by the syncScrollBar() range/page/value mapping below).
+//
+// Ownership table (YES owns an internal bar, NO stays bar-free with no
+// member and no import change):
+//   ListView       YES vertical only (rows vs visibleRows())
+//   CheckListView  YES vertical only (rows vs visibleRows())
+//   TreeView       YES vertical only (nodes vs visibleRows())
+//   Table          YES vertical + horizontal (rows vs visibleRows(); the
+//                  sheet column axis vs visibleCols())
+//   TextArea       YES vertical + horizontal (lines vs lineFit(); wide lines
+//                  vs visibleCols() at 8px per char, the TextBox caret
+//                  precedent)
+//   View        YES vertical only (child overflow vs view height)
+//   TextBox (single-line), Button, Label, CheckBox, RadioButton,
+//   ToggleSwitch, Slider, ProgressBar, TabControl strip, TabView,
+//   DropDownSelector, DropDownMenu, ColorPicker, DateTimePicker, Popup,
+//   Tooltip, Canvas, Image, SVGView, Box, HorizontalLine,
+//   ClipboardCopyControl, Window, TitleBar -- NO. DropDownSelector's
+//   popup list is transient with no scroll-offset state: it auto-dismisses
+//   on pick, so persistent bar chrome would fight the transient popup and
+//   long option lists belong in a ListView. Slider and ProgressBar already
+//   ARE positions: a bar would duplicate the value it would scroll. The
+//   single-line TextBox caret-scrolls inline. TabControl pages and the
+//   pickers step; popups and toasts carry fixed transient content; Canvas
+//   and Image fit their media; Box performs no clipping in v1.
+//   DropDownSelector callers needing scrolled picks compose a ListView.
+//
+// Owner mapping (additive methods only; every pre-existing verb keeps its
+// signature and behavior): syncScrollBar() maps the owner window onto its
+// bar(s) as range 0..maxTop (content minus window, floored at 0), pageStep
+// the window size, value the current offset, then docks the bar as overlay
+// chrome on the trailing edge (vertical) or the bottom edge (horizontal) at
+// the 14px scrollBarWidth() thickness. Thumb math then reads as the visible
+// fraction track * page / (span + page) with end-stop offsets, and autoHide
+// keeps the chrome off while the range fits. Accessors vScrollBar() (plus
+// hScrollBar() where a second axis exists, plus the scrollBar() vertical
+// alias), overflow needsScroll() (plus needsHScroll() on two-axis owners),
+// visibility scrollVisible() (plus hScrollVisible()), policy
+// scrollPolicy()/setScrollPolicy() ("auto" auto-hide, "always" pinned on,
+// "never" hidden; unknown names ignored, the button.sr setKind precedent)
+// and the showScrollBar()/hideScrollBar() visibility toggles complete the
+// additive surface. Content mutators (addItem/addRow/setScrollTop/...) call
+// syncScrollBar() after storing; View callers sync after add()/remove().
+// Bars stay private members, so SPEC S6 lists no scrollbar ownership and
+// every public signature there stays untouched.
+//
+// Auto-hide: setAutoHide(true) hides thumb AND track while the range fits
+// (needsScroll() false: collapsed span, or pageStep() covering the span).
+// thumbVisible() folds visible() with the auto-hide state for the pump;
+// fillOn()/paintOn() skip while hidden OR auto-hidden. visible()/enabled()
+// themselves are the inherited Control flags (visibility toggle is the
+// inherited setVisible()); this file adds no visibility state of its own.
+//
+// Event rule: handlers are void () only. onChange() is primary; onScroll()
+// is an alias writing the SAME slot, so registering either replaces the
+// other. Handlers read state (value(), orientation(), thumbOffset()) instead
+// of receiving payloads. Programmatic sets fire the stored handler only when
+// the clamped value differs from the current one, so scripted and headless
+// drivers observe the same event every user drag produces. While disabled
+// every setter still stores state but never fires.
+//
+// Parenting: ScrollBar IS a Control, so View/Box/any control parents it
+// through the inherited add()/remove()/childAt() tree with no
+// special-casing (Control.add() null-guards and pushes; childAt() returns
+// null past the ends).
+//
+// Theme roles (every channel comes from currentTheme(), never a hardcoded
+// RGB literal): the track is the track() role with an sf-border (border())
+// outline (the Slider/ProgressBar precedent); the thumb is the accent()
+// fill with an accent-hi (accentHi()) outline -- a lighter shade of its own
+// fill per the S5 Border rule (the button.sr "primary" precedent: accent
+// fill + accent-hi border). Hover/drag lighten the thumb 4% toward white
+// (the button.sr hover precedent); focused draws the 2px accent() outline
+// ring offset by 2 outside the body via cornerSeg (FOCUS_WIDTH offset,
+// drawFocus()). Disabled keeps track plus border with a textDim() thumb and
+// fires no events. Track corners use the INHERITED cornerRadius() (the live
+// look default until pinned with setCornerRadius()); this file declares NO
+// cornerRadius() override, so the caller always keeps the track shape. The
+// thumb is always pill 999.
+//
+// Draw protocol (same as slider.sr and box.sr): draw() resolves the current
+// theme into cached Color roles (never hardcoded RGB); paintOn() appends
+// line-list outline verts and fillOn() appends triangle-list body verts,
+// both clamped to staging.length and skipped while hidden or auto-hidden.
+// The frame pump uploads the staging buffer and reads drawBg()/drawFg()/
+// drawLine() for its fill and uniform passes plus drawThumb()/
+// drawThumbLine()/drawFocus() for the knob fill, knob outline, and ring.
+// drawFg() aliases the thumb fill for pumps that bucket a single content
+// tone. Draw helpers are methods (receiver dispatch keeps them file-local);
+// this file declares exactly two free functions, the SCROLLBAR_* orientation
+// constants, whose names are globally unique across src/ (audited: no other
+// module declares them). Memory safety: destroy() is one unconditional
+// teardown block (restores range/value/step defaults, drops the auto-hide
+// flag, resets the handler guard plus hover/drag/focus flags, re-resolves
+// theme colors) so it is null-safe and idempotent across partial setup and
+// repeat calls; orientation and geometry are kept (the TextBox-kind
+// precedent). Style: nested ifs only (never else-if chains), i++ loops,
+// whole-string == checks only.
+
+class ScrollBar : Control {
+    private int minV;
+    private int maxV;
+    private int val;
+    private int pageV;
+    private int stepV;
+    private bool vertFlag;
+    private bool hideFlag;
+    void () changeHandler;
+    private bool hasChange;
+    private bool hoverFlag;
+    private bool dragFlag;
+    private bool focusFlag;
+    Color bg;
+    Color fg;
+    Color line;
+    Color thumb;
+    Color thumbLine;
+    Color focus;
+
+    construct(string kind) {
+        if (kind == "horizontal") {
+            super(0, 0, 200, 14);
+            this.setPosition(0, 0);
+            this.setSize(200, 14);
+            this.vertFlag = false;
+        } else {
+            super(0, 0, 14, 200);
+            this.setPosition(0, 0);
+            this.setSize(14, 200);
+            this.vertFlag = true;
+        }
+        this.minV = 0;
+        this.maxV = 100;
+        this.val = 0;
+        this.pageV = 10;
+        this.stepV = 1;
+        this.hideFlag = false;
+        this.hasChange = false;
+        this.hoverFlag = false;
+        this.dragFlag = false;
+        this.focusFlag = false;
+        this.setControlKind(kindScrollBar);
+        this.draw();
+    }
+
+    public string orientation() {
+        if (this.vertFlag == true) {
+            return "vertical";
+        }
+        return "horizontal";
+    }
+
+    // Whole-string flip; unknown names are ignored (the button.sr setKind
+    // precedent). Geometry is untouched: the caller resizes explicitly.
+    public void setOrientation(string o) {
+        if (o == "vertical") {
+            this.vertFlag = true;
+        } else {
+            if (o == "horizontal") {
+                this.vertFlag = false;
+            }
+        }
+        this.draw();
+        this.markDirty();
+    }
+
+    public int orientationInt() {
+        if (this.vertFlag == true) {
+            return SCROLLBAR_VERTICAL();
+        }
+        return SCROLLBAR_HORIZONTAL();
+    }
+
+    public void setOrientationInt(int o) {
+        if (o == SCROLLBAR_VERTICAL()) {
+            this.vertFlag = true;
+        } else {
+            if (o == SCROLLBAR_HORIZONTAL()) {
+                this.vertFlag = false;
+            }
+        }
+        this.draw();
+        this.markDirty();
+    }
+
+    public bool isVertical() {
+        return this.vertFlag;
+    }
+
+    public bool isHorizontal() {
+        if (this.vertFlag == true) {
+            return false;
+        }
+        return true;
+    }
+
+    public int minimum() {
+        return this.minV;
+    }
+
+    public void setMinimum(int m) {
+        this.minV = m;
+        if (this.minV > this.maxV) {
+            int swapTmp = this.minV;
+            this.minV = this.maxV;
+            this.maxV = swapTmp;
+        }
+        if (this.val < this.minV) {
+            this.val = this.minV;
+        }
+        if (this.val > this.maxV) {
+            this.val = this.maxV;
+        }
+        this.draw();
+        this.markDirty();
+    }
+
+    public int maximum() {
+        return this.maxV;
+    }
+
+    public void setMaximum(int m) {
+        this.maxV = m;
+        if (this.minV > this.maxV) {
+            int swapTmp = this.minV;
+            this.minV = this.maxV;
+            this.maxV = swapTmp;
+        }
+        if (this.val < this.minV) {
+            this.val = this.minV;
+        }
+        if (this.val > this.maxV) {
+            this.val = this.maxV;
+        }
+        this.draw();
+        this.markDirty();
+    }
+
+    public void setRange(int lo, int hi) {
+        int mut lowV = lo;
+        int mut highV = hi;
+        if (highV < lowV) {
+            int swapTmp = lowV;
+            lowV = highV;
+            highV = swapTmp;
+        }
+        this.minV = lowV;
+        this.maxV = highV;
+        if (this.val < this.minV) {
+            this.val = this.minV;
+        }
+        if (this.val > this.maxV) {
+            this.val = this.maxV;
+        }
+        this.draw();
+        this.markDirty();
+    }
+
+    // Scrollable span: maximum - minimum. Zero or negative means the range
+    // is collapsed (thumb fills the track, setFromPos parks at minimum).
+    public int span() {
+        return this.maxV - this.minV;
+    }
+
+    public int value() {
+        return this.val;
+    }
+
+    public int clampValue(int v) {
+        if (v < this.minV) {
+            return this.minV;
+        }
+        if (v > this.maxV) {
+            return this.maxV;
+        }
+        return v;
+    }
+
+    public void setValue(int v) {
+        int nv = this.clampValue(v);
+        if (nv == this.val) {
+            return;
+        }
+        this.val = nv;
+        this.draw();
+        this.markDirty();
+        if (this.enabled() == false) {
+            return;
+        }
+        if (this.visible() == false) {
+            return;
+        }
+        if (this.hasChange == false) {
+            return;
+        }
+        if (this.changeHandler != null) {
+            this.changeHandler();
+        }
+    }
+
+    public int pageStep() {
+        return this.pageV;
+    }
+
+    public void setPageStep(int p) {
+        if (p < 0) {
+            p = 0;
+        }
+        this.pageV = p;
+        this.draw();
+        this.markDirty();
+    }
+
+    public int singleStep() {
+        return this.stepV;
+    }
+
+    public void setSingleStep(int s) {
+        if (s < 0) {
+            s = 0;
+        }
+        this.stepV = s;
+        this.draw();
+        this.markDirty();
+    }
+
+    // Line scroll toward the minimum (up/left). Stores through setValue so
+    // clamping and the fire-on-change rule stay in one place.
+    public void stepUp() {
+        this.setValue(this.val - this.stepV);
+    }
+
+    // Line scroll toward the maximum (down/right).
+    public void stepDown() {
+        this.setValue(this.val + this.stepV);
+    }
+
+    // Page scroll toward the minimum.
+    public void pageUp() {
+        this.setValue(this.val - this.pageV);
+    }
+
+    // Page scroll toward the maximum.
+    public void pageDown() {
+        this.setValue(this.val + this.pageV);
+    }
+
+    public void scrollBy(int delta) {
+        this.setValue(this.val + delta);
+    }
+
+    // Gesture driver for the frame pump: maps an absolute click or drag
+    // coordinate along the travel axis (y when vertical, x when horizontal)
+    // into a value across the track, then stores through setValue so
+    // clamping and the fire-on-change rule stay in one place. A zero or
+    // negative track cannot scale, so the press is a silent no-op. A
+    // collapsed range parks at minimum.
+    public void setFromPos(int pos) {
+        int track = this.trackLen();
+        if (track <= 0) {
+            return;
+        }
+        int span = this.maxV - this.minV;
+        if (span <= 0) {
+            this.setValue(this.minV);
+            return;
+        }
+        int rel = pos - this.x();
+        if (this.vertFlag == true) {
+            rel = pos - this.y();
+        }
+        if (rel < 0) {
+            rel = 0;
+        }
+        if (rel > track) {
+            rel = track;
+        }
+        int v = this.minV + rel * span / track;
+        this.setValue(v);
+    }
+
+    // Primary change event. Handlers read value() instead of receiving it.
+    public void onChange(void () handler) {
+        this.changeHandler = handler;
+        this.hasChange = true;
+    }
+
+    // Alias of onChange writing the same slot: registering either replaces
+    // the other. Kept so scroll-container callers can read onScroll by its
+    // domain name while headless drivers keep the onChange primary.
+    public void onScroll(void () handler) {
+        this.changeHandler = handler;
+        this.hasChange = true;
+    }
+
+    public bool autoHide() {
+        return this.hideFlag;
+    }
+
+    public void setAutoHide(bool v) {
+        this.hideFlag = v;
+        this.draw();
+        this.markDirty();
+    }
+
+    // True while scrolling is needed: a real span (maximum past minimum).
+    // The page only sizes the thumb (track * page / (span + page)); it never
+    // hides a real span, so owner needsScroll (total past visible) and bar
+    // needsScroll (span past zero) agree for every syncScrollBar mapping
+    // (View overflow, ListView rows past visible, TextArea lines past fit).
+    // An unknown page (<= 0) still needs scrolling while the span is real.
+    public bool needsScroll() {
+        int span = this.maxV - this.minV;
+        if (span <= 0) {
+            return false;
+        }
+        return true;
+    }
+
+    // True while the auto-hide flag hides a fitting range.
+    public bool isAutoHidden() {
+        if (this.hideFlag == false) {
+            return false;
+        }
+        if (this.needsScroll() == true) {
+            return false;
+        }
+        return true;
+    }
+
+    // Pump visibility: the inherited visible() flag folded with auto-hide.
+    public bool thumbVisible() {
+        if (this.visible() == false) {
+            return false;
+        }
+        if (this.isAutoHidden() == true) {
+            return false;
+        }
+        return true;
+    }
+
+    public bool dragging() {
+        return this.dragFlag;
+    }
+
+    public void setDragging(bool v) {
+        this.dragFlag = v;
+        this.draw();
+        this.markDirty();
+    }
+
+    public bool isHovered() {
+        return this.hoverFlag;
+    }
+
+    public void setHovered(bool v) {
+        this.hoverFlag = v;
+        this.draw();
+        this.markDirty();
+    }
+
+    public bool isFocused() {
+        return this.focusFlag;
+    }
+
+    public void setFocused(bool v) {
+        this.focusFlag = v;
+        this.draw();
+        this.markDirty();
+    }
+
+    // Travel extent in pixels: the axis the thumb moves along. v1 has no
+    // arrow buttons, so the whole control extent travels.
+    public int trackLen() {
+        if (this.vertFlag == true) {
+            return this.height();
+        }
+        return this.width();
+    }
+
+    // Cross extent in pixels (the bar thickness).
+    public int trackThickness() {
+        if (this.vertFlag == true) {
+            return this.width();
+        }
+        return this.height();
+    }
+
+    // Smallest thumb that stays clickable.
+    public int minThumbSize() {
+        return 16;
+    }
+
+    // Thumb length in pixels: track * page / (span + page), clamped into
+    // [minThumbSize(), trackLen()]. Collapsed spans fill the track; unknown
+    // pages read as the minimum grab.
+    public int thumbLen() {
+        int track = this.trackLen();
+        if (track <= 0) {
+            return 0;
+        }
+        int span = this.maxV - this.minV;
+        if (span <= 0) {
+            return track;
+        }
+        int small = this.minThumbSize();
+        if (this.pageV <= 0) {
+            if (small > track) {
+                return track;
+            }
+            return small;
+        }
+        int len = track * this.pageV / (span + this.pageV);
+        if (len > track) {
+            len = track;
+        }
+        if (len < small) {
+            if (small > track) {
+                len = track;
+            } else {
+                len = small;
+            }
+        }
+        return len;
+    }
+
+    // Thumb leading edge in pixels from the track origin: the clamped value
+    // offset scaled over the travel (track - thumb), so the thumb rests
+    // exactly on the end stops. Zero while nothing travels.
+    public int thumbOffset() {
+        int span = this.maxV - this.minV;
+        if (span <= 0) {
+            return 0;
+        }
+        int track = this.trackLen();
+        int len = this.thumbLen();
+        int travel = track - len;
+        if (travel <= 0) {
+            return 0;
+        }
+        int off = this.val - this.minV;
+        if (off < 0) {
+            off = 0;
+        }
+        if (off > span) {
+            off = span;
+        }
+        return off * travel / span;
+    }
+
+    public int thumbX() {
+        if (this.vertFlag == true) {
+            return this.x();
+        }
+        return this.x() + this.thumbOffset();
+    }
+
+    public int thumbY() {
+        if (this.vertFlag == true) {
+            return this.y() + this.thumbOffset();
+        }
+        return this.y();
+    }
+
+    public int thumbWidth() {
+        if (this.vertFlag == true) {
+            return this.width();
+        }
+        return this.thumbLen();
+    }
+
+    public int thumbHeight() {
+        if (this.vertFlag == true) {
+            return this.thumbLen();
+        }
+        return this.height();
+    }
+
+    // Thumb corner radius: pill 999, clamped by the emitters to the roundest
+    // shape the thumb rect allows. The TRACK uses the inherited
+    // cornerRadius() (no override here), so setCornerRadius() re-shapes it.
+    public int thumbRadius() {
+        return 999;
+    }
+
+    public int focusWidth() {
+        return FOCUS_WIDTH;
+    }
+
+    public int focusOffset() {
+        return 2;
+    }
+
+    void draw() {
+        Theme th = currentTheme();
+        Color trackBase = th.track();
+        Color fillBase = th.accent();
+        this.bg = trackBase;
+        this.line = th.border();
+        if (this.enabled() == false) {
+            this.fg = th.textDim();
+            this.thumb = th.textDim();
+            this.thumbLine = th.border();
+        } else {
+            if (this.hoverFlag == true) {
+                int liteR = fillBase.r() + (255 - fillBase.r()) * 4 / 100;
+                int liteG = fillBase.g() + (255 - fillBase.g()) * 4 / 100;
+                int liteB = fillBase.b() + (255 - fillBase.b()) * 4 / 100;
+                this.thumb = new Color(liteR, liteG, liteB, fillBase.a());
+            } else {
+                if (this.dragFlag == true) {
+                    int liteR2 = fillBase.r() + (255 - fillBase.r()) * 4 / 100;
+                    int liteG2 = fillBase.g() + (255 - fillBase.g()) * 4 / 100;
+                    int liteB2 = fillBase.b() + (255 - fillBase.b()) * 4 / 100;
+                    this.thumb = new Color(liteR2, liteG2, liteB2, fillBase.a());
+                } else {
+                    this.thumb = fillBase;
+                }
+            }
+            this.fg = this.thumb;
+            this.thumbLine = th.accentHi();
+        }
+        this.focus = th.accent();
+    }
+
+    Color drawBg() {
+        return this.styleBg(this.bg);
+    }
+
+    Color drawFg() {
+        return this.styleFg(this.fg);
+    }
+
+    Color drawLine() {
+        return this.styleLine(this.line);
+    }
+
+    Color drawThumb() {
+        return this.thumb;
+    }
+
+    Color drawThumbLine() {
+        return this.thumbLine;
+    }
+
+    Color drawFocus() {
+        return this.focus;
+    }
+
+    // Solid bodies for the fill pass: track plus thumb knob, emitted as
+    // triangle-list vertices.
+    int fillOn(int[] staging, int vtx, int fbW, int fbH) {
+        if (this.visible() == false) {
+            return vtx;
+        }
+        if (this.isAutoHidden() == true) {
+            return vtx;
+        }
+        if (fbW <= 0) {
+            return vtx;
+        }
+        if (fbH <= 0) {
+            return vtx;
+        }
+        int cap = staging.length;
+        if (this.width() <= 0) {
+            return vtx;
+        }
+        if (this.height() <= 0) {
+            return vtx;
+        }
+        vtx = drawRoundRectFill(staging, vtx, cap, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+        int tw = this.thumbWidth();
+        int th = this.thumbHeight();
+        if (tw <= 0) {
+            return vtx;
+        }
+        if (th <= 0) {
+            return vtx;
+        }
+        vtx = drawRoundRectFill(staging, vtx, cap, fbW, fbH, this.thumbX(), this.thumbY(), tw, th, 999);
+        return vtx;
+    }
+
+    int pushSeg(int[] staging, int vtx, int cap, int fbW, int fbH, double x0, double y0, double x1, double y1) {
+        return drawLineSeg(staging, vtx, cap, fbW, fbH, x0, y0, x1, y1);
+    }
+
+    int strokeRect(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
+        return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
+    }
+
+    int cornerSeg(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
+        return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
+    }
+
+    int paintOn(int[] staging, int vtx, int fbW, int fbH) {
+        this.draw();
+        if (this.visible() == false) {
+            return vtx;
+        }
+        if (this.isAutoHidden() == true) {
+            return vtx;
+        }
+        int cap = staging.length;
+        if (fbW <= 0) {
+            return vtx;
+        }
+        if (fbH <= 0) {
+            return vtx;
+        }
+        if (this.width() <= 0) {
+            return vtx;
+        }
+        if (this.height() <= 0) {
+            return vtx;
+        }
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+        int tw = this.thumbWidth();
+        int th = this.thumbHeight();
+        if (tw > 0) {
+            if (th > 0) {
+                vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, this.thumbX(), this.thumbY(), tw, th, 999);
+            }
+        }
+        if (this.focusFlag == true) {
+            if (this.enabled() == true) {
+                int fx = this.x() - 2;
+                int fy = this.y() - 2;
+                int fw = this.width() + 4;
+                int fh = this.height() + 4;
+                vtx = this.cornerSeg(staging, vtx, cap, fbW, fbH, fx, fy, fw, fh, this.cornerRadius());
+            }
+        }
+        return vtx;
+    }
+
+    public void destroy() {
+        this.minV = 0;
+        this.maxV = 100;
+        this.val = 0;
+        this.pageV = 10;
+        this.stepV = 1;
+        this.hideFlag = false;
+        this.changeHandler = (void () { });
+        this.hasChange = false;
+        this.hoverFlag = false;
+        this.dragFlag = false;
+        this.focusFlag = false;
+        this.draw();
+    }
+
+    public Color fillColor() {
+        Theme look = currentTheme();
+        if (this.enabled() == false) {
+            return look.textDim();
+        }
+        return look.accent();
+    }
+}
+
+// Orientation constants (the TITLE_ALIGN_* precedent): 0 vertical (the
+// default axis), 1 horizontal. The only free functions in this file; both
+// names are globally unique across src/.
+public int SCROLLBAR_VERTICAL() { return 0; }
+
+public int SCROLLBAR_HORIZONTAL() { return 1; }

@@ -7,7 +7,7 @@ mod export gui;
 // strip, and showPage forwards to the linked strip so both stay in sync.
 // Both controls are pure Silver state plus a void () event: no natives, no
 // sibling imports, no region markers. Geometry comes from Control through
-// super(x, y, w, h). The frame pump reads fillColor() every frame, resolved
+// super(x, y, width, height). The frame pump reads fillColor() every frame, resolved
 // live from currentTheme() -- never a hardcoded channel value -- and issues
 // the rounded vulkan.qs draws itself. draw() caches the same theme roles
 // for the fill/uniform passes (drawBg/drawFg/drawLine/drawActive); paintOn()
@@ -25,8 +25,8 @@ mod export gui;
 // surface fill plus an inset sf-border ring at radius 7; the hovered tab
 // tints with the same surface fill; a focused strip draws a second 2px
 // accent outline ring offset by 2 outside the body via cornerSeg
-// (GUI_FOCUS_WIDTH width, focusOffset, drawFocus()). The TabView page is
-// a surface-2 fill plus an sf-border rim at radius 8 (GUI_CORNER_RADIUS,
+// (FOCUS_WIDTH width, focusOffset, drawFocus()). The TabView page is
+// a surface-2 fill plus an sf-border rim at radius 8 (CORNER_RADIUS,
 // pageRadius) with 10px vertical / 12px horizontal padding (pagePadV/H).
 // Disabled keeps all fills and rims with a textDim label and fires no
 // events.
@@ -67,20 +67,20 @@ class TabControl : Control {
     private bool focusFlag;
     void () tabHandler;
     private bool hasTab;
-    GuiColor bg;
-    GuiColor fg;
-    GuiColor line;
-    GuiColor accentFill;
-    GuiColor activeBg;
-    GuiColor activeLine;
-    GuiColor hoverBg;
-    GuiColor focus;
-    GuiColor dim;
+    Color bg;
+    Color fg;
+    Color line;
+    Color accentFill;
+    Color activeBg;
+    Color activeLine;
+    Color hoverBg;
+    Color focus;
+    Color dim;
 
-    construct(int x, int y, int w, int h) {
-        super(x, y, w, h);
+    construct(int x, int y, int width, int height) {
+        super(x, y, width, height);
         this.setPosition(x, y);
-        this.setSize(w, h);
+        this.setSize(width, height);
         this.setCornerRadius(9);
         this.tabs = [""];
         this.tabTotal = 0;
@@ -89,6 +89,7 @@ class TabControl : Control {
         this.focusFlag = false;
         this.tabHandler = (void () { });
         this.hasTab = false;
+        this.setControlKind(kindTabControl);
         this.draw();
     }
 
@@ -101,24 +102,31 @@ class TabControl : Control {
         int mut next = this.tabTotal;
         next++;
         this.tabTotal = next;
+        this.draw();
+        this.markDirty();
     }
 
     public int activeTab() {
         return this.active;
     }
 
-    public void setActiveTab(int i) {
-        if (i < 0) {
+    public void setActiveTab(int index) {
+        if (index < 0) {
             return;
         }
-        if (i >= this.tabTotal) {
+        if (index >= this.tabTotal) {
             return;
         }
-        if (i == this.active) {
+        if (index == this.active) {
             return;
         }
-        this.active = i;
+        this.active = index;
+        this.draw();
+        this.markDirty();
         if (this.enabled() == false) {
+            return;
+        }
+        if (this.visible() == false) {
             return;
         }
         if (this.hasTab == false) {
@@ -157,6 +165,8 @@ class TabControl : Control {
             return;
         }
         this.hoverIdx = i;
+        this.draw();
+        this.markDirty();
     }
 
     public bool isFocused() {
@@ -165,6 +175,8 @@ class TabControl : Control {
 
     public void setFocused(bool v) {
         this.focusFlag = v;
+        this.draw();
+        this.markDirty();
     }
 
     public void onTabChange(void () handler) {
@@ -239,7 +251,7 @@ class TabControl : Control {
     }
 
     public int focusWidth() {
-        return GUI_FOCUS_WIDTH;
+        return FOCUS_WIDTH;
     }
 
     public int focusOffset() {
@@ -310,7 +322,7 @@ class TabControl : Control {
     }
 
     void draw() {
-        GuiTheme th = currentTheme();
+        Theme th = currentTheme();
         this.bg = th.surface2();
         if (this.enabled() == false) {
             this.fg = th.textDim();
@@ -326,39 +338,39 @@ class TabControl : Control {
         this.dim = th.textDim();
     }
 
-    GuiColor drawBg() {
-        return this.bg;
+    Color drawBg() {
+        return this.styleBg(this.bg);
     }
 
-    GuiColor drawFg() {
-        return this.fg;
+    Color drawFg() {
+        return this.styleFg(this.fg);
     }
 
-    GuiColor drawLine() {
-        return this.line;
+    Color drawLine() {
+        return this.styleLine(this.line);
     }
 
-    GuiColor drawAccent() {
+    Color drawAccent() {
         return this.accentFill;
     }
 
-    GuiColor drawActive() {
+    Color drawActive() {
         return this.activeBg;
     }
 
-    GuiColor drawActiveLine() {
+    Color drawActiveLine() {
         return this.activeLine;
     }
 
-    GuiColor drawHover() {
+    Color drawHover() {
         return this.hoverBg;
     }
 
-    GuiColor drawFocus() {
+    Color drawFocus() {
         return this.focus;
     }
 
-    GuiColor drawDim() {
+    Color drawDim() {
         return this.dim;
     }
 
@@ -484,8 +496,8 @@ class TabControl : Control {
         this.draw();
     }
 
-    public GuiColor fillColor() {
-        GuiTheme look = currentTheme();
+    public Color fillColor() {
+        Theme look = currentTheme();
         return look.surface2();
     }
 }
@@ -494,17 +506,18 @@ class TabView : Control {
     private TabControl linked;
     private bool hasLink;
     private int page;
-    GuiColor bg;
-    GuiColor fg;
-    GuiColor line;
-    GuiColor dim;
+    Color bg;
+    Color fg;
+    Color line;
+    Color dim;
 
-    construct(int x, int y, int w, int h) {
-        super(x, y, w, h);
+    construct(int x, int y, int width, int height) {
+        super(x, y, width, height);
         this.setPosition(x, y);
-        this.setSize(w, h);
+        this.setSize(width, height);
         this.hasLink = false;
         this.page = -1;
+        this.setControlKind(kindTabView);
         this.draw();
     }
 
@@ -515,18 +528,22 @@ class TabView : Control {
         this.linked = t;
         this.hasLink = true;
         this.page = t.activeTab();
+        this.draw();
+        this.markDirty();
     }
 
     // Shows page i. With a linked strip this forwards to the strip, so the
     // strip's onTabChange handler fires and the page mirrors the strip's
     // guarded active index. Without a link the page is stored as given.
-    public void showPage(int i) {
+    public void showPage(int index) {
         if (this.hasLink) {
-            this.linked.setActiveTab(i);
+            this.linked.setActiveTab(index);
             this.page = this.linked.activeTab();
         } else {
-            this.page = i;
+            this.page = index;
         }
+        this.draw();
+        this.markDirty();
     }
 
     public int activePage() {
@@ -539,12 +556,12 @@ class TabView : Control {
 
     // Gallery metrics (example/styles.css line 423 .tabpage,
     // example/index.html lines 316-318 pages): the page panel rounds at
-    // the shared panel radius (8, GUI_CORNER_RADIUS) with 10px vertical /
+    // the shared panel radius (8, CORNER_RADIUS) with 10px vertical /
     // 12px horizontal padding (pagePadV/H). pageInner* gives the content
     // rect inside the padding; panel* aliases keep the panel naming shared
     // with list and dropdown callers.
     public int pageRadius() {
-        return GUI_CORNER_RADIUS;
+        return CORNER_RADIUS;
     }
 
     public int panelRadius() {
@@ -600,7 +617,7 @@ class TabView : Control {
     }
 
     void draw() {
-        GuiTheme th = currentTheme();
+        Theme th = currentTheme();
         this.bg = th.surface2();
         if (this.enabled() == false) {
             this.fg = th.textDim();
@@ -611,19 +628,19 @@ class TabView : Control {
         this.dim = th.textDim();
     }
 
-    GuiColor drawBg() {
-        return this.bg;
+    Color drawBg() {
+        return this.styleBg(this.bg);
     }
 
-    GuiColor drawFg() {
-        return this.fg;
+    Color drawFg() {
+        return this.styleFg(this.fg);
     }
 
-    GuiColor drawLine() {
-        return this.line;
+    Color drawLine() {
+        return this.styleLine(this.line);
     }
 
-    GuiColor drawDim() {
+    Color drawDim() {
         return this.dim;
     }
 
@@ -668,8 +685,507 @@ class TabView : Control {
         this.draw();
     }
 
-    public GuiColor fillColor() {
-        GuiTheme look = currentTheme();
+    public Color fillColor() {
+        Theme look = currentTheme();
+        return look.surface2();
+    }
+}
+
+// SegmentedStrip: the toolbar segmented switcher (GALLERY_SPEC 3.2).
+//
+// The real segmented control, not a TabControl: a surface-2 trough at
+// radius 9 with 2px padding and a 2px gap, carrying variable-width
+// segments. An unpressed segment has no fill; the pressed segment is a
+// surface fill plus an inset sf-border ring at radius 7. Every segment
+// reads 12.5px text in the text tone (13px atlas run, the nearest int
+// pixel size). TabControl even-splits its slots and dims inactive tabs;
+// this class stores exact per-segment widths (addSegment takes the width,
+// segmentX() lands the reference pressed rects) and keeps every label in
+// the text tone, so it draws the reference strips exactly.
+//
+// Event rule: void () only. onPress stores the handler; setPressed fires
+// it on change only (same-index and out-of-range sets are silent no-ops;
+// the first added segment becomes pressed without firing). While disabled
+// or hidden the set still stores but never fires. A theme-linked strip
+// (setThemeLinked, used by the toolbar Theme group) draws its pressed
+// pill from the LIVE theme at emit time, so external setTheme() calls
+// still land on the right segment.
+//
+// Storage mirrors TabControl: names plus widths in parallel arrays with a
+// single trailing spare slot each (backing lengths are always segTotal +
+// 1). No per-frame allocs: draw() only re-resolves theme roles. destroy()
+// is one unconditional teardown block, null-safe and idempotent. Style:
+// nested ifs only (never else-if chains), field counters move by + 1
+// (loop locals use ++), array slots bound to locals before use.
+class SegmentedStrip : Control {
+    private string[] segs;
+    private int[] segWidths;
+    private int segTotal;
+    private int pressedIdx;
+    private int hoverIdx;
+    private bool focusFlag;
+    private bool themeLinked;
+    void () pressHandler;
+    private bool hasPress;
+    Color bg;
+    Color fg;
+    Color line;
+    Color accentFill;
+    Color activeBg;
+    Color activeLine;
+    Color hoverBg;
+    Color focus;
+    Color dim;
+
+    construct(int x, int y, int width, int height) {
+        super(x, y, width, height);
+        this.setPosition(x, y);
+        this.setSize(width, height);
+        this.setCornerRadius(9);
+        this.segs = [""];
+        this.segWidths = [0];
+        this.segTotal = 0;
+        this.pressedIdx = -1;
+        this.hoverIdx = -1;
+        this.focusFlag = false;
+        this.themeLinked = false;
+        this.pressHandler = (void () { });
+        this.hasPress = false;
+        this.setControlKind(kindSegmentedStrip);
+        this.draw();
+    }
+
+    public void addSegment(string text, int w) {
+        if (w < 0) {
+            w = 0;
+        }
+        this.segs[this.segTotal] = text;
+        this.segs.add("");
+        this.segWidths[this.segTotal] = w;
+        this.segWidths.add(0);
+        if (this.segTotal == 0) {
+            this.pressedIdx = 0;
+        }
+        int mut next = this.segTotal;
+        next++;
+        this.segTotal = next;
+        this.draw();
+        this.markDirty();
+    }
+
+    public int segmentCount() {
+        return this.segTotal;
+    }
+
+    public string segmentAt(int i) {
+        if (i < 0) {
+            return "";
+        }
+        if (i >= this.segTotal) {
+            return "";
+        }
+        string nm = this.segs[i];
+        return nm;
+    }
+
+    public int segmentWidth(int i) {
+        if (i < 0) {
+            return 0;
+        }
+        if (i >= this.segTotal) {
+            return 0;
+        }
+        int w = this.segWidths[i];
+        return w;
+    }
+
+    public int pressedIndex() {
+        return this.pressedIdx;
+    }
+
+    public void setPressed(int index) {
+        if (index < 0) {
+            return;
+        }
+        if (index >= this.segTotal) {
+            return;
+        }
+        if (index == this.pressedIdx) {
+            return;
+        }
+        this.pressedIdx = index;
+        this.draw();
+        this.markDirty();
+        if (this.enabled() == false) {
+            return;
+        }
+        if (this.visible() == false) {
+            return;
+        }
+        if (this.hasPress == false) {
+            return;
+        }
+        if (this.pressHandler == null) {
+            return;
+        }
+        this.pressHandler();
+    }
+
+    public int hoverSegment() {
+        return this.hoverIdx;
+    }
+
+    public void setHoverSegment(int i) {
+        if (i < -1) {
+            return;
+        }
+        if (i >= this.segTotal) {
+            return;
+        }
+        this.hoverIdx = i;
+        this.draw();
+        this.markDirty();
+    }
+
+    public bool isFocused() {
+        return this.focusFlag;
+    }
+
+    public void setFocused(bool v) {
+        this.focusFlag = v;
+        this.draw();
+        this.markDirty();
+    }
+
+    public bool isThemeLinked() {
+        return this.themeLinked;
+    }
+
+    public void setThemeLinked(bool v) {
+        this.themeLinked = v;
+        this.draw();
+        this.markDirty();
+    }
+
+    public void onPress(void () handler) {
+        this.pressHandler = handler;
+        this.hasPress = true;
+    }
+
+    // Gallery metrics (GALLERY_SPEC 2.1/2.2/2.4, styles.css .seg lines
+    // 197-205): the trough rounds at 9 (pinned in the constructor so the
+    // caller can still re-round it) with 2px padding per side (stripPad)
+    // over the 1px border (BORDER_WIDTH), so segments start 3px inside the
+    // strip origin; segments gap 2 (segGap) and round at 7 (segRadius)
+    // carrying 12.5px text (segTextSize 13, the nearest int pixel size).
+    // Helpers below expose every number; slot geometry derives from them
+    // so callers and the pump agree.
+    public int stripRadius() {
+        return this.cornerRadius();
+    }
+
+    public int stripPad() {
+        return 2;
+    }
+
+    public int stripPadH() {
+        return this.stripPad();
+    }
+
+    public int stripPadV() {
+        return this.stripPad();
+    }
+
+    public int segRadius() {
+        return 7;
+    }
+
+    public int segGap() {
+        return 2;
+    }
+
+    public int gap() {
+        return this.segGap();
+    }
+
+    public int segTextSize() {
+        return 13;
+    }
+
+    public int textSize() {
+        return this.segTextSize();
+    }
+
+    public int focusWidth() {
+        return FOCUS_WIDTH;
+    }
+
+    public int focusOffset() {
+        return 2;
+    }
+
+    // Full strip width from the stored segments: both borders plus both
+    // pads plus the segment widths plus one gap between each pair. Reads
+    // 196/111/184/173 on the four reference toolbars.
+    public int stripWidth() {
+        int total = this.stripPad() * 2 + BORDER_WIDTH * 2;
+        for (int i = 0; i < this.segTotal; i++) {
+            int w = this.segWidths[i];
+            total = total + w;
+            if (i > 0) {
+                total = total + this.segGap();
+            }
+        }
+        return total;
+    }
+
+    // Leading edge of segment i: the 1px border plus the 2px pad, then one
+    // width-plus-gap step per earlier segment. Out-of-range segments read
+    // as the strip origin.
+    public int segmentX(int i) {
+        if (i < 0) {
+            return this.x();
+        }
+        if (i >= this.segTotal) {
+            return this.x();
+        }
+        int sx = this.x() + this.stripPad() + BORDER_WIDTH;
+        for (int k = 0; k < i; k++) {
+            int w = this.segWidths[k];
+            sx = sx + w + this.segGap();
+        }
+        return sx;
+    }
+
+    public int segInnerY() {
+        return this.y() + this.stripPad() + BORDER_WIDTH;
+    }
+
+    public int segInnerH() {
+        int mut h = this.height() - (this.stripPad() + BORDER_WIDTH) * 2;
+        if (h < 0) {
+            h = 0;
+        }
+        return h;
+    }
+
+    // Segment text origin for slot i, horizontally centered on the stored
+    // width via the 0.6-advance estimate; out-of-range slots read as the
+    // strip content origin.
+    public int segTextX(int i) {
+        if (i < 0) {
+            return this.x() + this.stripPad() + BORDER_WIDTH;
+        }
+        if (i >= this.segTotal) {
+            return this.x() + this.stripPad() + BORDER_WIDTH;
+        }
+        string nm = this.segs[i];
+        int textLen = nm.length;
+        int fontSize = this.segTextSize();
+        int textW = textLen * fontSize * 6 / 10;
+        int sx = this.segmentX(i);
+        int sw = this.segmentWidth(i);
+        int tx = sx + (sw - textW) / 2;
+        if (tx < sx) {
+            tx = sx;
+        }
+        return tx;
+    }
+
+    // Segment text top, vertically centered for the 13px run; clamped to
+    // the strip top on short strips.
+    public int segTextTop() {
+        int mut ty = this.y() + this.height() / 2 - 7;
+        if (ty < this.y()) {
+            ty = this.y();
+        }
+        return ty;
+    }
+
+    void draw() {
+        Theme th = currentTheme();
+        this.bg = th.surface2();
+        if (this.enabled() == false) {
+            this.fg = th.textDim();
+        } else {
+            this.fg = th.foreground();
+        }
+        this.line = th.border();
+        this.accentFill = th.accent();
+        this.activeBg = th.surface();
+        this.activeLine = th.border();
+        this.hoverBg = th.surface();
+        this.focus = th.accent();
+        this.dim = th.textDim();
+    }
+
+    Color drawBg() {
+        return this.styleBg(this.bg);
+    }
+
+    Color drawFg() {
+        return this.styleFg(this.fg);
+    }
+
+    Color drawLine() {
+        return this.styleLine(this.line);
+    }
+
+    Color drawAccent() {
+        return this.accentFill;
+    }
+
+    Color drawActive() {
+        return this.activeBg;
+    }
+
+    Color drawActiveLine() {
+        return this.activeLine;
+    }
+
+    Color drawHover() {
+        return this.hoverBg;
+    }
+
+    Color drawFocus() {
+        return this.focus;
+    }
+
+    Color drawDim() {
+        return this.dim;
+    }
+
+    int fillOn(int[] staging, int vtx, int fbW, int fbH) {
+        if (this.visible() == false) {
+            return vtx;
+        }
+        if (fbW <= 0) {
+            return vtx;
+        }
+        if (fbH <= 0) {
+            return vtx;
+        }
+        int cap = staging.length;
+        vtx = drawRoundRectFill(staging, vtx, cap, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
+        if (this.segTotal <= 0) {
+            return vtx;
+        }
+        int iy = this.segInnerY();
+        int ih = this.segInnerH();
+        if (ih <= 0) {
+            return vtx;
+        }
+        if (this.pressedIdx >= 0) {
+            if (this.pressedIdx < this.segTotal) {
+                int ax = this.segmentX(this.pressedIdx);
+                int aw = this.segmentWidth(this.pressedIdx);
+                if (aw > 0) {
+                    vtx = drawRoundRectFill(staging, vtx, cap, fbW, fbH, ax, iy, aw, ih, this.segRadius());
+                }
+            }
+        }
+        if (this.hoverIdx >= 0) {
+            if (this.hoverIdx < this.segTotal) {
+                if (this.hoverIdx != this.pressedIdx) {
+                    int hx = this.segmentX(this.hoverIdx);
+                    int hw = this.segmentWidth(this.hoverIdx);
+                    if (hw > 0) {
+                        vtx = drawRoundRectFill(staging, vtx, cap, fbW, fbH, hx, iy, hw, ih, this.segRadius());
+                    }
+                }
+            }
+        }
+        return vtx;
+    }
+
+    int pushSeg(int[] staging, int vtx, int cap, int fbW, int fbH, double x0, double y0, double x1, double y1) {
+        return drawLineSeg(staging, vtx, cap, fbW, fbH, x0, y0, x1, y1);
+    }
+
+    int strokeRect(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
+        return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
+    }
+
+    int cornerSeg(int[] staging, int vtx, int cap, int fbW, int fbH, int rx, int ry, int rw, int rh, int rad) {
+        return drawRoundRectStroke(staging, vtx, cap, fbW, fbH, rx, ry, rw, rh, rad);
+    }
+
+    int paintOn(int[] staging, int vtx, int fbW, int fbH) {
+        this.draw();
+        if (this.visible() == false) {
+            return vtx;
+        }
+        int cap = staging.length;
+        if (fbW <= 0) {
+            return vtx;
+        }
+        if (fbH <= 0) {
+            return vtx;
+        }
+        int bx = this.x();
+        int by = this.y();
+        int bw = this.width();
+        int bh = this.height();
+        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, bw, bh, this.cornerRadius());
+        if (this.segTotal > 0) {
+            int iy = this.segInnerY();
+            int ih = this.segInnerH();
+            if (ih > 0) {
+                if (this.pressedIdx >= 0) {
+                    if (this.pressedIdx < this.segTotal) {
+                        int ax = this.segmentX(this.pressedIdx);
+                        int aw = this.segmentWidth(this.pressedIdx);
+                        if (aw > 0) {
+                            vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, ax, iy, aw, ih, this.segRadius());
+                        }
+                    }
+                }
+                if (this.hoverIdx >= 0) {
+                    if (this.hoverIdx < this.segTotal) {
+                        if (this.hoverIdx != this.pressedIdx) {
+                            int hx = this.segmentX(this.hoverIdx);
+                            int hw = this.segmentWidth(this.hoverIdx);
+                            if (hw > 0) {
+                                vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, hx, iy, hw, ih, this.segRadius());
+                            }
+                        }
+                    }
+                }
+                for (int i = 0; i < this.segTotal; i++) {
+                    string nm = this.segs[i];
+                    int tx = this.segTextX(i);
+                    int ty = this.segTextTop();
+                    // NOTEXT: vtx = drawText(staging, vtx, nm, tx, ty, 2, fbW, fbH, cap);
+                }
+            }
+        }
+        if (this.focusFlag == true) {
+            if (this.enabled() == true) {
+                int fx = bx - this.focusOffset();
+                int fy = by - this.focusOffset();
+                int fw = bw + this.focusOffset() * 2;
+                int fh = bh + this.focusOffset() * 2;
+                vtx = this.cornerSeg(staging, vtx, cap, fbW, fbH, fx, fy, fw, fh, this.cornerRadius());
+            }
+        }
+        return vtx;
+    }
+
+    public void destroy() {
+        this.segs = [""];
+        this.segWidths = [0];
+        this.segTotal = 0;
+        this.pressedIdx = -1;
+        this.hoverIdx = -1;
+        this.focusFlag = false;
+        this.themeLinked = false;
+        this.pressHandler = (void () { });
+        this.hasPress = false;
+        this.draw();
+    }
+
+    public Color fillColor() {
+        Theme look = currentTheme();
         return look.surface2();
     }
 }

@@ -4,14 +4,14 @@ mod export gui;
 //
 // Both controls are pure Silver state plus void () events: no natives, no
 // sibling imports, no region markers. Geometry comes from Control through
-// super(x, y, w, h). The frame pump reads draw roles every frame, resolved
+// super(x, y, width, height). The frame pump reads draw roles every frame, resolved
 // live from currentTheme() -- never a hardcoded channel value -- and issues
 // the rounded vulkan.qs draws itself (see button.sr draw reference).
 //
 // Opaque Mac gallery (example/styles.css lines 455-563 cdt plus cal plus
 // csw plus swatch plus cpop, example/index.html lines 321-367 picker card):
 // ColorPicker is a 34px square trigger (triggerSize, surface fill plus
-// sf-border rim at radius 8 via triggerRadius/GUI_CORNER_RADIUS) with a 2px
+// sf-border rim at radius 8 via triggerRadius/CORNER_RADIUS) with a 2px
 // padded inner fill (triggerPad/triggerInner) showing the picked color at
 // radius 5 (innerRadius), plus a 22px preset row (presetSize) at radius 6
 // (presetRadius) with an 8px gap (presetGap), plus a popup panel below the
@@ -36,38 +36,66 @@ mod export gui;
 // Focus draws accent outline rings (focusWidth/focusOffset). Disabled keeps
 // fills and rims with textDim labels and fires no events.
 //
-// Hue ramp approximation, documented: a true hue ramp needs six saturated
-// stops, which would be hardcoded channel values. This file never hardcodes
-// channels at draw sites. The hue track therefore reads track() with an
-// accent thumb, the hex label plus preview plus Done footer carry the exact
-// picked color as state, and the SV dot position derives from picked
-// channels as a saturation plus value proxy. All pixels stay theme-driven
-// while the picked color itself stays exact in state and text.
+// SV square plus hue ramp in REAL color, documented: the vulkan.qs color
+// pipeline interpolates per-vertex colors in the fragment stage
+// (SRC_ALPHA/ONE_MINUS_SRC_ALPHA), so the gallery stages true gradients
+// through existing public API (drawRectQuadCol, drawHueRampCol): no banding
+// steps, no new vk grants. The SV quad corners are white (top-left), the
+// live hue base (top-right, hueBaseColor() below) and black (bottom edge,
+// svBlack()), exactly the reference crossed ramps (.sv-sat white to
+// transparent horizontal over .sv-val transparent to black vertical on the
+// pure hue). The hue track is the six-stop rainbow via drawHueRampCol (the
+// .hueslider stops). All three corner colors are pure integer color math
+// (no theme roles, same sector math as syncRgbFromHsv); the track() role
+// stays as fallback data only. The SV dot plus hue thumb positions derive
+// from the live hueH/satS/valV mirror (S/V from the square, hue from the
+// line). All other pixels stay theme-driven while the picked color itself
+// stays exact in state and text. HSV math is pure integer color math (no
+// theme roles).
 //
 // Event rule: handlers are void () only. They read control state
-// (picked(), value()) instead of receiving payloads. Programmatic sets
-// (setPicked, setValue) plus gesture picks (pressCell, pressPreset,
-// pressDay, steppers, month nav) notify the stored handler on change only,
+// (picked(), hue(), saturation(), value(), hexLabel()) instead of receiving
+// payloads. Programmatic sets (setPicked, setHue, setSaturation, setValue,
+// setSv) plus gesture picks (pressCell, pressPreset, pressSv, pressHue,
+// submitHex, steps, pressDay, steppers, month nav) notify the stored handler
+// on change only,
 // so scripted and headless drivers observe the same event every user gesture
 // produces. Handlers are stored with bool flags plus null guards; invoking
 // happens only while the flag is set and the handler is bound. While
 // disabled every setter still stores state but never fires. Same-value sets,
-// re-picks, out-of-range presses and bad shapes are silent no-ops.
+// re-picks, out-of-range presses and bad shapes are silent no-ops. Hex typing
+// (appendHex, backspaceHex) dirties without firing; only submitHex fires,
+// on valid change only; invalid submits revert to the last valid hex.
 //
-// ColorPicker palette: a fixed curated array of 12 entries on a 4 by 3
-// grid. pressCell maps a pixel point to a palette entry, updates the
-// picked channels, moves the selected ring and the hover cell, and fires
-// onPick on change. pressPreset picks preset row entry i directly under the
-// same change-only rule. setPicked syncs the selected ring by lookup; a
-// custom color outside the palette parks the ring at -1.
+// ColorPicker palette: four reference presets in one row (trigger plus
+// four 22px swatches, GALLERY_SPEC Card 12 + example/index.html #sec-pickers):
+// Preset blue #0A6CD6, Preset orange #E65C22, Preset green #2BB84D,
+// Preset purple #7C5CFF. pressCell maps a pixel point to a preset entry
+// through paletteColumns()/paletteRows(), updates the picked channels,
+// moves the selected ring and the hover cell, syncs HSV plus hex, and fires
+// onPick on change.
+// pressPreset picks preset row entry i directly under the same change-only
+// rule (plus HSV/hex sync). setPicked syncs the selected ring by lookup plus
+// HSV/hex; a custom color outside
+// the palette parks the ring at -1.
 //
-// DateTimePicker value: fixed shape "YYYY-MM-DD HH:MM" composed from five
+// ColorPicker popup: SV square drag (pressSv/setFromSv, svHeld capture,
+// S = x across svSize, V = 100 minus y across svSize, clamped 0-100),
+// hue line drag (pressHue/setFromHue, hueHeld capture, H = x across hueW
+// scaled 0-360 clamped), Done closes (pressDone drops both captures),
+// presets set HSV from the preset RGB, hex field edits uppercase #RRGGBB
+// (appendHex filters hex digits plus leading #, backspaceHex trims,
+// submitHex validates 6 digits with optional # and parses or reverts).
+// Keyboard while focused: arrows move S/V (Left/Right sat, Up/Down val,
+// Shift+arrows hue, all by 2), Home/End park hue 0/360.
+//
+// DateTimePicker value: fixed shape "YYYY-MM-DDTHH:MM" composed from five
 // int fields. segmentIndex tracks the keyboard-adjust segment 0..4
 // (year, month, day, hour, minute). cycleSegment advances with wrap;
 // incrementSegment and decrementSegment adjust the active field with
 // wrap and clamp (day clamps to daysInMonth) and fire onChange.
 // setValue validates the whole shape (length plus separators plus digit
-// fields) and clamps ranges; bad shapes are silent no-ops. paintOn draws
+// fields, separator at 10 accepts "T" or " " for compat) and clamps ranges; bad shapes are silent no-ops. paintOn draws
 // the outer rect, the value text, the calendar glyph, and an accent
 // underline under the active segment. pressDay picks a calendar day cell.
 // prevMonth and nextMonth step the calendar month with day clamp.
@@ -98,52 +126,67 @@ class ColorPicker : Control {
     private bool popupOpen;
     private bool hovered;
     private bool focused;
-    GuiColor bg;
-    GuiColor fg;
-    GuiColor line;
-    GuiColor focus;
-    GuiColor selRing;
-    GuiColor trackC;
-    GuiColor thumbC;
-    GuiColor doneBg;
-    GuiColor doneInk;
-    GuiColor panel;
-    GuiColor hoverBg;
+    private int hueH;
+    private int satS;
+    private int valV;
+    private bool svHeld;
+    private bool hueHeld;
+    private string hexBuf;
+    Color bg;
+    Color fg;
+    Color line;
+    Color focus;
+    Color selRing;
+    Color trackC;
+    Color thumbC;
+    Color doneBg;
+    Color doneInk;
+    Color panel;
+    Color hoverBg;
 
-    construct(int x, int y, int w, int h) {
-        super(x, y, w, h);
+    construct(int x, int y, int width, int height) {
+        super(x, y, width, height);
         this.setPosition(x, y);
-        this.setSize(w, h);
-        this.pickR = 255;
-        this.pickG = 255;
-        this.pickB = 255;
+        this.setSize(width, height);
+        this.pickR = 10;
+        this.pickG = 108;
+        this.pickB = 214;
         this.pickA = 255;
         this.pickHandler = (void () { });
         this.hasPick = false;
-        this.palR = [255, 0, 0, 255, 0, 255, 255, 128, 0, 128, 255, 0];
-        this.palG = [0, 255, 0, 255, 255, 0, 128, 0, 0, 128, 255, 120];
-        this.palB = [0, 0, 255, 0, 255, 255, 0, 255, 0, 128, 255, 215];
-        this.palTotal = 12;
-        this.selIdx = 10;
+        this.palR = [10, 230, 43, 124];
+        this.palG = [108, 92, 184, 92];
+        this.palB = [214, 34, 77, 255];
+        this.palTotal = 4;
+        this.selIdx = 0;
         this.hoverIdx = -1;
         this.popupOpen = false;
         this.hovered = false;
         this.focused = false;
+        this.hueH = 0;
+        this.satS = 0;
+        this.valV = 0;
+        this.svHeld = false;
+        this.hueHeld = false;
+        this.hexBuf = "#000000";
+        this.syncHsvFromRgb();
+        this.syncHexFromRgb();
+        this.setControlKind(kindColorPicker);
         this.draw();
     }
 
-    public GuiColor picked() {
-        return new GuiColor(this.pickR, this.pickG, this.pickB, this.pickA);
+    public Color picked() {
+        return new Color(this.pickR, this.pickG, this.pickB, this.pickA);
     }
 
-    public void setPicked(GuiColor c) {
-        if (c == null) {
+    public void setPicked(Color newColor) {
+        if (newColor == null) {
             return;
         }
-        int nr = c.r();
-        int ng = c.g();
-        int nb = c.b();
-        int na = c.a();
+        int nr = newColor.r();
+        int ng = newColor.g();
+        int nb = newColor.b();
+        int na = newColor.a();
         if (nr == this.pickR) {
             if (ng == this.pickG) {
                 if (nb == this.pickB) {
@@ -158,7 +201,14 @@ class ColorPicker : Control {
         this.pickB = nb;
         this.pickA = na;
         this.selIdx = this.findPaletteIndex(nr, ng, nb);
+        this.syncHsvFromRgb();
+        this.syncHexFromRgb();
+        this.draw();
+        this.markDirty();
         if (this.enabled() == false) {
+            return;
+        }
+        if (this.visible() == false) {
             return;
         }
         if (this.hasPick == false) {
@@ -184,20 +234,20 @@ class ColorPicker : Control {
     }
 
     public int paletteRows() {
-        return 3;
+        return 1;
     }
 
-    public GuiColor paletteAt(int i) {
+    public Color paletteAt(int i) {
         if (i < 0) {
-            return new GuiColor(0, 0, 0, 255);
+            return new Color(0, 0, 0, 255);
         }
         if (i >= this.palTotal) {
-            return new GuiColor(0, 0, 0, 255);
+            return new Color(0, 0, 0, 255);
         }
         int cr = this.palR[i];
         int cg = this.palG[i];
         int cb = this.palB[i];
-        return new GuiColor(cr, cg, cb, 255);
+        return new Color(cr, cg, cb, 255);
     }
 
     public int selectedIndex() {
@@ -211,13 +261,19 @@ class ColorPicker : Control {
     public void setHoverCell(int i) {
         if (i < 0) {
             this.hoverIdx = -1;
+            this.draw();
+            this.markDirty();
             return;
         }
         if (i >= this.palTotal) {
             this.hoverIdx = -1;
+            this.draw();
+            this.markDirty();
             return;
         }
         this.hoverIdx = i;
+        this.draw();
+        this.markDirty();
     }
 
     public int findPaletteIndex(int r, int g, int b) {
@@ -237,8 +293,8 @@ class ColorPicker : Control {
     }
 
     public void pressCell(int px, int py) {
-        int cols = 4;
-        int rows = 3;
+        int cols = this.paletteColumns();
+        int rows = this.paletteRows();
         int bw = this.width();
         int bh = this.height();
         if (bw <= 0) {
@@ -300,6 +356,8 @@ class ColorPicker : Control {
                 if (nb == this.pickB) {
                     this.selIdx = idx;
                     this.hoverIdx = idx;
+                    this.draw();
+                    this.markDirty();
                     return;
                 }
             }
@@ -310,7 +368,14 @@ class ColorPicker : Control {
         this.pickA = 255;
         this.selIdx = idx;
         this.hoverIdx = idx;
+        this.syncHsvFromRgb();
+        this.syncHexFromRgb();
+        this.draw();
+        this.markDirty();
         if (this.enabled() == false) {
+            return;
+        }
+        if (this.visible() == false) {
             return;
         }
         if (this.hasPick == false) {
@@ -337,6 +402,8 @@ class ColorPicker : Control {
                 if (nb == this.pickB) {
                     this.selIdx = i;
                     this.hoverIdx = i;
+                    this.draw();
+                    this.markDirty();
                     return;
                 }
             }
@@ -347,7 +414,14 @@ class ColorPicker : Control {
         this.pickA = 255;
         this.selIdx = i;
         this.hoverIdx = i;
+        this.syncHsvFromRgb();
+        this.syncHexFromRgb();
+        this.draw();
+        this.markDirty();
         if (this.enabled() == false) {
+            return;
+        }
+        if (this.visible() == false) {
             return;
         }
         if (this.hasPick == false) {
@@ -365,10 +439,16 @@ class ColorPicker : Control {
 
     public void openPopup() {
         this.popupOpen = true;
+        this.draw();
+        this.markDirty();
     }
 
     public void closePopup() {
         this.popupOpen = false;
+        this.svHeld = false;
+        this.hueHeld = false;
+        this.draw();
+        this.markDirty();
     }
 
     public void togglePopup() {
@@ -377,6 +457,8 @@ class ColorPicker : Control {
         } else {
             this.popupOpen = true;
         }
+        this.draw();
+        this.markDirty();
     }
 
     public void press() {
@@ -385,6 +467,8 @@ class ColorPicker : Control {
         } else {
             this.popupOpen = true;
         }
+        this.draw();
+        this.markDirty();
     }
 
     public bool isHovered() {
@@ -393,6 +477,8 @@ class ColorPicker : Control {
 
     public void setHovered(bool v) {
         this.hovered = v;
+        this.draw();
+        this.markDirty();
     }
 
     public bool isFocused() {
@@ -401,18 +487,755 @@ class ColorPicker : Control {
 
     public void setFocused(bool v) {
         this.focused = v;
+        this.draw();
+        this.markDirty();
     }
 
     public string hexLabel() {
-        return this.picked().toHex();
+        if (this.hexBuf == null) {
+            return this.composeHex();
+        }
+        return this.hexBuf;
     }
 
-    public GuiColor previewColor() {
+    public Color previewColor() {
         return this.picked();
     }
 
     public string doneLabel() {
         return "Done";
+    }
+
+    public string presetLabel(int i) {
+        if (i == 0) {
+            return "Preset blue";
+        } else {
+            if (i == 1) {
+                return "Preset orange";
+            } else {
+                if (i == 2) {
+                    return "Preset green";
+                } else {
+                    if (i == 3) {
+                        return "Preset purple";
+                    } else {
+                        return "";
+                    }
+                }
+            }
+        }
+    }
+
+    public string dialogLabel() {
+        return "Choose color";
+    }
+
+    public string hueLabel() {
+        return "Hue";
+    }
+
+    public void pressDone() {
+        this.popupOpen = false;
+        this.svHeld = false;
+        this.hueHeld = false;
+        this.draw();
+        this.markDirty();
+    }
+
+    // ---- HSV state (0-360 hue, 0-100 saturation/value) plus hex ----
+    //
+    // picked Color stays the single RGB source of truth; hueH/satS/valV are
+    // the derived HSV mirror and hexBuf the derived uppercase #RRGGBB text
+    // (live while idle, as-typed while the hex field edits). RGB edits
+    // (setPicked, pressCell, pressPreset, submitHex) sync HSV plus hex;
+    // HSV edits (setHue, setSaturation, setValue, setSv, setFromSv,
+    // setFromHue, steps) sync RGB plus hex. Conversions are pure integer
+    // math (no floats, no theme roles, no natives): sector 60-degree stops
+    // with p/q/t ramps, rounding (+50)/100 onto 0-255. Every storing method
+    // dirties; firing stays change-only like Slider (disabled, hidden or
+    // handler-less stores stay silent). Hex edits dirty without firing;
+    // only submitHex fires, on valid change only; invalid submits revert to
+    // the last valid hex with no crash on short or odd text.
+    public int hue() {
+        return this.hueH;
+    }
+
+    public int saturation() {
+        return this.satS;
+    }
+
+    public int value() {
+        return this.valV;
+    }
+
+    public void setHue(int h) {
+        if (h < 0) {
+            h = 0;
+        }
+        if (h > 360) {
+            h = 360;
+        }
+        if (h == this.hueH) {
+            return;
+        }
+        this.hueH = h;
+        this.syncRgbFromHsv();
+        this.syncHexFromRgb();
+        this.selIdx = this.findPaletteIndex(this.pickR, this.pickG, this.pickB);
+        this.draw();
+        this.markDirty();
+        if (this.enabled() == false) {
+            return;
+        }
+        if (this.visible() == false) {
+            return;
+        }
+        if (this.hasPick == false) {
+            return;
+        }
+        if (this.pickHandler == null) {
+            return;
+        }
+        this.pickHandler();
+    }
+
+    public void setSaturation(int s) {
+        this.setSv(s, this.valV);
+    }
+
+    public void setValue(int v) {
+        this.setSv(this.satS, v);
+    }
+
+    public void setSv(int s, int v) {
+        if (s < 0) {
+            s = 0;
+        }
+        if (s > 100) {
+            s = 100;
+        }
+        if (v < 0) {
+            v = 0;
+        }
+        if (v > 100) {
+            v = 100;
+        }
+        if (s == this.satS) {
+            if (v == this.valV) {
+                return;
+            }
+        }
+        this.satS = s;
+        this.valV = v;
+        this.syncRgbFromHsv();
+        this.syncHexFromRgb();
+        this.selIdx = this.findPaletteIndex(this.pickR, this.pickG, this.pickB);
+        this.draw();
+        this.markDirty();
+        if (this.enabled() == false) {
+            return;
+        }
+        if (this.visible() == false) {
+            return;
+        }
+        if (this.hasPick == false) {
+            return;
+        }
+        if (this.pickHandler == null) {
+            return;
+        }
+        this.pickHandler();
+    }
+
+    public void stepHueBy(int d) {
+        this.setHue(this.hueH + d);
+    }
+
+    public void stepSatBy(int d) {
+        this.setSv(this.satS + d, this.valV);
+    }
+
+    public void stepValBy(int d) {
+        this.setSv(this.satS, this.valV + d);
+    }
+
+    public bool svDragging() {
+        return this.svHeld;
+    }
+
+    public void setSvDragging(bool v) {
+        this.svHeld = v;
+        this.draw();
+        this.markDirty();
+    }
+
+    public bool hueDragging() {
+        return this.hueHeld;
+    }
+
+    public void setHueDragging(bool v) {
+        this.hueHeld = v;
+        this.draw();
+        this.markDirty();
+    }
+
+    public void setFromSv(int x, int y) {
+        int span = this.svSize();
+        if (span <= 0) {
+            return;
+        }
+        int s = (x - this.svX()) * 100 / span;
+        int v = 100 - (y - this.svY()) * 100 / span;
+        this.setSv(s, v);
+    }
+
+    public void setFromHue(int x) {
+        int w = this.hueW();
+        if (w <= 0) {
+            return;
+        }
+        int h = (x - this.hueX()) * 360 / w;
+        this.setHue(h);
+    }
+
+    public void pressSv(int x, int y) {
+        this.setSvDragging(true);
+        this.setFromSv(x, y);
+    }
+
+    public void pressHue(int x) {
+        this.setHueDragging(true);
+        this.setFromHue(x);
+    }
+
+    public bool inSv(int x, int y) {
+        if (x < this.svX()) {
+            return false;
+        }
+        if (y < this.svY()) {
+            return false;
+        }
+        if (x >= this.svX() + this.svSize()) {
+            return false;
+        }
+        if (y >= this.svY() + this.svSize()) {
+            return false;
+        }
+        return true;
+    }
+
+    public bool inHue(int x, int y) {
+        int hx = this.hueX();
+        int hy = this.hueY();
+        int hw = this.hueW();
+        int hh = this.hueHeight();
+        if (x < hx - 9) {
+            return false;
+        }
+        if (y < hy - 9) {
+            return false;
+        }
+        if (x >= hx + hw + 9) {
+            return false;
+        }
+        if (y >= hy + hh + 9) {
+            return false;
+        }
+        return true;
+    }
+
+    public bool inDone(int x, int y) {
+        if (x < this.doneX()) {
+            return false;
+        }
+        if (y < this.doneY()) {
+            return false;
+        }
+        if (x >= this.doneX() + this.doneWidth()) {
+            return false;
+        }
+        if (y >= this.doneY() + this.doneHeight()) {
+            return false;
+        }
+        return true;
+    }
+
+    public bool inPopup(int x, int y) {
+        if (x < this.popupX()) {
+            return false;
+        }
+        if (y < this.popupY()) {
+            return false;
+        }
+        if (x >= this.popupX() + this.popupWidth()) {
+            return false;
+        }
+        if (y >= this.popupY() + this.popupHeight()) {
+            return false;
+        }
+        return true;
+    }
+
+    public int presetAt(int x, int y) {
+        for (int i = 0; i < this.palTotal; i++) {
+            int px = this.presetX(i);
+            int py = this.presetY(i);
+            int ps = this.presetSize();
+            if (x < px) {
+                continue;
+            }
+            if (y < py) {
+                continue;
+            }
+            if (x >= px + ps) {
+                continue;
+            }
+            if (y >= py + ps) {
+                continue;
+            }
+            return i;
+        }
+        return -1;
+    }
+
+    public string composeHex() {
+        return "#" + this.hexByte(this.pickR) + this.hexByte(this.pickG) + this.hexByte(this.pickB);
+    }
+
+    string hexByte(int v) {
+        if (v < 0) {
+            v = 0;
+        }
+        if (v > 255) {
+            v = 255;
+        }
+        string digits = "0123456789ABCDEF";
+        int hi = (v >> 4) & 15;
+        int lo = v & 15;
+        string hc = digits[hi];
+        string lc = digits[lo];
+        return hc + lc;
+    }
+
+    void syncHexFromRgb() {
+        this.hexBuf = this.composeHex();
+    }
+
+    void syncHsvFromRgb() {
+        int r = this.pickR;
+        int g = this.pickG;
+        int b = this.pickB;
+        int mx = r;
+        if (g > mx) {
+            mx = g;
+        }
+        if (b > mx) {
+            mx = b;
+        }
+        int mn = r;
+        if (g < mn) {
+            mn = g;
+        }
+        if (b < mn) {
+            mn = b;
+        }
+        int d = mx - mn;
+        int v = mx * 100 / 255;
+        this.valV = v;
+        if (mx == 0) {
+            this.satS = 0;
+        } else {
+            this.satS = d * 100 / mx;
+        }
+        if (d == 0) {
+            this.hueH = 0;
+        } else {
+            if (mx == r) {
+                int hd = (g - b) * 60 / d;
+                if (hd < 0) {
+                    hd = hd + 360;
+                }
+                this.hueH = hd;
+            } else {
+                if (mx == g) {
+                    this.hueH = (b - r) * 60 / d + 120;
+                } else {
+                    this.hueH = (r - g) * 60 / d + 240;
+                }
+            }
+            if (this.hueH < 0) {
+                this.hueH = 0;
+            }
+            if (this.hueH > 360) {
+                this.hueH = 360;
+            }
+        }
+        if (this.satS < 0) {
+            this.satS = 0;
+        }
+        if (this.satS > 100) {
+            this.satS = 100;
+        }
+        if (this.valV < 0) {
+            this.valV = 0;
+        }
+        if (this.valV > 100) {
+            this.valV = 100;
+        }
+    }
+
+    void syncRgbFromHsv() {
+        int h = this.hueH;
+        int s = this.satS;
+        int v = this.valV;
+        if (h < 0) {
+            h = 0;
+        }
+        if (h > 360) {
+            h = 360;
+        }
+        if (s < 0) {
+            s = 0;
+        }
+        if (s > 100) {
+            s = 100;
+        }
+        if (v < 0) {
+            v = 0;
+        }
+        if (v > 100) {
+            v = 100;
+        }
+        this.hueH = h;
+        this.satS = s;
+        this.valV = v;
+        if (s == 0) {
+            int g0 = (v * 255 + 50) / 100;
+            this.pickR = g0;
+            this.pickG = g0;
+            this.pickB = g0;
+            this.pickA = 255;
+            return;
+        }
+        int hh = h;
+        if (hh >= 360) {
+            hh = 0;
+        }
+        int sector = hh / 60;
+        int f = hh % 60;
+        int p = v * (100 - s) / 100;
+        int q = v * (100 - s * f / 60) / 100;
+        int t = v * (100 - s * (60 - f) / 60) / 100;
+        int r100 = v;
+        int g100 = p;
+        int b100 = q;
+        if (sector == 0) {
+            r100 = v;
+            g100 = t;
+            b100 = p;
+        } else {
+            if (sector == 1) {
+                r100 = q;
+                g100 = v;
+                b100 = p;
+            } else {
+                if (sector == 2) {
+                    r100 = p;
+                    g100 = v;
+                    b100 = t;
+                } else {
+                    if (sector == 3) {
+                        r100 = p;
+                        g100 = q;
+                        b100 = v;
+                    } else {
+                        if (sector == 4) {
+                            r100 = t;
+                            g100 = p;
+                            b100 = v;
+                        } else {
+                            r100 = v;
+                            g100 = p;
+                            b100 = q;
+                        }
+                    }
+                }
+            }
+        }
+        this.pickR = (r100 * 255 + 50) / 100;
+        this.pickG = (g100 * 255 + 50) / 100;
+        this.pickB = (b100 * 255 + 50) / 100;
+        this.pickA = 255;
+    }
+
+    // Pure hue-base color: HSV(hueH, 100, 100) through the same integer
+    // sector math as syncRgbFromHsv above (60-degree stops with p/q/t
+    // ramps, rounding (+50)/100 onto 0-255). Reads hueH only: no state
+    // change, no draw, no dirty, no fire, so the gallery SV quad can call
+    // it every frame for its live top-right corner. Sector ends land on
+    // the rainbow stops exactly (0 red, 60 yellow, 120 green, 180 cyan,
+    // 240 blue, 300 magenta, 360 red).
+    public Color hueBaseColor() {
+        int hb = this.hueH;
+        if (hb < 0) {
+            hb = 0;
+        }
+        if (hb > 360) {
+            hb = 360;
+        }
+        int hh = hb;
+        if (hh >= 360) {
+            hh = 0;
+        }
+        int sector = hh / 60;
+        int f = hh % 60;
+        int vv = 100;
+        int ss = 100;
+        int p = vv * (100 - ss) / 100;
+        int q = vv * (100 - ss * f / 60) / 100;
+        int t = vv * (100 - ss * (60 - f) / 60) / 100;
+        int r100 = vv;
+        int g100 = p;
+        int b100 = q;
+        if (sector == 0) {
+            r100 = vv;
+            g100 = t;
+            b100 = p;
+        } else {
+            if (sector == 1) {
+                r100 = q;
+                g100 = vv;
+                b100 = p;
+            } else {
+                if (sector == 2) {
+                    r100 = p;
+                    g100 = vv;
+                    b100 = t;
+                } else {
+                    if (sector == 3) {
+                        r100 = p;
+                        g100 = q;
+                        b100 = vv;
+                    } else {
+                        if (sector == 4) {
+                            r100 = t;
+                            g100 = p;
+                            b100 = vv;
+                        } else {
+                            r100 = vv;
+                            g100 = p;
+                            b100 = q;
+                        }
+                    }
+                }
+            }
+        }
+        int rr = (r100 * 255 + 50) / 100;
+        int gg = (g100 * 255 + 50) / 100;
+        int bb = (b100 * 255 + 50) / 100;
+        return new Color(rr, gg, bb, 255);
+    }
+
+    // SV quad fixed corners (GALLERY_SPEC 6.4, same both themes: data like
+    // the palette presets, not theme roles): top-left white, bottom edge
+    // black. Pure constructors, no state, no draw.
+    public Color svWhite() {
+        return new Color(255, 255, 255, 255);
+    }
+
+    public Color svBlack() {
+        return new Color(0, 0, 0, 255);
+    }
+
+    bool isHexDigit(char ch) {
+        if (ch >= '0') {
+            if (ch <= '9') {
+                return true;
+            }
+        }
+        if (ch >= 'A') {
+            if (ch <= 'F') {
+                return true;
+            }
+        }
+        if (ch >= 'a') {
+            if (ch <= 'f') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    int hexVal(char ch) {
+        if (ch >= '0') {
+            if (ch <= '9') {
+                return ch - '0';
+            }
+        }
+        if (ch >= 'A') {
+            if (ch <= 'F') {
+                return ch - 'A' + 10;
+            }
+        }
+        if (ch >= 'a') {
+            if (ch <= 'f') {
+                return ch - 'a' + 10;
+            }
+        }
+        return -1;
+    }
+
+    bool isHexValid(string s) {
+        if (s == null) {
+            return false;
+        }
+        int n = s.length;
+        if (n == 6) {
+            for (int i = 0; i < n; i++) {
+                char ch = s[i];
+                if (this.isHexDigit(ch) == false) {
+                    return false;
+                }
+            }
+            return true;
+        } else {
+            if (n == 7) {
+                string first = s.substring(0, 1);
+                if (first == "#") {
+                } else {
+                    return false;
+                }
+                for (int j = 1; j < n; j++) {
+                    char ch2 = s[j];
+                    if (this.isHexDigit(ch2) == false) {
+                        return false;
+                    }
+                }
+                return true;
+            } else {
+                return false;
+            }
+        }
+    }
+
+    int parseHexByte(string s, int off) {
+        char hi = s[off];
+        char lo = s[off + 1];
+        int hv = this.hexVal(hi);
+        int lv = this.hexVal(lo);
+        if (hv < 0) {
+            hv = 0;
+        }
+        if (lv < 0) {
+            lv = 0;
+        }
+        return hv * 16 + lv;
+    }
+
+    public void appendHex(string s) {
+        if (s == null) {
+            return;
+        }
+        if (s.length == 0) {
+            return;
+        }
+        char ch = s[0];
+        string cur = this.hexBuf;
+        if (cur == null) {
+            cur = "";
+        }
+        int n = cur.length;
+        if (n >= 7) {
+            return;
+        }
+        if (ch == '#') {
+            if (n != 0) {
+                return;
+            }
+            this.hexBuf = cur + "#";
+            this.draw();
+            this.markDirty();
+            return;
+        }
+        if (this.isHexDigit(ch) == false) {
+            return;
+        }
+        string one = s.substring(0, 1);
+        this.hexBuf = cur + one;
+        this.draw();
+        this.markDirty();
+    }
+
+    public void backspaceHex() {
+        string cur = this.hexBuf;
+        if (cur == null) {
+            return;
+        }
+        int n = cur.length;
+        if (n <= 0) {
+            return;
+        }
+        int mut last = n;
+        last--;
+        this.hexBuf = cur.substring(0, last);
+        this.draw();
+        this.markDirty();
+    }
+
+    public void submitHex() {
+        string cur = this.hexBuf;
+        if (cur == null) {
+            this.syncHexFromRgb();
+            this.draw();
+            this.markDirty();
+            return;
+        }
+        if (this.isHexValid(cur) == false) {
+            this.syncHexFromRgb();
+            this.draw();
+            this.markDirty();
+            return;
+        }
+        int n = cur.length;
+        int off = 0;
+        if (n == 7) {
+            off = 1;
+        }
+        int nr = this.parseHexByte(cur, off);
+        int ng = this.parseHexByte(cur, off + 2);
+        int nb = this.parseHexByte(cur, off + 4);
+        if (nr == this.pickR) {
+            if (ng == this.pickG) {
+                if (nb == this.pickB) {
+                    this.syncHexFromRgb();
+                    this.draw();
+                    this.markDirty();
+                    return;
+                }
+            }
+        }
+        this.pickR = nr;
+        this.pickG = ng;
+        this.pickB = nb;
+        this.pickA = 255;
+        this.syncHsvFromRgb();
+        this.syncHexFromRgb();
+        this.selIdx = this.findPaletteIndex(nr, ng, nb);
+        this.draw();
+        this.markDirty();
+        if (this.enabled() == false) {
+            return;
+        }
+        if (this.visible() == false) {
+            return;
+        }
+        if (this.hasPick == false) {
+            return;
+        }
+        if (this.pickHandler == null) {
+            return;
+        }
+        this.pickHandler();
     }
 
     public int triggerSize() {
@@ -467,7 +1290,7 @@ class ColorPicker : Control {
     }
 
     public int popupRadius() {
-        return GUI_CORNER_RADIUS;
+        return CORNER_RADIUS;
     }
 
     public int svSize() {
@@ -475,7 +1298,7 @@ class ColorPicker : Control {
     }
 
     public int svRadius() {
-        return GUI_CORNER_RADIUS;
+        return CORNER_RADIUS;
     }
 
     // SV dot ring radius: half the 16px dot edge (gallery .sv-dot).
@@ -540,7 +1363,7 @@ class ColorPicker : Control {
     }
 
     public int focusWidth() {
-        return GUI_FOCUS_WIDTH;
+        return FOCUS_WIDTH;
     }
 
     public int focusOffset() {
@@ -619,7 +1442,7 @@ class ColorPicker : Control {
         if (span <= 0) {
             return this.svX();
         }
-        return this.svX() + this.pickR * span / 255;
+        return this.svX() + this.satS * span / 100;
     }
 
     public int svDotY() {
@@ -627,7 +1450,7 @@ class ColorPicker : Control {
         if (span2 <= 0) {
             return this.svY();
         }
-        return this.svY() + (255 - this.pickG) * span2 / 255;
+        return this.svY() + (100 - this.valV) * span2 / 100;
     }
 
     public int hueX() {
@@ -647,9 +1470,7 @@ class ColorPicker : Control {
         if (w <= 0) {
             return this.hueX();
         }
-        int mut sum = this.pickR + this.pickG;
-        sum = sum + this.pickB;
-        return this.hueX() + sum * w / 765;
+        return this.hueX() + this.hueH * w / 360;
     }
 
     public int hueThumbY() {
@@ -680,13 +1501,13 @@ class ColorPicker : Control {
         return this.previewY() + (this.previewSize() - this.doneHeight()) / 2;
     }
 
-    public GuiColor fillColor() {
-        GuiTheme look = currentTheme();
+    public Color fillColor() {
+        Theme look = currentTheme();
         return look.surface();
     }
 
     void draw() {
-        GuiTheme th = currentTheme();
+        Theme th = currentTheme();
         this.bg = th.surface();
         if (this.enabled() == false) {
             this.fg = th.textDim();
@@ -708,47 +1529,47 @@ class ColorPicker : Control {
         this.hoverBg = th.surface2();
     }
 
-    GuiColor drawBg() {
-        return this.bg;
+    Color drawBg() {
+        return this.styleBg(this.bg);
     }
 
-    GuiColor drawFg() {
-        return this.fg;
+    Color drawFg() {
+        return this.styleFg(this.fg);
     }
 
-    GuiColor drawLine() {
-        return this.line;
+    Color drawLine() {
+        return this.styleLine(this.line);
     }
 
-    GuiColor drawFocus() {
+    Color drawFocus() {
         return this.focus;
     }
 
-    GuiColor drawAccent() {
+    Color drawAccent() {
         return this.selRing;
     }
 
-    GuiColor drawTrack() {
+    Color drawTrack() {
         return this.trackC;
     }
 
-    GuiColor drawThumb() {
+    Color drawThumb() {
         return this.thumbC;
     }
 
-    GuiColor drawDoneBg() {
+    Color drawDoneBg() {
         return this.doneBg;
     }
 
-    GuiColor drawDoneInk() {
+    Color drawDoneInk() {
         return this.doneInk;
     }
 
-    GuiColor drawPanel() {
+    Color drawPanel() {
         return this.panel;
     }
 
-    GuiColor drawHover() {
+    Color drawHover() {
         return this.hoverBg;
     }
 
@@ -880,20 +1701,24 @@ class ColorPicker : Control {
         int dox = this.doneX();
         int doy = this.doneY();
         vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, dox, doy, this.doneWidth(), this.doneHeight(), this.popupRadius());
-        // NOTEXT: vtx = drawText(staging, vtx, this.doneLabel(), dox + GUI_PADDING, doy + 5, 2, fbW, fbH, cap);
+        // NOTEXT: vtx = drawText(staging, vtx, this.doneLabel(), dox + PADDING, doy + 5, 2, fbW, fbH, cap);
         return vtx;
     }
 
     void destroy() {
-        this.pickR = 255;
-        this.pickG = 255;
-        this.pickB = 255;
+        this.pickR = 10;
+        this.pickG = 108;
+        this.pickB = 214;
         this.pickA = 255;
-        this.selIdx = 10;
+        this.selIdx = 0;
         this.hoverIdx = -1;
         this.popupOpen = false;
         this.hovered = false;
         this.focused = false;
+        this.svHeld = false;
+        this.hueHeld = false;
+        this.syncHsvFromRgb();
+        this.syncHexFromRgb();
         this.pickHandler = (void () { });
         this.hasPick = false;
         this.draw();
@@ -915,23 +1740,23 @@ class DateTimePicker : Control {
     private bool focused;
     void () changeHandler;
     private bool hasChange;
-    GuiColor bg;
-    GuiColor fg;
-    GuiColor line;
-    GuiColor focus;
-    GuiColor selBg;
-    GuiColor selInk;
-    GuiColor todayRing;
-    GuiColor dimC;
-    GuiColor navBg;
-    GuiColor doneBg;
-    GuiColor doneInk;
-    GuiColor panel;
+    Color bg;
+    Color fg;
+    Color line;
+    Color focus;
+    Color selBg;
+    Color selInk;
+    Color todayRing;
+    Color dimC;
+    Color navBg;
+    Color doneBg;
+    Color doneInk;
+    Color panel;
 
-    construct(int x, int y, int w, int h) {
-        super(x, y, w, h);
+    construct(int x, int y, int width, int height) {
+        super(x, y, width, height);
         this.setPosition(x, y);
-        this.setSize(w, h);
+        this.setSize(width, height);
         this.pickYear = 2026;
         this.pickMonth = 1;
         this.pickDay = 1;
@@ -946,6 +1771,7 @@ class DateTimePicker : Control {
         this.focused = false;
         this.changeHandler = (void () { });
         this.hasChange = false;
+        this.setControlKind(kindDateTimePicker);
         this.draw();
     }
 
@@ -953,38 +1779,41 @@ class DateTimePicker : Control {
         return this.composeValue();
     }
 
-    public void setValue(string v) {
-        if (v == null) {
+    public void setValue(string newValue) {
+        if (newValue == null) {
             return;
         }
-        if (v.length != 16) {
+        if (newValue.length != 16) {
             return;
         }
-        string s4 = v.substring(4, 1);
+        string s4 = newValue.substring(4, 1);
         if (s4 == "-") {
         } else {
             return;
         }
-        string s7 = v.substring(7, 1);
+        string s7 = newValue.substring(7, 1);
         if (s7 == "-") {
         } else {
             return;
         }
-        string s10 = v.substring(10, 1);
+        string s10 = newValue.substring(10, 1);
         if (s10 == " ") {
         } else {
-            return;
+            if (s10 == "T") {
+            } else {
+                return;
+            }
         }
-        string s13 = v.substring(13, 1);
+        string s13 = newValue.substring(13, 1);
         if (s13 == ":") {
         } else {
             return;
         }
-        string ys = v.substring(0, 4);
-        string mos = v.substring(5, 2);
-        string ds = v.substring(8, 2);
-        string hs = v.substring(11, 2);
-        string mis = v.substring(14, 2);
+        string ys = newValue.substring(0, 4);
+        string mos = newValue.substring(5, 2);
+        string ds = newValue.substring(8, 2);
+        string hs = newValue.substring(11, 2);
+        string mis = newValue.substring(14, 2);
         if (this.isDigits(ys)) {
         } else {
             return;
@@ -1057,7 +1886,12 @@ class DateTimePicker : Control {
         this.pickDay = nd;
         this.pickHour = nh;
         this.pickMinute = nmi;
+        this.draw();
+        this.markDirty();
         if (this.enabled() == false) {
+            return;
+        }
+        if (this.visible() == false) {
             return;
         }
         if (this.hasChange == false) {
@@ -1137,6 +1971,8 @@ class DateTimePicker : Control {
             nxt = 0;
         }
         this.segIdx = nxt;
+        this.draw();
+        this.markDirty();
     }
 
     public void incrementSegment() {
@@ -1200,7 +2036,12 @@ class DateTimePicker : Control {
                 }
             }
         }
+        this.draw();
+        this.markDirty();
         if (this.enabled() == false) {
+            return;
+        }
+        if (this.visible() == false) {
             return;
         }
         if (this.hasChange == false) {
@@ -1273,7 +2114,12 @@ class DateTimePicker : Control {
                 }
             }
         }
+        this.draw();
+        this.markDirty();
         if (this.enabled() == false) {
+            return;
+        }
+        if (this.visible() == false) {
             return;
         }
         if (this.hasChange == false) {
@@ -1291,10 +2137,14 @@ class DateTimePicker : Control {
 
     public void openCalendar() {
         this.calOpen = true;
+        this.draw();
+        this.markDirty();
     }
 
     public void closeCalendar() {
         this.calOpen = false;
+        this.draw();
+        this.markDirty();
     }
 
     public void toggleCalendar() {
@@ -1303,6 +2153,8 @@ class DateTimePicker : Control {
         } else {
             this.calOpen = true;
         }
+        this.draw();
+        this.markDirty();
     }
 
     public void press() {
@@ -1311,6 +2163,8 @@ class DateTimePicker : Control {
         } else {
             this.calOpen = true;
         }
+        this.draw();
+        this.markDirty();
     }
 
     public bool isHovered() {
@@ -1319,6 +2173,8 @@ class DateTimePicker : Control {
 
     public void setHovered(bool v) {
         this.hovered = v;
+        this.draw();
+        this.markDirty();
     }
 
     public bool isFocused() {
@@ -1327,6 +2183,8 @@ class DateTimePicker : Control {
 
     public void setFocused(bool v) {
         this.focused = v;
+        this.draw();
+        this.markDirty();
     }
 
     public int selectedYear() {
@@ -1384,6 +2242,8 @@ class DateTimePicker : Control {
         this.todayYear = y;
         this.todayMonth = mo;
         this.todayDay = d;
+        this.draw();
+        this.markDirty();
     }
 
     public string monthName(int mo) {
@@ -1478,12 +2338,108 @@ class DateTimePicker : Control {
         return "Done";
     }
 
+    public string dialogLabel() {
+        return "Choose date and time";
+    }
+
+    public string padHour() {
+        return this.pad2(this.pickHour);
+    }
+
+    public string padMinute() {
+        return this.pad2(this.pickMinute);
+    }
+
+    public string shortMonthName(int mo) {
+        if (mo == 1) {
+            return "Jan";
+        } else {
+            if (mo == 2) {
+                return "Feb";
+            } else {
+                if (mo == 3) {
+                    return "Mar";
+                } else {
+                    if (mo == 4) {
+                        return "Apr";
+                    } else {
+                        if (mo == 5) {
+                            return "May";
+                        } else {
+                            if (mo == 6) {
+                                return "Jun";
+                            } else {
+                                if (mo == 7) {
+                                    return "Jul";
+                                } else {
+                                    if (mo == 8) {
+                                        return "Aug";
+                                    } else {
+                                        if (mo == 9) {
+                                            return "Sep";
+                                        } else {
+                                            if (mo == 10) {
+                                                return "Oct";
+                                            } else {
+                                                if (mo == 11) {
+                                                    return "Nov";
+                                                } else {
+                                                    if (mo == 12) {
+                                                        return "Dec";
+                                                    } else {
+                                                        return "";
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    public string weekdayShort(int i) {
+        if (i == 0) {
+            return "Sun";
+        } else {
+            if (i == 1) {
+                return "Mon";
+            } else {
+                if (i == 2) {
+                    return "Tue";
+                } else {
+                    if (i == 3) {
+                        return "Wed";
+                    } else {
+                        if (i == 4) {
+                            return "Thu";
+                        } else {
+                            if (i == 5) {
+                                return "Fri";
+                            } else {
+                                if (i == 6) {
+                                    return "Sat";
+                                } else {
+                                    return "";
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     public int fieldRadius() {
         return this.cornerRadius();
     }
 
     // Selector-style field chrome (gallery .cdt-btn shares the .csel-btn
-    // 7/10 padding, 13.5px text mapping to GUI_FONT_SIZE 14, and the 16x14
+    // 7/10 padding, 13.5px text mapping to FONT_SIZE 14, and the 16x14
     // calendar glyph at radius 3): field text and glyph origins derive from
     // these so callers and paintOn() agree.
     public int fieldPadH() {
@@ -1495,11 +2451,11 @@ class DateTimePicker : Control {
     }
 
     public int fieldTextSize() {
-        return GUI_FONT_SIZE;
+        return FONT_SIZE;
     }
 
     public int textSize() {
-        return GUI_FONT_SIZE;
+        return FONT_SIZE;
     }
 
     public int glyphW() {
@@ -1519,7 +2475,7 @@ class DateTimePicker : Control {
     }
 
     public int panelRadius() {
-        return GUI_CORNER_RADIUS;
+        return CORNER_RADIUS;
     }
 
     public int calWidth() {
@@ -1636,7 +2592,7 @@ class DateTimePicker : Control {
     }
 
     public int focusWidth() {
-        return GUI_FOCUS_WIDTH;
+        return FOCUS_WIDTH;
     }
 
     public int focusOffset() {
@@ -1660,7 +2616,72 @@ class DateTimePicker : Control {
     }
 
     public int firstWeekday() {
-        return 0;
+        return this.weekdayMondayFirst(this.pickYear, this.pickMonth, 1);
+    }
+
+    int weekdayMondayFirst(int y, int mo, int d) {
+        int mut yy = y;
+        int t = 0;
+        if (mo == 1) {
+            t = 0;
+        } else {
+            if (mo == 2) {
+                t = 3;
+            } else {
+                if (mo == 3) {
+                    t = 2;
+                } else {
+                    if (mo == 4) {
+                        t = 5;
+                    } else {
+                        if (mo == 5) {
+                            t = 0;
+                        } else {
+                            if (mo == 6) {
+                                t = 3;
+                            } else {
+                                if (mo == 7) {
+                                    t = 5;
+                                } else {
+                                    if (mo == 8) {
+                                        t = 1;
+                                    } else {
+                                        if (mo == 9) {
+                                            t = 4;
+                                        } else {
+                                            if (mo == 10) {
+                                                t = 6;
+                                            } else {
+                                                if (mo == 11) {
+                                                    t = 2;
+                                                } else {
+                                                    if (mo == 12) {
+                                                        t = 4;
+                                                    } else {
+                                                        t = 0;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (mo < 3) {
+            yy--;
+        }
+        int sun = (yy + yy / 4 - yy / 100 + yy / 400 + t + d) % 7;
+        if (sun < 0) {
+            sun = 0;
+        }
+        if (sun == 0) {
+            return 6;
+        }
+        return sun - 1;
     }
 
     public int dayNumber(int row, int col) {
@@ -1732,7 +2753,12 @@ class DateTimePicker : Control {
             return;
         }
         this.pickDay = d;
+        this.draw();
+        this.markDirty();
         if (this.enabled() == false) {
+            return;
+        }
+        if (this.visible() == false) {
             return;
         }
         if (this.hasChange == false) {
@@ -1761,7 +2787,12 @@ class DateTimePicker : Control {
         if (this.pickDay > dim) {
             this.pickDay = dim;
         }
+        this.draw();
+        this.markDirty();
         if (this.enabled() == false) {
+            return;
+        }
+        if (this.visible() == false) {
             return;
         }
         if (this.hasChange == false) {
@@ -1790,7 +2821,12 @@ class DateTimePicker : Control {
         if (this.pickDay > dim2) {
             this.pickDay = dim2;
         }
+        this.draw();
+        this.markDirty();
         if (this.enabled() == false) {
+            return;
+        }
+        if (this.visible() == false) {
             return;
         }
         if (this.hasChange == false) {
@@ -1824,6 +2860,8 @@ class DateTimePicker : Control {
 
     public void pressDone() {
         this.calOpen = false;
+        this.draw();
+        this.markDirty();
     }
 
     public int dayX(int row, int col) {
@@ -2029,16 +3067,16 @@ class DateTimePicker : Control {
         string ds = this.pad2(this.pickDay);
         string hs = this.pad2(this.pickHour);
         string mis = this.pad2(this.pickMinute);
-        return ys + "-" + mos + "-" + ds + " " + hs + ":" + mis;
+        return ys + "-" + mos + "-" + ds + "T" + hs + ":" + mis;
     }
 
-    public GuiColor fillColor() {
-        GuiTheme active = currentTheme();
+    public Color fillColor() {
+        Theme active = currentTheme();
         return active.surface();
     }
 
     void draw() {
-        GuiTheme th = currentTheme();
+        Theme th = currentTheme();
         this.bg = th.surface();
         if (this.enabled() == false) {
             this.fg = th.textDim();
@@ -2061,51 +3099,51 @@ class DateTimePicker : Control {
         this.panel = th.surface();
     }
 
-    GuiColor drawBg() {
-        return this.bg;
+    Color drawBg() {
+        return this.styleBg(this.bg);
     }
 
-    GuiColor drawFg() {
-        return this.fg;
+    Color drawFg() {
+        return this.styleFg(this.fg);
     }
 
-    GuiColor drawLine() {
-        return this.line;
+    Color drawLine() {
+        return this.styleLine(this.line);
     }
 
-    GuiColor drawFocus() {
+    Color drawFocus() {
         return this.focus;
     }
 
-    GuiColor drawSelBg() {
+    Color drawSelBg() {
         return this.selBg;
     }
 
-    GuiColor drawSelInk() {
+    Color drawSelInk() {
         return this.selInk;
     }
 
-    GuiColor drawToday() {
+    Color drawToday() {
         return this.todayRing;
     }
 
-    GuiColor drawDim() {
+    Color drawDim() {
         return this.dimC;
     }
 
-    GuiColor drawNav() {
+    Color drawNav() {
         return this.navBg;
     }
 
-    GuiColor drawDoneBg() {
+    Color drawDoneBg() {
         return this.doneBg;
     }
 
-    GuiColor drawDoneInk() {
+    Color drawDoneInk() {
         return this.doneInk;
     }
 
-    GuiColor drawPanel() {
+    Color drawPanel() {
         return this.panel;
     }
 
@@ -2161,7 +3199,7 @@ class DateTimePicker : Control {
         if (ty < by) {
             ty = by;
         }
-        // NOTEXT: vtx = drawText(staging, vtx, cur, bx + GUI_PADDING, ty, 2, fbW, fbH, cap);
+        // NOTEXT: vtx = drawText(staging, vtx, cur, bx + PADDING, ty, 2, fbW, fbH, cap);
         int gx = bx + bw - this.fieldPadH() - this.glyphW();
         if (gx < bx) {
             gx = bx;
@@ -2282,7 +3320,7 @@ class DateTimePicker : Control {
         int dox2 = this.doneCalX();
         int doy2 = this.doneCalY();
         vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, dox2, doy2, this.doneWidth(), this.doneHeight(), this.panelRadius());
-        // NOTEXT: vtx = drawText(staging, vtx, this.doneLabel(), dox2 + GUI_PADDING, doy2 + 5, 2, fbW, fbH, cap);
+        // NOTEXT: vtx = drawText(staging, vtx, this.doneLabel(), dox2 + PADDING, doy2 + 5, 2, fbW, fbH, cap);
         return vtx;
     }
 

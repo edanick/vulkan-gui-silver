@@ -1,19 +1,28 @@
 {
     name: "gallery",
-    version: "0.1.0",
-    description: "GALLERY_SPEC chrome: theme data, layout helpers, menu bar, window frame, toolbar switchers, view-pane strip",
+    version: "0.2.0",
+    description: "High-level gallery consumer: host plus library-built chrome and cards",
     author: "Silver",
     copyright: "Copyright 2026 Silver",
     entry: "demo.sr",
     sources: [
-        "demo.sr"
+        "."
     ],
-    output: "../../build/gallery",
+    output: "../../build/gallery.exe",
     imports: [
-        "../../../vulkan-silver/build/vulkan.qs"
+        "../../../vulkan-silver/build/vulkan.qs",
+        "../../../ecss/build/ecss.qs",
+        "../../build/gui.qs"
     ],
     nativeModules: [
         { module: "vulkan1", windows: "vulkan-1.dll", linux: "libvulkan.so.1" },
-        { module: "x11", windows: "libX11.dll", linux: "libX11.so.6" }
+        { module: "x11", windows: "libX11.dll", linux: "libX11.so.6" },
+        { module: "w32u", windows: "user32.dll" },
+        { module: "w32g", windows: "gdi32.dll" },
+        { module: "w32m", windows: "imm32.dll" },
+        { module: "w32d", windows: "dwmapi.dll" },
+        { module: "w32k", windows: "kernel32.dll" },
+        { module: "w32c", windows: "msvcrt.dll" },
+        { module: "ntdll", windows: "ntdll.dll" }
     ]
 }

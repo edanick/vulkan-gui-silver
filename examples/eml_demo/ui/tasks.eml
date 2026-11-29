@@ -1,0 +1,39 @@
+// Silver Tasks -- the eml demo.
+//   layout   : this file
+//   look     : tasks.ecss
+//   behaviour: ../src/tasks.sr (the Logic file: plain void handlers)
+// After editing markup or handler names, regenerate the glue module:
+//   ../../tools/emlc/build/emlc.exe ui/tasks.eml      (run from examples/eml_demo)
+
+Window (Name = "Main", Title = "Silver Tasks", Width = 720, Height = 540,
+        Logic = "../src/tasks.sr", StyleSheet = "tasks.ecss",
+        OnLoad = "Startup") {
+
+    DropDownMenu (Name = "Menu") {
+        Menu (Text = "File") {
+            MenuItem (Text = "Uncheck all", OnClick = "UncheckAll");
+            Separator;
+            MenuItem (Text = "Quit", Hint = "Alt+F4", OnClick = "QuitApp");
+        }
+        Menu (Text = "View") {
+            MenuItem (Text = "Dark theme", OnClick = "UseDark");
+            MenuItem (Text = "Light theme", OnClick = "UseLight");
+        }
+    }
+
+    Label (Text = "My tasks", Class = "title");
+
+    Box (Class = "row") {
+        TextBox (Name = "NewTask", Placeholder = "What needs doing?", OnSubmit = "AddTask");
+        Button (Text = "Add", Kind = "primary", OnClick = "AddTask");
+    }
+
+    CheckListView (Name = "Tasks", OnChange = "TaskToggled") {
+        Item (Text = "Write the eml demo", Checked);
+        Item (Text = "Style it with ecss");
+        Item (Text = "Ship it");
+    }
+
+    ProgressBar (Name = "Done", Max = 100);
+    Label (Name = "Status", Class = "status");
+}

@@ -1,0 +1,96 @@
+mod export gui;
+
+// palette.sr -- theme role and look-data bridge.
+//
+// Maps the 15 semantic palette roles onto the live Theme (currentTheme()),
+// enforces the border rule (outlines derive from their fill family), provides
+// standard shadow/radii metrics, and packs Color values for the staging
+// emitters. Pure Silver over Color/Theme/currentTheme(): no natives, no vk
+// grants, no regions, no per-frame OS queries.
+
+// ---- 15 palette roles ----
+int roleBg = 0;
+int roleSurface = 1;
+int roleSurface2 = 2;
+int roleBgBorder = 3;
+int roleSfBorder = 4;
+int roleText = 5;
+int roleTextDim = 6;
+int roleAccent = 7;
+int roleAccentHi = 8;
+int roleAccentInk = 9;
+int roleDanger = 10;
+int roleWarn = 11;
+int roleOk = 12;
+int roleTrack = 13;
+int roleCodeBg = 14;
+
+public int themeRoleCount() { return 15; }
+
+// Live-theme color for a role. Unknown roles fall back to the surface.
+public Color themeRoleColor(int role) {
+    Theme th = currentTheme();
+    if (role == roleBg) { return th.background(); }
+    if (role == roleSurface) { return th.surface(); }
+    if (role == roleSurface2) { return th.surface2(); }
+    if (role == roleBgBorder) { return th.bgBorder(); }
+    if (role == roleSfBorder) { return th.border(); }
+    if (role == roleText) { return th.foreground(); }
+    if (role == roleTextDim) { return th.textDim(); }
+    if (role == roleAccent) { return th.accent(); }
+    if (role == roleAccentHi) { return th.accentHi(); }
+    if (role == roleAccentInk) { return th.accentInk(); }
+    if (role == roleDanger) { return th.danger(); }
+    if (role == roleWarn) { return th.warn(); }
+    if (role == roleOk) { return th.ok(); }
+    if (role == roleTrack) { return th.track(); }
+    if (role == roleCodeBg) { return th.surface2(); }
+    return th.surface();
+}
+
+public bool themeIsDark() {
+    Theme th = currentTheme();
+    return th.isDark();
+}
+
+// Shadow alpha per theme (.18 light, .55 dark).
+public int themeShadowAlpha() {
+    if (themeIsDark()) { return 140; }
+    return 46;
+}
+
+// ---- border rule: an outline is a lighter shade of its own fill ----
+public int themeBorderRole(int fillRole) {
+    if (fillRole == roleBg) { return roleBgBorder; }
+    if (fillRole == roleSurface) { return roleSfBorder; }
+    if (fillRole == roleSurface2) { return roleSfBorder; }
+    if (fillRole == roleAccent) { return roleAccentHi; }
+    if (fillRole == roleDanger) { return roleDanger; }
+    if (fillRole == roleCodeBg) { return roleBgBorder; }
+    return roleSfBorder;
+}
+
+// ---- standard radii ----
+public int themeRadiusWindow() { return 14; }
+
+public int themeRadiusCard() { return 12; }
+
+public int themeRadiusSmall() { return 7; }
+
+public int themeRadiusChip() { return 6; }
+
+public int themeRadiusStrip() { return 9; }
+
+// Live control radius: the look default until the caller re-skins it.
+public int themeRadius() { return defaultCornerRadius(); }
+
+// Pack a theme color for the *Col emitters (vulkan.qs rgb8 sRGB helper).
+public int themePack(Color c) {
+    if (c == null) { return rgb8(0, 0, 0); }
+    return rgb8(c.r(), c.g(), c.b());
+}
+
+// Pack a palette role straight to an emitter int.
+public int themePackRole(int role) {
+    return themePack(themeRoleColor(role));
+}

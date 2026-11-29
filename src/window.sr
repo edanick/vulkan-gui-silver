@@ -1,9 +1,19 @@
 mod export gui;
 
-// window.sr -- GuiWindow: native window handle plus chrome flag plus the
+// TitleBars -- who owns the window title bar. OS_DEFAULT lets the native
+// title bar show (the consumer creates a captioned window). CUSTOM drops the
+// native title bar entirely (borderless window) and relies on the library's
+// drawn TitleBar control at the top of the client as the real chrome: it is
+// draggable and carries the minimize/maximize/close controls.
+enum TitleBars {
+    OS_DEFAULT,
+    CUSTOM
+}
+
+// window.sr -- Window: native window handle plus chrome flag plus the
 // active view. Multiple windows coexist: every instance takes a unique int
-// handle from the guiWindowNextHandle counter slot and self-registers into
-// guiWindowList, which GuiApp.run() pumps. No singletons anywhere.
+// handle from the windowNextHandle counter slot and self-registers into
+// windowList, which App.run() pumps. No singletons anywhere.
 //
 // Handles are ints by design (this agent declares NO natives and NO vk*
 // grants): the M3 windowing milestone swaps the counter for real
@@ -18,47 +28,54 @@ mod export gui;
 // the active slot; activeView() returns null while no view is set, so
 // callers null-check before touching the tree.
 //
-// The guiWindow* free functions are module-internal helpers (gui-prefixed
-// per the facade convention, globally unique): the frame pump and headless
-// tests use them, consumers use the class API.
+// The window* free functions are module-internal helpers with globally
+// unique bare names: the frame pump and headless tests use them, consumers
+// use the class API.
 
-class GuiWindow {
+class Window {
     private string wname;
     private string wtitle;
     private int ww;
     private int wh;
     private int whandle;
-    private bool wchrome;
+    private int wtitlebar;
     private bool wshown;
     private bool wdead;
     private bool closeFired;
-    private GuiView wview;
+    private View wview;
     private bool hasView;
+    private Control wchrome;
     void () closeHandler;
     private bool hasClose;
+    void () chromeMinHandler;
+    private bool hasChromeMin;
+    void () chromeMaxHandler;
+    private bool hasChromeMax;
+    void () chromeCloseHandler;
+    private bool hasChromeClose;
 
-    construct(string name, string title, int w, int h) {
-        if (w < 0) { w = 0; }
-        if (h < 0) { h = 0; }
-        this.wname = name;
-        this.wtitle = title;
-        this.ww = w;
-        this.wh = h;
-        this.whandle = guiWindowTakeHandle();
-        this.wchrome = true;
+    construct(string windowName, string windowTitle, int width, int height) {
+        if (width < 0) { width = 0; }
+        if (height < 0) { height = 0; }
+        this.wname = windowName;
+        this.wtitle = windowTitle;
+        this.ww = width;
+        this.wh = height;
+        this.whandle = windowTakeHandle();
+        this.wtitlebar = TitleBars.OS_DEFAULT;
         this.wshown = false;
         this.wdead = false;
         this.closeFired = false;
         this.hasView = false;
         this.hasClose = false;
-        guiWindowRegister(this);
+        windowRegister(this);
     }
 
     public string name() { return this.wname; }
 
     public string title() { return this.wtitle; }
 
-    public void setTitle(string t) { this.wtitle = t; }
+    public void setTitle(string title) { this.wtitle = title; }
 
     public int width() { return this.ww; }
 
@@ -66,11 +83,21 @@ class GuiWindow {
 
     public int handle() { return this.whandle; }
 
-    public bool defaultTitleBar() { return this.wchrome; }
+    // Title-bar ownership mode (a TitleBars value). Default OS_DEFAULT.
+    public int titleBars() { return this.wtitlebar; }
 
-    public void setDefaultTitleBar(bool v) { this.wchrome = v; }
+    public void setTitleBars(TitleBars m) {
+        this.wtitlebar = m;
+    }
 
-    public void showView(GuiView v) {
+    // True when the consumer drew its own chrome and the native title bar
+    // must be dropped (borderless window).
+    public bool customTitleBar() {
+        if (this.wtitlebar == TitleBars.CUSTOM) { return true; }
+        return false;
+    }
+
+    public void showView(View v) {
         if (v == null) {
             this.hasView = false;
             return;
@@ -79,8 +106,11 @@ class GuiWindow {
         this.hasView = true;
     }
 
-    public GuiView activeView() {
+    public View activeView() {
         if (this.hasView == false) { return null; }
+        // A destroyed window keeps its registry slot but has no view, so
+        // the pump and the scene walk (which skip null views) ignore it.
+        if (this.wdead) { return null; }
         return this.wview;
     }
 
@@ -113,6 +143,44 @@ class GuiWindow {
         this.closeHandler = handler;
         this.hasClose = true;
     }
+
+    // Custom-chrome button intents. With TitleBars.CUSTOM the native caption
+    // is gone, so the drawn TitleBar's minimize/maximize/close must reach the
+    // OS window. The library cannot touch the handle, so the consumer pumps
+    // these void()-only callbacks into ShowWindow/quit; fireX is called by
+    // the TitleBar's button handlers (via the host). Set once at startup.
+    public void onChromeMinimize(void () handler) {
+        this.chromeMinHandler = handler;
+        this.hasChromeMin = true;
+    }
+
+    public void onChromeMaximize(void () handler) {
+        this.chromeMaxHandler = handler;
+        this.hasChromeMax = true;
+    }
+
+    public void onChromeClose(void () handler) {
+        this.chromeCloseHandler = handler;
+        this.hasChromeClose = true;
+    }
+
+    public void fireChromeMinimize() {
+        if (this.hasChromeMin == false) { return; }
+        if (this.chromeMinHandler == null) { return; }
+        this.chromeMinHandler();
+    }
+
+    public void fireChromeMaximize() {
+        if (this.hasChromeMax == false) { return; }
+        if (this.chromeMaxHandler == null) { return; }
+        this.chromeMaxHandler();
+    }
+
+    public void fireChromeClose() {
+        if (this.hasChromeClose == false) { return; }
+        if (this.chromeCloseHandler == null) { return; }
+        this.chromeCloseHandler();
+    }
 }
 
 // ---- Module-internal window registry (pump + test seam) ----
@@ -120,34 +188,34 @@ class GuiWindow {
 // element stores and push mutate through the handle without reassigning
 // the global. Handles start at 1; 0 always means no window.
 
-int[] guiWindowNextHandle = [1];
+int[] windowNextHandle = [1];
 
-GuiWindow[] guiWindowList = [];
+Window[] windowList = [];
 
-public int guiWindowTakeHandle() {
-    int h = guiWindowNextHandle[0];
-    guiWindowNextHandle[0] = h + 1;
+public int windowTakeHandle() {
+    int h = windowNextHandle[0];
+    windowNextHandle[0] = h + 1;
     return h;
 }
 
-public void guiWindowRegister(GuiWindow w) {
+public void windowRegister(Window w) {
     if (w == null) { return; }
-    guiWindowList.push(w);
+    windowList.push(w);
 }
 
-public int guiWindowCount() {
-    return guiWindowList.length;
+public int windowCount() {
+    return windowList.length;
 }
 
-public GuiWindow guiWindowAt(int i) {
-    if (i < 0 || i >= guiWindowList.length) { return null; }
-    return guiWindowList[i];
+public Window windowAt(int i) {
+    if (i < 0 || i >= windowList.length) { return null; }
+    return windowList[i];
 }
 
-public int guiWindowVisibleCount() {
+public int windowVisibleCount() {
     int n = 0;
-    for (int i = 0; i < guiWindowList.length; i++) {
-        GuiWindow w = guiWindowList[i];
+    for (int i = 0; i < windowList.length; i++) {
+        Window w = windowList[i];
         if (w == null) { continue; }
         if (w.wdead) { continue; }
         if (w.wshown) { n++; }

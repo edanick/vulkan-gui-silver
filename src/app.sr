@@ -1,6 +1,6 @@
 mod export gui;
 
-// app.sr -- GuiApp: event loop, start-up theme detection, frame pump.
+// app.sr -- App: event loop, start-up theme detection, frame pump.
 //
 // detectSystemTheme() runs ONCE per app, on the first run() call, and the
 // result is installed with setTheme() so every control reads live theme
@@ -10,7 +10,7 @@ mod export gui;
 //
 // run() pumps until quit() is called or no window is visible: each pass
 // fires the onFrame handler (when set) and then counts visible windows
-// through guiWindowVisibleCount(). With zero windows run() returns at
+// through windowVisibleCount(). With zero windows run() returns at
 // once, so headless layout tests (geometry/theme/trees, no natives) exit
 // without hanging. The per-window draw and native event work inside each
 // pass goes through vulkan.qs plus the manifest-declared windowing module;
@@ -19,8 +19,24 @@ mod export gui;
 // Handler reachability: anonymous void () bodies cannot capture locals,
 // so handlers touch the app through a module-global handle (method calls
 // through the handle mutate fine; only global reassignment is forbidden).
+//
+// Frame ownership: App is the single owner that pumps frames. run() is
+// the blocking loop; markDirtyAll()/cleanAll()/renderDirty() are its
+// one-step building blocks, shared with GuiHost so headless
+// consumers and the consumer-owned native presenter step the same
+// ownership protocol: mark (dirty all active trees), fire (one onFrame
+// tick), build (walk active trees into the staging buffers),
+// clean (rebuilt trees).
+//
+// NATIVE SPLIT (SPEC S3/S10.8): this library owns ALL drawing but never
+// touches a window handle -- #on regions are forbidden in .qs sources.
+// The consumer owns the native window handle plus the present pump: it
+// maps the X11/Win32 window, drives markDirtyAll()/renderDirty() once
+// per vsync through the vulkan.qs swapchain, and polls quitRequested()
+// (plus its own WM_DELETE flag) to end the loop. run() stays as the
+// headless/layout loop (no natives, exits when no window is visible).
 
-class GuiApp {
+class App {
     private bool quitFlag;
     private bool themeDone;
     void () frameHandler;
@@ -33,20 +49,126 @@ class GuiApp {
     }
 
     public void run() {
+        if (themePinned()) { this.themeDone = true; }
         if (this.themeDone == false) {
             setTheme(detectSystemTheme());
             this.themeDone = true;
         }
         while (this.quitFlag == false) {
             if (this.hasFrame) { this.frameHandler(); }
-            if (guiWindowVisibleCount() == 0) { this.quitFlag = true; }
+            if (windowVisibleCount() == 0) { this.quitFlag = true; }
         }
     }
 
     public void quit() { this.quitFlag = true; }
 
+    // Installs a theme now and skips the one-time system detection, so a
+    // theme chosen before the first frame (eml Theme = "dark") survives it.
+    public void useTheme(Theme t) {
+        if (t == null) { return; }
+        setTheme(t);
+        this.themeDone = true;
+    }
+
+    // Pollable quit for consumer-owned native pumps: the pump ends its
+    // present loop when this is true (set by quit(), usually from an
+    // onFrame hook or a WM_DELETE event). Pure bool read, headless-safe.
+    public bool quitRequested() { return this.quitFlag; }
+
     public void onFrame(void () handler) {
         this.frameHandler = handler;
         this.hasFrame = true;
+    }
+
+    // Mark every active view tree dirty (forces a rebuild next tick).
+    public void markDirtyAll() {
+        for (int i = 0; i < windowCount(); i++) {
+            Window w = windowAt(i);
+            if (w == null) { continue; }
+            View v = w.activeView();
+            if (v == null) { continue; }
+            v.markDirty();
+        }
+    }
+
+    // Clean every active view tree after the owner rebuilt it.
+    public void cleanAll() {
+        for (int i = 0; i < windowCount(); i++) {
+            Window w = windowAt(i);
+            if (w == null) { continue; }
+            View v = w.activeView();
+            if (v == null) { continue; }
+            v.cleanTree();
+        }
+    }
+
+    // One owned frame: a single onFrame tick, then clean what it rebuilt.
+    // Headless-safe (no natives, no windows needed); the native presenter
+    // calls this per vsync instead of inlining its own pump. The scene
+    // rebuild lives here (not in consumers): after the tick, the active
+    // view trees walk into the staging buffers through
+    // stageBuildScene(), so every dirty frame stages fresh pixels
+    // for the consumer's upload + record + submit + present path. With no
+    // windows, no staging, or no faces the build is a safe no-op.
+    // True when any active window's view tree is dirty or scrolling.
+    public bool anyDirty() {
+        if (this.scrollGliding()) { return true; }
+        if (stageNeedsBuild()) { return true; }
+        for (int i = 0; i < windowCount(); i++) {
+            Window w = windowAt(i);
+            if (w == null) { continue; }
+            View v = w.activeView();
+            if (v == null) { continue; }
+            if (v.treeDirty()) { return true; }
+        }
+        return false;
+    }
+
+    // Run per-tick callbacks (scroll glides + onFrame handler) without forcing
+    // a full scene rebuild unless something actually marked the tree dirty.
+    public void tickFrameOnly() {
+        if (themePinned()) { this.themeDone = true; }
+        if (this.themeDone == false) {
+            setTheme(detectSystemTheme());
+            this.themeDone = true;
+        }
+        this.stepScrollGlides();
+        if (this.hasFrame) { this.frameHandler(); }
+    }
+
+    // Build scene + clean dirty flags (caller already ran tickFrameOnly).
+    public void rebuildSceneOnly() {
+        stageBuildScene();
+        this.cleanAll();
+    }
+
+    public void renderDirty() {
+        this.tickFrameOnly();
+        stageBuildScene();
+        this.cleanAll();
+    }
+
+    // Advances every active view's eased wheel scroll by one frame.
+    public void stepScrollGlides() {
+        for (int i = 0; i < windowCount(); i++) {
+            Window w = windowAt(i);
+            if (w == null) { continue; }
+            View v = w.activeView();
+            if (v == null) { continue; }
+            v.stepScrollGlide();
+        }
+    }
+
+    // True while any active view still has an eased scroll in flight; a
+    // pump that naps between idle frames keeps full frame rate meanwhile.
+    public bool scrollGliding() {
+        for (int i = 0; i < windowCount(); i++) {
+            Window w = windowAt(i);
+            if (w == null) { continue; }
+            View v = w.activeView();
+            if (v == null) { continue; }
+            if (v.scrollGlideActive()) { return true; }
+        }
+        return false;
     }
 }

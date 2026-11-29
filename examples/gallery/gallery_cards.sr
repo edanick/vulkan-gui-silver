@@ -1,0 +1,2046 @@
+mod export gallery_cards;
+
+import * from gui;
+import * from gallery_chrome;
+
+// gallery_cards.sr -- 14 gallery content cards as retained trees (internal).
+//
+// Moved from examples/gallery/demo.sr (drawCardN sections) and GALLERY_SPEC
+// 4: every card is a builder returning a card-mode Box populated with REAL
+// S6 controls carrying the reference strings and reference initial states.
+// Builders take absolute page geometry (x, y, w, h); children are laid out
+// absolutely inside, so a placed card reads exactly like the reference grid.
+// No drawing, no staging, no natives, no regions. Stateless construction
+// only: runtime behavior (theme flip, view switch, selection) is owned by
+// GuiHost, which demos drive from void () handlers.
+
+// ---- card 1: Color swatches (fixed sample chips, both themes) ----
+// GALLERY_SPEC card 1: six 30x22 r6 rows (pitch 32 = 22 + 10 gap), each a
+// FIXED literal fill from gallery_theme.sr (background #EFF1F4, foreground
+// #202027, accent #0A6CD6, surface #FFFFFF, border #3C3C44, textDim #6F6F78)
+// over the live sf-border ring, unchanged in dark. This is the deliberate
+// exception to the theme-data rule (SPEC S7): draw sites read
+// currentTheme(), but these six sample chips are reference data like the
+// theme.sr palettes and the SVGView sample lits in image.sr, so the builder
+// pins each swatch Box via setSwatchFill() and the emitter's Box path paints
+// drawBg()/drawLine() (fixed fill, live ring). Labels sit 10px right of
+// each swatch (x + 56) with no overlap, so fitted text can never cover a
+// fill; parents paint before children, so the card never covers a swatch.
+// ---- fixed sample chips (GALLERY_SPEC card 1: literals, same both themes) ----
+Color gallerySwatchBackground() { return new Color(239, 241, 244, 255); }
+Color gallerySwatchForeground() { return new Color(32, 32, 39, 255); }
+Color gallerySwatchAccent() { return new Color(10, 108, 214, 255); }
+Color gallerySwatchSurface() { return new Color(255, 255, 255, 255); }
+Color gallerySwatchBorder() { return new Color(60, 60, 68, 255); }
+Color gallerySwatchTextDim() { return new Color(111, 111, 120, 255); }
+
+public Box galleryCardColor(int x, int y, int w, int h) {
+    Box card = galleryCardShell("Color rgb() / rgba()", "color.sr - borders are a lighter shade of their own fill.");
+    card.setPosition(x, y);
+    card.setSize(w, h);
+    int cwColor = w;
+    if (cwColor <= 0) { cwColor = 372; }
+    int ry = y + 64;
+    Box s0 = new Box(x + 16, ry, 30, 22);
+    s0.setCornerRadius(6);
+    s0.setSwatchFill(gallerySwatchBackground());
+    card.add(s0);
+    Label l0 = new Label("background #EFF1F4");
+    l0.setPosition(x + 56, ry);
+    l0.setSize(cwColor - 72, 20);
+    card.add(l0);
+    ry += 32;
+    Box s1 = new Box(x + 16, ry, 30, 22);
+    s1.setCornerRadius(6);
+    s1.setSwatchFill(gallerySwatchForeground());
+    card.add(s1);
+    Label l1 = new Label("foreground #202027");
+    l1.setPosition(x + 56, ry);
+    l1.setSize(cwColor - 72, 20);
+    card.add(l1);
+    ry += 32;
+    Box s2 = new Box(x + 16, ry, 30, 22);
+    s2.setCornerRadius(6);
+    s2.setSwatchFill(gallerySwatchAccent());
+    card.add(s2);
+    Label l2 = new Label("accent #0A6CD6");
+    l2.setPosition(x + 56, ry);
+    l2.setSize(cwColor - 72, 20);
+    card.add(l2);
+    ry += 32;
+    Box s3 = new Box(x + 16, ry, 30, 22);
+    s3.setCornerRadius(6);
+    s3.setSwatchFill(gallerySwatchSurface());
+    card.add(s3);
+    Label l3 = new Label("surface #FFFFFF");
+    l3.setPosition(x + 56, ry);
+    l3.setSize(cwColor - 72, 20);
+    card.add(l3);
+    ry += 32;
+    Box s4 = new Box(x + 16, ry, 30, 22);
+    s4.setCornerRadius(6);
+    s4.setSwatchFill(gallerySwatchBorder());
+    card.add(s4);
+    Label l4 = new Label("border #3C3C44 on dark");
+    l4.setPosition(x + 56, ry);
+    l4.setSize(cwColor - 72, 20);
+    card.add(l4);
+    ry += 32;
+    Box s5 = new Box(x + 16, ry, 30, 22);
+    s5.setCornerRadius(6);
+    s5.setSwatchFill(gallerySwatchTextDim());
+    card.add(s5);
+    Label l5 = new Label("textDim #6F6F78");
+    l5.setPosition(x + 56, ry);
+    l5.setSize(cwColor - 72, 20);
+    card.add(l5);
+    ry += 32;
+    Label hint = new Label("Draw sites read currentTheme() - never literals.");
+    hint.setPosition(x + 16, ry);
+    hint.setSize(cwColor - 32, 20);
+    card.add(hint);
+    return card;
+}
+
+// ---- card 2: Font specimens ----
+public Box galleryCardFont(int x, int y, int w, int h) {
+    Box card = galleryCardShell("Font (System, 13)", "font.sr - bold / italic flags, sized typeface runs.");
+    card.setPosition(x, y);
+    card.setSize(w, h);
+    int cwFont = w;
+    if (cwFont <= 0) { cwFont = 372; }
+    Label spec = new Label("Agile fox 0123456789");
+    spec.setPosition(x + 16, y + 64);
+    spec.setSize(cwFont - 32, 20);
+    card.add(spec);
+    Label styles = new Label("Bold semibold title - italic emphasis");
+    styles.setPosition(x + 16, y + 94);
+    styles.setSize(cwFont - 32, 20);
+    card.add(styles);
+    Label cap = new Label("12px secondary / caption - setBold() - setItalic()");
+    cap.setPosition(x + 16, y + 124);
+    cap.setSize(cwFont - 32, 20);
+    card.add(cap);
+    return card;
+}
+
+// ---- card 3: Theme switcher (live slots) ----
+// Buttons route through the toolbar host slot (gallery_chrome.sr): Light
+// parks themeLight(), Dark parks themeDark(), then dirties the active tree
+// like the toolbar theme strip. Handlers cannot capture locals (app.sr),
+// so the bodies below read the shared host slot. Every mutation dirties
+// through setTheme plus markDirty; no drawing, no staging, no natives here.
+void galleryOnThemeLight() {
+    setTheme(themeLight());
+    galleryMarkHostDirty();
+}
+
+void galleryOnThemeDark() {
+    setTheme(themeDark());
+    galleryMarkHostDirty();
+}
+
+// ---- card 3: Theme switcher ----
+public Box galleryCardTheme(int x, int y, int w, int h) {
+    Box card = galleryCardShell("Theme Dark / Light", "theme.sr - themeDark() - themeLight() - setTheme().");
+    card.setPosition(x, y);
+    card.setSize(w, h);
+    int cwTheme = w;
+    if (cwTheme <= 0) { cwTheme = 372; }
+    Button light = new Button("Light");
+    light.setPosition(x + 16, y + 64);
+    light.setSize(120, 32);
+    card.add(light);
+    Button dark = new Button("Dark");
+    dark.setPosition(x + 144, y + 64);
+    dark.setSize(120, 32);
+    card.add(dark);
+    Label hint = new Label("Same pixels everywhere: metrics come from theme data.");
+    hint.setPosition(x + 16, y + 106);
+    hint.setSize(cwTheme - 32, 20);
+    card.add(hint);
+    void () hLight;
+    hLight = (void () {
+        galleryOnThemeLight();
+    });
+    light.onClick(hLight);
+    void () hDark;
+    hDark = (void () {
+        galleryOnThemeDark();
+    });
+    dark.onClick(hDark);
+    return card;
+}
+
+// ---- card 4: Box / Label / Canvas (live slots) ----
+// Handlers cannot capture locals (app.sr), so the builder parks the live
+// link plus the live canvas here like the card 5 clip slot: the void ()
+// onLinkOpen body reads link() and the void () onDraw body reads the art
+// metrics, so each event observes live state. Every mutation dirties
+// through the setters plus add()/onLinkOpen/onDraw; no drawing, no staging,
+// no natives here.
+Label[] galleryCardLinkSlot = [];
+Canvas[] galleryCardCanvasSlot = [];
+
+void galleryOnLinkOpen() {
+    if (galleryCardLinkSlot.length == 0) {
+        return;
+    }
+    Label link = galleryCardLinkSlot[0];
+    if (link == null) {
+        return;
+    }
+    string u = link.link();
+    if (u == "") {
+        return;
+    }
+}
+
+void galleryOnCanvasDraw() {
+    if (galleryCardCanvasSlot.length == 0) {
+        return;
+    }
+    Canvas cv = galleryCardCanvasSlot[0];
+    if (cv == null) {
+        return;
+    }
+    int p = cv.gridPitch();
+    if (p <= 0) {
+        return;
+    }
+    int cs = cv.circleSize();
+    if (cs < 0) {
+        return;
+    }
+}
+
+// ---- card 4: Box / Label / Canvas ----
+public Box galleryCardBox(int x, int y, int w, int h) {
+    Box card = galleryCardShell("Box - Label - Canvas", "box.sr - label.sr - canvas.sr - plain label vs link label.");
+    card.setPosition(x, y);
+    card.setSize(w, h);
+    int cwBox = w;
+    if (cwBox <= 0) { cwBox = 372; }
+    // Box demo (GALLERY_SPEC card 4 y 684..743): surface-2 fill + sf-border
+    // outline at the live theme radius (no pin, so setDefaultCornerRadius
+    // re-skins it), pad 10/12 via Box. Body wraps to 2 lines through the
+    // composer (12px dim runs, closest to the 12.5px reference).
+    Box demo = new Box(x + 16, y + 64, cwBox - 32, 59);
+    card.add(demo);
+    string bodyText = "Box - generic rounded container for grouping controls.";
+    int bodyMax = cwBox - 56;
+    string[] bodyLines = galleryWrapText(STAGE_FACE_R12(), bodyText, bodyMax);
+    int bodyY = y + 74;
+    for (int i = 0; i < bodyLines.length; i++) {
+        if (i >= 2) { break; }
+        string ln = bodyLines[i];
+        galleryPlaceRun(card, ln, STAGE_FACE_R12(), true, x + 28, bodyY, 15);
+        bodyY += 15;
+    }
+    // Label row (gap 8): 14px plain (foreground) plus accent link with its
+    // 1px accent underline (emitter draws the text-width rule at the 3px
+    // offset). R14 faces via the large flag; link carries its URL so
+    // isLink holds and onLinkOpen has a target to fire.
+    int rowX = x + 16;
+    int rowY = y + 133;
+    string plainText = "Plain label text";
+    string linkText = "Link label (onLinkOpen)";
+    int adv = galleryPlaceRun(card, plainText, STAGE_FACE_R14(), false, rowX, rowY, 20);
+    int linkX = rowX + adv + 8;
+    int linkW = cwBox - 32 - adv - 8;
+    if (linkW < 0) { linkW = 0; }
+    Label link = new Label(linkText);
+    link.setLarge(true);
+    link.setLink("https://silver.dev");
+    link.setPosition(linkX, rowY);
+    link.setSize(linkW, 20);
+    card.add(link);
+    // Canvas (y 783..893): full content width, 110 tall, r0 square by
+    // construction, surface-2 fill + sf-border outline. Grid from the +0
+    // origin at the 22px pitch plus the 64-dia accent circle at (18, 22)
+    // and the 120x40 r8 ok rect at (100, 34) all emit through the art
+    // accessors; custom draws re-issue through onDraw/redraw.
+    Canvas cv = new Canvas(x + 16, y + 163, cwBox - 32, 110);
+    card.add(cv);
+    // Hint (2 lines, 12px dim + mono chips): Canvas onDraw re-issues draws,
+    // HorizontalLine below is the sharp 1px element.
+    int hintY = y + 283;
+    int cx = x + 16;
+    cx += galleryPlaceRun(card, "Canvas ", STAGE_FACE_R12(), true, cx, hintY, 15);
+    cx += galleryPlaceChip(card, "onDraw", cx, hintY, 15, STAGE_FACE_R12());
+    cx += galleryPlaceRun(card, " handler re-issues vulkan.qs draws.", STAGE_FACE_R12(), true, cx, hintY, 15);
+    int hintY2 = hintY + 15;
+    int dx = x + 16;
+    dx += galleryPlaceChip(card, "HorizontalLine", dx, hintY2, 15, STAGE_FACE_R12());
+    dx += galleryPlaceRun(card, " below is a sharp 1-px element:", STAGE_FACE_R12(), true, dx, hintY2, 15);
+    // HorizontalLine: sharp 1px sf-border rule across the content width,
+    // 10px of space above (hint ends +313) and below into the blank tail.
+    HorizontalLine rule = new HorizontalLine(x + 16, hintY2 + 25, cwBox - 32);
+    card.add(rule);
+    if (galleryCardLinkSlot.length == 0) {
+        galleryCardLinkSlot.push(link);
+    } else {
+        galleryCardLinkSlot[0] = link;
+    }
+    if (galleryCardCanvasSlot.length == 0) {
+        galleryCardCanvasSlot.push(cv);
+    } else {
+        galleryCardCanvasSlot[0] = cv;
+    }
+    void () hLink;
+    hLink = (void () {
+        galleryOnLinkOpen();
+    });
+    link.onLinkOpen(hLink);
+    void () hDraw;
+    hDraw = (void () {
+        galleryOnCanvasDraw();
+    });
+    cv.onDraw(hDraw);
+    return card;
+}
+
+// ---- card 5: Button / ClipboardCopyControl (Step 5 live slots) ----
+// Handlers cannot capture locals (app.sr), so the clipboard row parks its
+// live pair here like the toolbar host slot: the builder stores the fresh
+// clip control plus its flippable hint, and the void () onCopy body below
+// reads didCopy() and flips the hint. Every mutation dirties through the
+// setters plus add()/onCopy; no drawing, no staging, no natives here.
+ClipboardCopyControl[] galleryCardClipSlot = [];
+Label[] galleryCardClipHintSlot = [];
+Button[] galleryCardPrimarySlot = [];
+Button[] galleryCardCancelSlot = [];
+Button[] galleryCardDangerSlot = [];
+
+void galleryOnButtonClick() {
+    if (galleryCardPrimarySlot.length == 0) {
+        return;
+    }
+    if (galleryCardCancelSlot.length == 0) {
+        return;
+    }
+    if (galleryCardDangerSlot.length == 0) {
+        return;
+    }
+    Button b0 = galleryCardPrimarySlot[0];
+    if (b0 == null) {
+        return;
+    }
+    Button b1 = galleryCardCancelSlot[0];
+    if (b1 == null) {
+        return;
+    }
+    Button b2 = galleryCardDangerSlot[0];
+    if (b2 == null) {
+        return;
+    }
+    string t0 = b0.text();
+    string t1 = b1.text();
+    string t2 = b2.text();
+    if (t0 == "") {
+        return;
+    }
+    if (t1 == "") {
+        return;
+    }
+    if (t2 == "") {
+        return;
+    }
+}
+
+void galleryOnClipCopy() {
+    if (galleryCardClipSlot.length == 0) {
+        return;
+    }
+    if (galleryCardClipHintSlot.length == 0) {
+        return;
+    }
+    ClipboardCopyControl cc = galleryCardClipSlot[0];
+    if (cc == null) {
+        return;
+    }
+    Label hint = galleryCardClipHintSlot[0];
+    if (hint == null) {
+        return;
+    }
+    if (cc.didCopy() == false) {
+        return;
+    }
+    hint.setText("Copied — onCopy fired.");
+}
+
+// ---- card 5: Button / ClipboardCopyControl ----
+public Box galleryCardButtons(int x, int y, int w, int h) {
+    Box card = galleryCardShell("Button - ClipboardCopyControl", "button.sr - clipboard.sr - onClick / one-shot copy() + onCopy.");
+    card.setPosition(x, y);
+    card.setSize(w, h);
+    int cwBtn = w;
+    if (cwBtn <= 0) { cwBtn = 372; }
+    // Button row, gap 8, wraps 3 + 1 (GALLERY_SPEC card 5; styles .btn pad
+    // 7/16, height 35.5 -> 36 int): three 108-wide buttons fill the 340
+    // content width (108 * 3 + 8 * 2), the fourth wraps below alone.
+    // Click Me is primary (accent/hi/ink), Cancel is default (surface-2),
+    // Delete is danger (danger/self), Disabled is default at 45% blend.
+    Button primary = new Button("Click Me");
+    primary.setKind("primary");
+    primary.setPosition(x + 16, y + 64);
+    primary.setSize(108, 36);
+    card.add(primary);
+    Button cancel = new Button("Cancel");
+    cancel.setPosition(x + 132, y + 64);
+    cancel.setSize(108, 36);
+    card.add(cancel);
+    Button danger = new Button("Delete");
+    danger.setKind("danger");
+    danger.setPosition(x + 248, y + 64);
+    danger.setSize(108, 36);
+    card.add(danger);
+    Button disabled = new Button("Disabled");
+    disabled.setEnabled(false);
+    disabled.setPosition(x + 16, y + 108);
+    disabled.setSize(108, 36);
+    card.add(disabled);
+    Label hint = new Label("Clipboard: one-shot copy, no monitoring.");
+    hint.setPosition(x + 16, y + 154);
+    hint.setSize(cwBtn - 32, 20);
+    card.add(hint);
+    // Clipboard row, gap 8 (styles .cliprow; index.html readonly field +
+    // icon button): one full-width one-shot control carrying the reference
+    // fox value plus its 15x15 two-sheet glyph (9x9 r2 sheets, 3/2 offset,
+    // 6/10 pads) staged through clipboard.sr metrics.
+    ClipboardCopyControl clip = new ClipboardCopyControl("hello silver 🦊");
+    clip.setPosition(x + 16, y + 184);
+    clip.setSize(cwBtn - 32, 36);
+    card.add(clip);
+    Label hint2 = new Label("Press Copy - reads text() inside the handler.");
+    hint2.setPosition(x + 16, y + 230);
+    hint2.setSize(cwBtn - 32, 20);
+    card.add(hint2);
+    if (galleryCardClipSlot.length == 0) {
+        galleryCardClipSlot.push(clip);
+    } else {
+        galleryCardClipSlot[0] = clip;
+    }
+    if (galleryCardClipHintSlot.length == 0) {
+        galleryCardClipHintSlot.push(hint2);
+    } else {
+        galleryCardClipHintSlot[0] = hint2;
+    }
+    if (galleryCardPrimarySlot.length == 0) {
+        galleryCardPrimarySlot.push(primary);
+    } else {
+        galleryCardPrimarySlot[0] = primary;
+    }
+    if (galleryCardCancelSlot.length == 0) {
+        galleryCardCancelSlot.push(cancel);
+    } else {
+        galleryCardCancelSlot[0] = cancel;
+    }
+    if (galleryCardDangerSlot.length == 0) {
+        galleryCardDangerSlot.push(danger);
+    } else {
+        galleryCardDangerSlot[0] = danger;
+    }
+    void () hBtn;
+    hBtn = (void () {
+        galleryOnButtonClick();
+    });
+    primary.onClick(hBtn);
+    cancel.onClick(hBtn);
+    danger.onClick(hBtn);
+    void () hCopy;
+    hCopy = (void () {
+        galleryOnClipCopy();
+    });
+    clip.onCopy(hCopy);
+    return card;
+}
+
+// ---- card 6: TextBox kinds / TextArea (Step 6 live slots) ----
+// Typing/focus/validation 1:1 with example/index.html + styles.css: five
+// field groups (text Silver App, password s3cret masked to 6 glyphs via
+// displayText, email not-an-email invalid-danger via setInvalid()/
+// isInvalidVisual(), numeric 42 digits-filtered, area Multi-line notes…
+// 74h; 35.5h fields at pad 7/10, 13.5px runs, focus ring + caret while
+// focused). Handlers cannot capture locals (app.sr), so the builder parks
+// the five live fields here like the card 5 clip slot: void () onChange
+// bodies refresh the email validity, void () onSubmit bodies pin the email
+// invalid flag and advance the exclusive focus. Typing is simulated
+// programmatically with setText/submit (no Key events in the library).
+// The five fields form one focus-clear group (galleryFocusTextAt parks
+// exactly one focused, mirroring the basic_demo clearTextFocus/clickMain
+// pattern). Every mutation dirties through the setters plus add()/
+// onChange/onSubmit; no drawing, no staging, no natives here.
+TextBox[] galleryCardTextSlot = [];
+TextBox[] galleryCardPassSlot = [];
+TextBox[] galleryCardEmailSlot = [];
+TextBox[] galleryCardNumSlot = [];
+TextArea[] galleryCardAreaSlot = [];
+
+void galleryClearTextFocus() {
+    if (galleryCardTextSlot.length > 0) {
+        TextBox t0 = galleryCardTextSlot[0];
+        if (t0 != null) {
+            t0.setFocused(false);
+        }
+    }
+    if (galleryCardPassSlot.length > 0) {
+        TextBox t1 = galleryCardPassSlot[0];
+        if (t1 != null) {
+            t1.setFocused(false);
+        }
+    }
+    if (galleryCardEmailSlot.length > 0) {
+        TextBox t2 = galleryCardEmailSlot[0];
+        if (t2 != null) {
+            t2.setFocused(false);
+        }
+    }
+    if (galleryCardNumSlot.length > 0) {
+        TextBox t3 = galleryCardNumSlot[0];
+        if (t3 != null) {
+            t3.setFocused(false);
+        }
+    }
+    if (galleryCardAreaSlot.length > 0) {
+        TextArea area = galleryCardAreaSlot[0];
+        if (area != null) {
+            area.setFocused(false);
+        }
+    }
+}
+
+void galleryFocusTextAt(int index) {
+    galleryClearTextFocus();
+    if (index == 0) {
+        if (galleryCardTextSlot.length > 0) {
+            TextBox t0 = galleryCardTextSlot[0];
+            if (t0 != null) {
+                t0.setFocused(true);
+            }
+        }
+    }
+    if (index == 1) {
+        if (galleryCardPassSlot.length > 0) {
+            TextBox t1 = galleryCardPassSlot[0];
+            if (t1 != null) {
+                t1.setFocused(true);
+            }
+        }
+    }
+    if (index == 2) {
+        if (galleryCardEmailSlot.length > 0) {
+            TextBox t2 = galleryCardEmailSlot[0];
+            if (t2 != null) {
+                t2.setFocused(true);
+            }
+        }
+    }
+    if (index == 3) {
+        if (galleryCardNumSlot.length > 0) {
+            TextBox t3 = galleryCardNumSlot[0];
+            if (t3 != null) {
+                t3.setFocused(true);
+            }
+        }
+    }
+    if (index == 4) {
+        if (galleryCardAreaSlot.length > 0) {
+            TextArea area = galleryCardAreaSlot[0];
+            if (area != null) {
+                area.setFocused(true);
+            }
+        }
+    }
+}
+
+// Shared field change body: re-resolves the email danger chrome live while
+// typing anywhere in the group (reads isValid() through refreshValidity()).
+void galleryOnTextBoxChange() {
+    if (galleryCardEmailSlot.length == 0) {
+        return;
+    }
+    TextBox email = galleryCardEmailSlot[0];
+    if (email == null) {
+        return;
+    }
+    email.refreshValidity();
+}
+
+// Area change body: reads the cached scroll metrics (lineCount/lineFit ride
+// the resplit cache) so the multiline scroll window stays exercised
+// headless; no visual to force while the content fits.
+void galleryOnAreaChange() {
+    if (galleryCardAreaSlot.length == 0) {
+        return;
+    }
+    TextArea area = galleryCardAreaSlot[0];
+    if (area == null) {
+        return;
+    }
+    int n = area.lineCount();
+    int fit = area.lineFit();
+    if (n < 0) {
+        return;
+    }
+    if (fit < 0) {
+        return;
+    }
+}
+
+void galleryOnSubmitText() {
+    galleryFocusTextAt(1);
+}
+
+void galleryOnSubmitPass() {
+    galleryFocusTextAt(2);
+}
+
+// Email submit (styles.css .text.invalid, GALLERY_SPEC 2.6): validated on
+// submit -- pin the danger outline while the value fails, drop it once it
+// passes -- then advance the exclusive focus like clickMain does.
+void galleryOnSubmitEmail() {
+    if (galleryCardEmailSlot.length > 0) {
+        TextBox email = galleryCardEmailSlot[0];
+        if (email != null) {
+            if (email.isValid() == false) {
+                email.setInvalid(true);
+            } else {
+                email.setInvalid(false);
+            }
+        }
+    }
+    galleryFocusTextAt(3);
+}
+
+void galleryOnSubmitNum() {
+    galleryFocusTextAt(4);
+}
+
+// ---- card 6: TextBox kinds / TextArea ----
+public Box galleryCardText(int x, int y, int w, int h) {
+    Box card = galleryCardShell("TextBox kinds - TextArea", "textinput.sr - kind is a whole-string check.");
+    card.setPosition(x, y);
+    card.setSize(w, h);
+    int cwText = w;
+    if (cwText <= 0) { cwText = 372; }
+    Label l0 = new Label("text");
+    l0.setPosition(x + 16, y + 64);
+    l0.setSize(cwText - 32, 20);
+    card.add(l0);
+    TextBox t0 = new TextBox("text");
+    t0.setText("Silver App");
+    t0.setCaretIndex(t0.text().length);
+    t0.setPosition(x + 16, y + 86);
+    t0.setSize(cwText - 32, 36);
+    card.add(t0);
+    Label l1 = new Label("password (masked via atlas glyphs)");
+    l1.setPosition(x + 16, y + 132);
+    l1.setSize(cwText - 32, 20);
+    card.add(l1);
+    TextBox t1 = new TextBox("password");
+    t1.setText("s3cret");
+    t1.setPosition(x + 16, y + 154);
+    t1.setSize(cwText - 32, 36);
+    card.add(t1);
+    Label l2 = new Label("email (validated on submit)");
+    l2.setPosition(x + 16, y + 200);
+    l2.setSize(cwText - 32, 20);
+    card.add(l2);
+    TextBox t2 = new TextBox("email");
+    t2.setText("not-an-email");
+    t2.setInvalid(true);
+    t2.setPosition(x + 16, y + 222);
+    t2.setSize(cwText - 32, 36);
+    card.add(t2);
+    Label l3 = new Label("numeric (digits filtered)");
+    l3.setPosition(x + 16, y + 268);
+    l3.setSize(cwText - 32, 20);
+    card.add(l3);
+    TextBox t3 = new TextBox("numeric");
+    t3.setText("42");
+    t3.setPosition(x + 16, y + 290);
+    t3.setSize(cwText - 32, 36);
+    card.add(t3);
+    Label l4 = new Label("TextArea (onChange)");
+    l4.setPosition(x + 16, y + 336);
+    l4.setSize(cwText - 32, 20);
+    card.add(l4);
+    TextArea area = new TextArea(x + 16, y + 358, cwText - 32, 74);
+    area.setText("Multi-line notes…");
+    card.add(area);
+    if (galleryCardTextSlot.length == 0) {
+        galleryCardTextSlot.push(t0);
+    } else {
+        galleryCardTextSlot[0] = t0;
+    }
+    if (galleryCardPassSlot.length == 0) {
+        galleryCardPassSlot.push(t1);
+    } else {
+        galleryCardPassSlot[0] = t1;
+    }
+    if (galleryCardEmailSlot.length == 0) {
+        galleryCardEmailSlot.push(t2);
+    } else {
+        galleryCardEmailSlot[0] = t2;
+    }
+    if (galleryCardNumSlot.length == 0) {
+        galleryCardNumSlot.push(t3);
+    } else {
+        galleryCardNumSlot[0] = t3;
+    }
+    if (galleryCardAreaSlot.length == 0) {
+        galleryCardAreaSlot.push(area);
+    } else {
+        galleryCardAreaSlot[0] = area;
+    }
+    void () hFieldChange;
+    hFieldChange = (void () {
+        galleryOnTextBoxChange();
+    });
+    t0.onChange(hFieldChange);
+    t1.onChange(hFieldChange);
+    t2.onChange(hFieldChange);
+    t3.onChange(hFieldChange);
+    void () hAreaChange;
+    hAreaChange = (void () {
+        galleryOnAreaChange();
+    });
+    area.onChange(hAreaChange);
+    void () hSubmitText;
+    hSubmitText = (void () {
+        galleryOnSubmitText();
+    });
+    t0.onSubmit(hSubmitText);
+    void () hSubmitPass;
+    hSubmitPass = (void () {
+        galleryOnSubmitPass();
+    });
+    t1.onSubmit(hSubmitPass);
+    void () hSubmitEmail;
+    hSubmitEmail = (void () {
+        galleryOnSubmitEmail();
+    });
+    t2.onSubmit(hSubmitEmail);
+    void () hSubmitNum;
+    hSubmitNum = (void () {
+        galleryOnSubmitNum();
+    });
+    t3.onSubmit(hSubmitNum);
+    return card;
+}
+
+// ---- card 7: CheckBox / RadioButton / ToggleSwitch (Step 7 live slots) ----
+// Selection 1:1 with example/index.html + styles.css: checked box 19x19 r6
+// accent/hi + 5x10 L-tick 2.5px, unchecked surface-2; radios 19-dia
+// sel-inset4 Light selected row gap16/8; toggles 46x27 pill knob21 inset2
+// ok/track + onToggle chip; three live hints rebuilt from
+// checked()/selected()/on(). Handlers cannot capture locals (app.sr), so
+// the builder parks the seven live controls plus the three hint labels here
+// like the card 5 clip slot: void () onChange/onSelect/onToggle bodies
+// refresh the hints below. Every mutation dirties through the setters plus
+// add()/onChange/onSelect/onToggle; no drawing, no staging, no natives here.
+CheckBox[] galleryCardNotifSlot = [];
+CheckBox[] galleryCardLoginSlot = [];
+RadioButton[] galleryCardRadioLightSlot = [];
+RadioButton[] galleryCardRadioDarkSlot = [];
+RadioButton[] galleryCardRadioSystemSlot = [];
+ToggleSwitch[] galleryCardWifiSlot = [];
+ToggleSwitch[] galleryCardBtSlot = [];
+Label[] galleryCardCheckHintSlot = [];
+Label[] galleryCardRadioHintSlot = [];
+Label[] galleryCardToggleHintSlot = [];
+
+void galleryOnCheckChange() {
+    if (galleryCardNotifSlot.length == 0) {
+        return;
+    }
+    if (galleryCardLoginSlot.length == 0) {
+        return;
+    }
+    if (galleryCardCheckHintSlot.length == 0) {
+        return;
+    }
+    CheckBox notif = galleryCardNotifSlot[0];
+    if (notif == null) {
+        return;
+    }
+    CheckBox login = galleryCardLoginSlot[0];
+    if (login == null) {
+        return;
+    }
+    Label hint = galleryCardCheckHintSlot[0];
+    if (hint == null) {
+        return;
+    }
+    string notifText = "false";
+    if (notif.checked()) {
+        notifText = "true";
+    }
+    string loginText = "false";
+    if (login.checked()) {
+        loginText = "true";
+    }
+    hint.setText("checked(): notifications=" + notifText + ", login=" + loginText);
+}
+
+void galleryOnRadioSelect() {
+    if (galleryCardRadioLightSlot.length == 0) {
+        return;
+    }
+    if (galleryCardRadioDarkSlot.length == 0) {
+        return;
+    }
+    if (galleryCardRadioSystemSlot.length == 0) {
+        return;
+    }
+    if (galleryCardRadioHintSlot.length == 0) {
+        return;
+    }
+    RadioButton light = galleryCardRadioLightSlot[0];
+    if (light == null) {
+        return;
+    }
+    RadioButton dark = galleryCardRadioDarkSlot[0];
+    if (dark == null) {
+        return;
+    }
+    RadioButton system = galleryCardRadioSystemSlot[0];
+    if (system == null) {
+        return;
+    }
+    Label hint = galleryCardRadioHintSlot[0];
+    if (hint == null) {
+        return;
+    }
+    string picked = "none";
+    if (light.selected()) {
+        picked = "Light";
+    }
+    if (dark.selected()) {
+        picked = "Dark";
+    }
+    if (system.selected()) {
+        picked = "System";
+    }
+    hint.setText("selected(): " + picked);
+}
+
+void galleryOnToggle() {
+    if (galleryCardWifiSlot.length == 0) {
+        return;
+    }
+    if (galleryCardBtSlot.length == 0) {
+        return;
+    }
+    if (galleryCardToggleHintSlot.length == 0) {
+        return;
+    }
+    ToggleSwitch wifi = galleryCardWifiSlot[0];
+    if (wifi == null) {
+        return;
+    }
+    ToggleSwitch bt = galleryCardBtSlot[0];
+    if (bt == null) {
+        return;
+    }
+    Label hint = galleryCardToggleHintSlot[0];
+    if (hint == null) {
+        return;
+    }
+    string wifiText = "false";
+    if (wifi.on()) {
+        wifiText = "true";
+    }
+    string btText = "false";
+    if (bt.on()) {
+        btText = "true";
+    }
+    hint.setText("on(): wifi=" + wifiText + ", bluetooth=" + btText);
+}
+
+// ---- card 7: CheckBox / RadioButton / ToggleSwitch ----
+public Box galleryCardSelection(int x, int y, int w, int h) {
+    Box card = galleryCardShell("CheckBox - RadioButton - ToggleSwitch", "toggle.sr - handlers read checked() / selected() / on().");
+    card.setPosition(x, y);
+    card.setSize(w, h);
+    int cwSel = w;
+    if (cwSel <= 0) { cwSel = 372; }
+    CheckBox c0 = new CheckBox("Enable notifications onChange");
+    c0.setChecked(true);
+    c0.setPosition(x + 16, y + 64);
+    c0.setSize(cwSel - 32, 24);
+    card.add(c0);
+    CheckBox c1 = new CheckBox("Launch at login");
+    c1.setPosition(x + 16, y + 94);
+    c1.setSize(cwSel - 32, 24);
+    card.add(c1);
+    Label h0 = new Label("checked(): notifications=true, login=false");
+    h0.setPosition(x + 16, y + 124);
+    h0.setSize(cwSel - 32, 20);
+    card.add(h0);
+    RadioButton r0 = new RadioButton("Light", "appearance");
+    r0.setSelected(true);
+    r0.setPosition(x + 16, y + 154);
+    int radioW = (cwSel - 64) / 3;
+    if (radioW < 0) {
+        radioW = 0;
+    }
+    r0.setSize(radioW, 24);
+    card.add(r0);
+    RadioButton r1 = new RadioButton("Dark", "appearance");
+    r1.setPosition(x + 16 + radioW + 16, y + 154);
+    r1.setSize(radioW, 24);
+    card.add(r1);
+    RadioButton r2 = new RadioButton("System", "appearance");
+    r2.setPosition(x + 16 + radioW + 16 + radioW + 16, y + 154);
+    r2.setSize(radioW, 24);
+    card.add(r2);
+    Label h1 = new Label("selected(): Light");
+    h1.setPosition(x + 16, y + 184);
+    h1.setSize(cwSel - 32, 20);
+    card.add(h1);
+    ToggleSwitch t0 = new ToggleSwitch(x + 16, y + 214, 46, 27);
+    t0.setOn(true);
+    card.add(t0);
+    Label w0 = new Label("Wi-Fi onToggle");
+    w0.setPosition(x + 70, y + 214);
+    w0.setSize(cwSel - 86, 20);
+    card.add(w0);
+    ToggleSwitch t1 = new ToggleSwitch(x + 16, y + 248, 46, 27);
+    card.add(t1);
+    Label w1 = new Label("Bluetooth");
+    w1.setPosition(x + 70, y + 248);
+    w1.setSize(cwSel - 86, 20);
+    card.add(w1);
+    Label h2 = new Label("on(): wifi=true, bluetooth=false");
+    h2.setPosition(x + 16, y + 282);
+    h2.setSize(cwSel - 32, 20);
+    card.add(h2);
+    if (galleryCardNotifSlot.length == 0) {
+        galleryCardNotifSlot.push(c0);
+    } else {
+        galleryCardNotifSlot[0] = c0;
+    }
+    if (galleryCardLoginSlot.length == 0) {
+        galleryCardLoginSlot.push(c1);
+    } else {
+        galleryCardLoginSlot[0] = c1;
+    }
+    if (galleryCardRadioLightSlot.length == 0) {
+        galleryCardRadioLightSlot.push(r0);
+    } else {
+        galleryCardRadioLightSlot[0] = r0;
+    }
+    if (galleryCardRadioDarkSlot.length == 0) {
+        galleryCardRadioDarkSlot.push(r1);
+    } else {
+        galleryCardRadioDarkSlot[0] = r1;
+    }
+    if (galleryCardRadioSystemSlot.length == 0) {
+        galleryCardRadioSystemSlot.push(r2);
+    } else {
+        galleryCardRadioSystemSlot[0] = r2;
+    }
+    if (galleryCardWifiSlot.length == 0) {
+        galleryCardWifiSlot.push(t0);
+    } else {
+        galleryCardWifiSlot[0] = t0;
+    }
+    if (galleryCardBtSlot.length == 0) {
+        galleryCardBtSlot.push(t1);
+    } else {
+        galleryCardBtSlot[0] = t1;
+    }
+    if (galleryCardCheckHintSlot.length == 0) {
+        galleryCardCheckHintSlot.push(h0);
+    } else {
+        galleryCardCheckHintSlot[0] = h0;
+    }
+    if (galleryCardRadioHintSlot.length == 0) {
+        galleryCardRadioHintSlot.push(h1);
+    } else {
+        galleryCardRadioHintSlot[0] = h1;
+    }
+    if (galleryCardToggleHintSlot.length == 0) {
+        galleryCardToggleHintSlot.push(h2);
+    } else {
+        galleryCardToggleHintSlot[0] = h2;
+    }
+    void () hCheck;
+    hCheck = (void () {
+        galleryOnCheckChange();
+    });
+    c0.onChange(hCheck);
+    c1.onChange(hCheck);
+    void () hRadio;
+    hRadio = (void () {
+        galleryOnRadioSelect();
+    });
+    r0.onSelect(hRadio);
+    r1.onSelect(hRadio);
+    r2.onSelect(hRadio);
+    void () hTog;
+    hTog = (void () {
+        galleryOnToggle();
+    });
+    t0.onToggle(hTog);
+    t1.onToggle(hTog);
+    return card;
+}
+
+// ---- card 8: Slider / ProgressBar (Step 8 live slots) ----
+// Sliders 1:1 with example/index.html + styles.css: 26-tall strip, 6-tall
+// track pill, 20-dia white thumbs with sf-border outline; single Volume 65
+// plus dual Range 20-80 with the accent range fill between the knobs;
+// Download 65/100 trough plus accent fill and Working indeterminate trough
+// plus 40 percent ok fill. Handlers cannot capture locals (app.sr), so the
+// builder parks the two live sliders plus their flippable labels here like
+// the card 7 selection slots: the void () onChange body below rebuilds both
+// labels from value() and secondValue(). Click/drag/focus/arrows run through
+// the Slider state methods (valueAtX, setFromX, setSecondFromX, pressAt,
+// stepBy, stepSecondBy, toMin, toMax) driven by the GuiHost hit-test
+// helpers; the pump keeps its math there, never in demo code. Every mutation
+// dirties through the setters plus add() and onChange; no drawing, no
+// staging, no natives here.
+Slider[] galleryCardVolumeSlot = [];
+Slider[] galleryCardRangeSlot = [];
+Label[] galleryCardVolumeHintSlot = [];
+Label[] galleryCardRangeHintSlot = [];
+
+void galleryOnSliderChange() {
+    if (galleryCardVolumeSlot.length == 0) {
+        return;
+    }
+    if (galleryCardRangeSlot.length == 0) {
+        return;
+    }
+    if (galleryCardVolumeHintSlot.length == 0) {
+        return;
+    }
+    if (galleryCardRangeHintSlot.length == 0) {
+        return;
+    }
+    Slider s0 = galleryCardVolumeSlot[0];
+    if (s0 == null) {
+        return;
+    }
+    Slider s1 = galleryCardRangeSlot[0];
+    if (s1 == null) {
+        return;
+    }
+    Label h0 = galleryCardVolumeHintSlot[0];
+    if (h0 == null) {
+        return;
+    }
+    Label h1 = galleryCardRangeHintSlot[0];
+    if (h1 == null) {
+        return;
+    }
+    h0.setText("Volume - " + s0.value());
+    int a = s1.value();
+    int b = s1.secondValue();
+    int lo = a;
+    int hi = b;
+    if (hi < lo) {
+        int tmp = lo;
+        lo = hi;
+        hi = tmp;
+    }
+    h1.setText("Range (dual) - " + lo + " - " + hi);
+}
+
+// ---- card 8: Slider / ProgressBar ----
+public Box galleryCardSliders(int x, int y, int w, int h) {
+    Box card = galleryCardShell("Slider 1-value / 2-value - ProgressBar", "slider.sr - min()/max()/value() + value2()/dual().");
+    card.setPosition(x, y);
+    card.setSize(w, h);
+    int cwSli = w;
+    if (cwSli <= 0) { cwSli = 372; }
+    Label l0 = new Label("Volume - 65");
+    l0.setPosition(x + 16, y + 64);
+    l0.setSize(cwSli - 32, 20);
+    card.add(l0);
+    Slider s0 = new Slider(0, 100, 65);
+    s0.setPosition(x + 16, y + 88);
+    s0.setSize(cwSli - 32, 26);
+    card.add(s0);
+    Label l1 = new Label("Range (dual) - 20 - 80");
+    l1.setPosition(x + 16, y + 124);
+    l1.setSize(cwSli - 32, 20);
+    card.add(l1);
+    Slider s1 = new Slider(0, 100, 20);
+    s1.setSecondValue(80);
+    s1.setDual(true);
+    s1.setPosition(x + 16, y + 148);
+    s1.setSize(cwSli - 32, 26);
+    card.add(s1);
+    Label l2 = new Label("Download 65 / 100");
+    l2.setPosition(x + 16, y + 184);
+    l2.setSize(cwSli - 32, 20);
+    card.add(l2);
+    ProgressBar b0 = new ProgressBar(x + 16, y + 208, cwSli - 32, 10);
+    b0.setMaximum(100);
+    b0.setValue(65);
+    card.add(b0);
+    Label l3 = new Label("Working...");
+    l3.setPosition(x + 16, y + 228);
+    l3.setSize(cwSli - 32, 20);
+    card.add(l3);
+    ProgressBar b1 = new ProgressBar(x + 16, y + 252, cwSli - 32, 10);
+    b1.setMaximum(100);
+    b1.setValue(40);
+    b1.setIndeterminate(true);
+    card.add(b1);
+    if (galleryCardVolumeSlot.length == 0) {
+        galleryCardVolumeSlot.push(s0);
+    } else {
+        galleryCardVolumeSlot[0] = s0;
+    }
+    if (galleryCardRangeSlot.length == 0) {
+        galleryCardRangeSlot.push(s1);
+    } else {
+        galleryCardRangeSlot[0] = s1;
+    }
+    if (galleryCardVolumeHintSlot.length == 0) {
+        galleryCardVolumeHintSlot.push(l0);
+    } else {
+        galleryCardVolumeHintSlot[0] = l0;
+    }
+    if (galleryCardRangeHintSlot.length == 0) {
+        galleryCardRangeHintSlot.push(l1);
+    } else {
+        galleryCardRangeHintSlot[0] = l1;
+    }
+    void () hSlider;
+    hSlider = (void () {
+        galleryOnSliderChange();
+    });
+    s0.onChange(hSlider);
+    s1.onChange(hSlider);
+    return card;
+}
+
+// ---- card 9: ListView / CheckListView / TreeView (live slots) ----
+// Handlers cannot capture locals (app.sr), so the builder parks the three
+// live lists here like the card 5 clip slot: the void () onSelect/onChange
+// bodies below read selected()/itemChecked() so each event observes live
+// state. Every mutation dirties through the setters plus add()/pressItem/
+// pressNode/onSelect/onChange; no drawing, no staging, no natives here.
+ListView[] galleryCardListSlot = [];
+CheckListView[] galleryCardCheckListSlot = [];
+TreeView[] galleryCardTreeSlot = [];
+
+void galleryOnListSelect() {
+    if (galleryCardListSlot.length == 0) {
+        return;
+    }
+    ListView lv = galleryCardListSlot[0];
+    if (lv == null) {
+        return;
+    }
+    int index = lv.selectedIndex();
+    if (index < 0) {
+        return;
+    }
+    string cur = lv.selected();
+    if (cur == "") {
+        return;
+    }
+}
+
+void galleryOnCheckListChange() {
+    if (galleryCardCheckListSlot.length == 0) {
+        return;
+    }
+    CheckListView cl = galleryCardCheckListSlot[0];
+    if (cl == null) {
+        return;
+    }
+    bool c0 = cl.itemChecked(0);
+    bool c1 = cl.itemChecked(1);
+    if (c0 == true) {
+        if (c1 == true) {
+            return;
+        }
+    }
+    if (c0 == false) {
+        if (c1 == false) {
+            return;
+        }
+    }
+}
+
+void galleryOnTreeSelect() {
+    if (galleryCardTreeSlot.length == 0) {
+        return;
+    }
+    TreeView tv = galleryCardTreeSlot[0];
+    if (tv == null) {
+        return;
+    }
+    string cur = tv.selected();
+    if (cur == "") {
+        return;
+    }
+    int n = tv.nodeCount();
+    if (n < 0) {
+        return;
+    }
+}
+
+// ---- card 9: ListView / CheckListView / TreeView ----
+public Box galleryCardLists(int x, int y, int w, int h) {
+    Box card = galleryCardShell("ListView - CheckListView - TreeView", "list.sr - onSelect / onChange; paths like src/gui.sr.");
+    card.setPosition(x, y);
+    card.setSize(w, h);
+    int cwList = w;
+    if (cwList <= 0) { cwList = 372; }
+    ListView lv = new ListView(x + 16, y + 64, cwList - 32, 136);
+    lv.addItem("Finder");
+    lv.addItem("Terminal");
+    lv.addItem("TextEdit");
+    lv.addItem("Music");
+    lv.pressItem(1);
+    card.add(lv);
+    CheckListView cl = new CheckListView(x + 16, y + 210, cwList - 32, 104);
+    cl.addItem("rust-toolchain");
+    cl.addItem("vulkan-sdk");
+    cl.addItem("molten-vk (later)");
+    cl.setItemChecked(0, true);
+    cl.setItemChecked(1, true);
+    card.add(cl);
+    TreeView tv = new TreeView(x + 16, y + 324, cwList - 32, 140);
+    tv.addNode("src");
+    tv.addNode("src/gui.sr");
+    tv.addNode("src/theme.sr");
+    tv.addNode("src/button.sr");
+    tv.addNode("build");
+    tv.addNode("build/gui.qs");
+    tv.pressNode(2);
+    card.add(tv);
+    if (galleryCardListSlot.length == 0) {
+        galleryCardListSlot.push(lv);
+    } else {
+        galleryCardListSlot[0] = lv;
+    }
+    if (galleryCardCheckListSlot.length == 0) {
+        galleryCardCheckListSlot.push(cl);
+    } else {
+        galleryCardCheckListSlot[0] = cl;
+    }
+    if (galleryCardTreeSlot.length == 0) {
+        galleryCardTreeSlot.push(tv);
+    } else {
+        galleryCardTreeSlot[0] = tv;
+    }
+    void () hList;
+    hList = (void () {
+        galleryOnListSelect();
+    });
+    lv.onSelect(hList);
+    void () hCheckList;
+    hCheckList = (void () {
+        galleryOnCheckListChange();
+    });
+    cl.onChange(hCheckList);
+    void () hTree;
+    hTree = (void () {
+        galleryOnTreeSelect();
+    });
+    tv.onSelect(hTree);
+    return card;
+}
+
+// ---- card 10 (wide): Table + spreadsheet sheet (Step 10) ----
+// Record vs sheet 1:1 with example/index.html + styles.css tableduo
+// (1fr 1.2fr, gap 12): the record table (x86..584: 32px surface-2
+// 12px-600-dim header, 3 x 34px rows pad 7/10, whole-row accent select)
+// beside the sheet (x596..1194: 38px surface-2 formula bar with 36-min
+// mono name r6 plus italic fx plus filling value r6 reading B2/9 KB,
+// 30px 11.5-600 header, 5 x 31px rows pad 6/8, single-cell B2 accent/600,
+// 34 + 4 x 140 widths, full grid lines). Builders take absolute page
+// geometry like every other card; children lay out absolutely inside.
+// Record is explicit setSheet(false), sheet is setSheet(true); both wire
+// setColumns/addRow/cellAt/pressCell plus dual v+hScrollBar sync through
+// the Table mutators. Every mutation dirties through the setters plus
+// add()/pressCell/onSelect; no drawing, no staging, no natives here.
+Table[] galleryCardRecordSlot = [];
+Table[] galleryCardSheetSlot = [];
+
+void galleryOnTableSelect() {
+    if (galleryCardRecordSlot.length == 0) {
+        return;
+    }
+    if (galleryCardSheetSlot.length == 0) {
+        return;
+    }
+    Table grid = galleryCardRecordSlot[0];
+    if (grid == null) {
+        return;
+    }
+    Table sheet = galleryCardSheetSlot[0];
+    if (sheet == null) {
+        return;
+    }
+    int r0 = grid.selectedRow();
+    int c0 = grid.selectedColumn();
+    if (r0 < 0) {
+        return;
+    }
+    if (c0 < 0) {
+        return;
+    }
+    string v0 = grid.cellAt(r0, c0);
+    if (v0 == "") {
+        return;
+    }
+    int r1 = sheet.selectedRow();
+    int c1 = sheet.selectedColumn();
+    if (r1 < 0) {
+        return;
+    }
+    if (c1 < 0) {
+        return;
+    }
+    string v1 = sheet.cellAt(r1, c1);
+    if (v1 == "") {
+        return;
+    }
+}
+
+public Box galleryCardTable(int x, int y, int w, int h) {
+    Box card = galleryCardShell("Table setColumns / addRow / cellAt - spreadsheet sheet", "list.sr - record table beside a spreadsheet-style sheet.");
+    card.setPosition(x, y);
+    card.setSize(w, h);
+    int cwTable = w;
+    if (cwTable <= 0) { cwTable = 1142; }
+    int content = cwTable - 32;
+    int duo = content - 12;
+    int recordW = duo * 5 / 11;
+    int sheetW = duo - recordW;
+    if (recordW < 1) { recordW = 1; }
+    if (sheetW < 1) { sheetW = 1; }
+    int recordH = 32 + 3 * 34;
+    int sheetH = 38 + 30 + 5 * 31;
+    Table grid = new Table(x + 16, y + 64, recordW, recordH);
+    grid.setSheet(false);
+    string[] gridCols = ["Name", "Size", "Kind"];
+    grid.setColumns(gridCols);
+    string[] gridRow0 = ["gui.sr", "4 KB", "facade"];
+    grid.addRow(gridRow0);
+    string[] gridRow1 = ["theme.sr", "9 KB", "look data"];
+    grid.addRow(gridRow1);
+    string[] gridRow2 = ["button.sr", "6 KB", "widget"];
+    grid.addRow(gridRow2);
+    grid.pressCell(1, 1);
+    card.add(grid);
+    Table sheet = new Table(x + 16 + recordW + 12, y + 64, sheetW, sheetH);
+    sheet.setSheet(true);
+    string[] sheetCols = ["A", "B", "C", "D"];
+    sheet.setColumns(sheetCols);
+    string[] sheetRow0 = ["gui.sr", "4 KB", "facade", "src"];
+    sheet.addRow(sheetRow0);
+    string[] sheetRow1 = ["theme.sr", "9 KB", "look data", "src"];
+    sheet.addRow(sheetRow1);
+    string[] sheetRow2 = ["button.sr", "6 KB", "widget", "src"];
+    sheet.addRow(sheetRow2);
+    string[] sheetRow3 = ["slider.sr", "7 KB", "widget", "src"];
+    sheet.addRow(sheetRow3);
+    string[] sheetRow4 = ["canvas.sr", "3 KB", "view", "src"];
+    sheet.addRow(sheetRow4);
+    sheet.pressCell(1, 1);
+    card.add(sheet);
+    if (galleryCardRecordSlot.length == 0) {
+        galleryCardRecordSlot.push(grid);
+    } else {
+        galleryCardRecordSlot[0] = grid;
+    }
+    if (galleryCardSheetSlot.length == 0) {
+        galleryCardSheetSlot.push(sheet);
+    } else {
+        galleryCardSheetSlot[0] = sheet;
+    }
+    void () hTable;
+    hTable = (void () {
+        galleryOnTableSelect();
+    });
+    grid.onSelect(hTable);
+    sheet.onSelect(hTable);
+    return card;
+}
+
+// ---- card 11: TabControl / TabView (Step 11 live slots) ----
+// Tabs 1:1 with example/index.html + styles.css (.tabs/.tabpage, card 11):
+// strip r9/pad2/gap2 (surface-2 fill + sf-border rim), buttons pad5/14 r7
+// 13px runs (General active surface + inset sf-border, Display/Sound idle),
+// page pad10/12 at the shared panel radius (surface-2 + sf-border, 8px below
+// the strip, 13px body). Three pages: General (language/appearance/sidebar),
+// Display (brightness lives in Sliders, where Sliders is the accent
+// underlined link), Sound (volume + tone). Handlers cannot capture locals
+// (app.sr), so the builder parks the live strip plus its page host plus the
+// five body runs here like the card 8 slider slots: the void () onTabChange
+// body below reads activeTab() and forwards to showPage plus flips the body
+// visibility. Every mutation dirties through the setters plus add()/
+// showPage/onTabChange; no drawing, no staging, no natives here. Theme roles
+// only (strip/page resolve live themes, bodies resolve foreground/accent);
+// generic x/y/index params; Silver style (i++ loops where used,
+// whole-string checks, nested ifs only); memory-safe (slots oversize by
+// push-or-assign, null-checked reads, no per-frame allocs).
+TabControl[] galleryCardTabsStripSlot = [];
+TabView[] galleryCardTabsPagesSlot = [];
+Label[] galleryCardTabsGeneralSlot = [];
+Label[] galleryCardTabsDisplayPreSlot = [];
+Label[] galleryCardTabsDisplayLinkSlot = [];
+Label[] galleryCardTabsDisplaySufSlot = [];
+Label[] galleryCardTabsSoundSlot = [];
+
+void galleryOnTabsChange() {
+    if (galleryCardTabsStripSlot.length == 0) {
+        return;
+    }
+    if (galleryCardTabsPagesSlot.length == 0) {
+        return;
+    }
+    TabControl tabs = galleryCardTabsStripSlot[0];
+    if (tabs == null) {
+        return;
+    }
+    TabView pages = galleryCardTabsPagesSlot[0];
+    if (pages == null) {
+        return;
+    }
+    int index = tabs.activeTab();
+    pages.showPage(index);
+    if (galleryCardTabsGeneralSlot.length > 0) {
+        Label bodyGeneral = galleryCardTabsGeneralSlot[0];
+        if (bodyGeneral != null) {
+            if (index == 0) {
+                bodyGeneral.setVisible(true);
+            }
+            if (index != 0) {
+                bodyGeneral.setVisible(false);
+            }
+        }
+    }
+    if (galleryCardTabsDisplayPreSlot.length > 0) {
+        Label bodyPre = galleryCardTabsDisplayPreSlot[0];
+        if (bodyPre != null) {
+            if (index == 1) {
+                bodyPre.setVisible(true);
+            }
+            if (index != 1) {
+                bodyPre.setVisible(false);
+            }
+        }
+    }
+    if (galleryCardTabsDisplayLinkSlot.length > 0) {
+        Label bodyLink = galleryCardTabsDisplayLinkSlot[0];
+        if (bodyLink != null) {
+            if (index == 1) {
+                bodyLink.setVisible(true);
+            }
+            if (index != 1) {
+                bodyLink.setVisible(false);
+            }
+        }
+    }
+    if (galleryCardTabsDisplaySufSlot.length > 0) {
+        Label bodySuf = galleryCardTabsDisplaySufSlot[0];
+        if (bodySuf != null) {
+            if (index == 1) {
+                bodySuf.setVisible(true);
+            }
+            if (index != 1) {
+                bodySuf.setVisible(false);
+            }
+        }
+    }
+    if (galleryCardTabsSoundSlot.length > 0) {
+        Label bodySound = galleryCardTabsSoundSlot[0];
+        if (bodySound != null) {
+            if (index == 2) {
+                bodySound.setVisible(true);
+            }
+            if (index != 2) {
+                bodySound.setVisible(false);
+            }
+        }
+    }
+}
+
+// ---- card 11: TabControl / TabView ----
+public Box galleryCardTabs(int x, int y, int w, int h) {
+    Box card = galleryCardShell("TabControl + TabView", "tab.sr - page host driven by the tab strip (onTabChange).");
+    card.setPosition(x, y);
+    card.setSize(w, h);
+    int cwTab = w;
+    if (cwTab <= 0) { cwTab = 372; }
+    TabControl tabs = new TabControl(x + 16, y + 64, 260, 35);
+    tabs.addTab("General");
+    tabs.addTab("Display");
+    tabs.addTab("Sound");
+    tabs.setActiveTab(0);
+    card.add(tabs);
+    TabView pages = new TabView(x + 16, y + 107, cwTab - 32, 60);
+    pages.setTabs(tabs);
+    pages.showPage(0);
+    card.add(pages);
+    Label bodyGeneral = new Label("General page - language, appearance, sidebar size.");
+    bodyGeneral.setPosition(x + 28, y + 127);
+    bodyGeneral.setSize(cwTab - 56, 20);
+    card.add(bodyGeneral);
+    string preText = "Display page - brightness slider lives in ";
+    string linkText = "Sliders";
+    string sufText = ".";
+    int preW = galleryMeasureRun(STAGE_FACE_R13(), preText);
+    int linkW = galleryMeasureRun(STAGE_FACE_R13(), linkText);
+    int sufW = galleryMeasureRun(STAGE_FACE_R13(), sufText);
+    if (preW < 0) { preW = 0; }
+    if (linkW < 0) { linkW = 0; }
+    if (sufW < 0) { sufW = 0; }
+    Label bodyPre = new Label(preText);
+    bodyPre.setPosition(x + 28, y + 127);
+    bodyPre.setSize(preW, 20);
+    bodyPre.setVisible(false);
+    card.add(bodyPre);
+    Label bodyLink = new Label(linkText);
+    bodyLink.setLink("#sec-sliders");
+    bodyLink.setPosition(x + 28 + preW, y + 127);
+    bodyLink.setSize(linkW, 20);
+    bodyLink.setVisible(false);
+    card.add(bodyLink);
+    Label bodySuf = new Label(sufText);
+    bodySuf.setPosition(x + 28 + preW + linkW, y + 127);
+    bodySuf.setSize(sufW, 20);
+    bodySuf.setVisible(false);
+    card.add(bodySuf);
+    Label bodySound = new Label("Sound page - output volume + alert tone.");
+    bodySound.setPosition(x + 28, y + 127);
+    bodySound.setSize(cwTab - 56, 20);
+    bodySound.setVisible(false);
+    card.add(bodySound);
+    if (galleryCardTabsStripSlot.length == 0) {
+        galleryCardTabsStripSlot.push(tabs);
+    } else {
+        galleryCardTabsStripSlot[0] = tabs;
+    }
+    if (galleryCardTabsPagesSlot.length == 0) {
+        galleryCardTabsPagesSlot.push(pages);
+    } else {
+        galleryCardTabsPagesSlot[0] = pages;
+    }
+    if (galleryCardTabsGeneralSlot.length == 0) {
+        galleryCardTabsGeneralSlot.push(bodyGeneral);
+    } else {
+        galleryCardTabsGeneralSlot[0] = bodyGeneral;
+    }
+    if (galleryCardTabsDisplayPreSlot.length == 0) {
+        galleryCardTabsDisplayPreSlot.push(bodyPre);
+    } else {
+        galleryCardTabsDisplayPreSlot[0] = bodyPre;
+    }
+    if (galleryCardTabsDisplayLinkSlot.length == 0) {
+        galleryCardTabsDisplayLinkSlot.push(bodyLink);
+    } else {
+        galleryCardTabsDisplayLinkSlot[0] = bodyLink;
+    }
+    if (galleryCardTabsDisplaySufSlot.length == 0) {
+        galleryCardTabsDisplaySufSlot.push(bodySuf);
+    } else {
+        galleryCardTabsDisplaySufSlot[0] = bodySuf;
+    }
+    if (galleryCardTabsSoundSlot.length == 0) {
+        galleryCardTabsSoundSlot.push(bodySound);
+    } else {
+        galleryCardTabsSoundSlot[0] = bodySound;
+    }
+    void () hTabs;
+    hTabs = (void () {
+        galleryOnTabsChange();
+    });
+    tabs.onTabChange(hTabs);
+    return card;
+}
+
+// ---- card 12: DropDownSelector / ColorPicker / DateTimePicker (Step 12 live slots) ----
+// Selector 1:1 with example/index.html + styles.css (.cselect/.csel-btn/
+// .csel-list, card 12): closed field (surface fill + sf-border rim at the
+// shared panel radius, pad 7/10, 13.5px run, trailing 8px two-segment
+// chevron pointing down while closed and up while open) plus the popup
+// list (gap 6, pad 5, 34px rows pad 7/10 r7, hover surface-2, selected
+// double-struck 600 plus trailing accent check, shadow while open).
+// Handlers cannot capture locals (app.sr), so the builder parks the live
+// selector plus its flippable hint here like the card 8 slider slots: the
+// void () onSelect body below rebuilds the hint from selected(). The list
+// stays closed in the reference, so popups stay hidden in the census;
+// open/close run through press/openList/closeList driven by the pump.
+// Every mutation dirties through the setters plus add()/onSelect; no
+// drawing, no staging, no natives here. Theme roles only (field/list/check
+// resolve live themes); generic x/y/index params; Silver style (nested ifs
+// only, whole-string concat for the hint); memory-safe (slots oversize by
+// push-or-assign, null-checked reads, no per-frame allocs).
+DropDownSelector[] galleryCardSelectorSlot = [];
+Label[] galleryCardSelectorHintSlot = [];
+
+void galleryOnSelectorSelect() {
+    if (galleryCardSelectorSlot.length == 0) {
+        return;
+    }
+    if (galleryCardSelectorHintSlot.length == 0) {
+        return;
+    }
+    DropDownSelector dd = galleryCardSelectorSlot[0];
+    if (dd == null) {
+        return;
+    }
+    Label hint = galleryCardSelectorHintSlot[0];
+    if (hint == null) {
+        return;
+    }
+    hint.setText("selected(): " + dd.selected());
+}
+
+// ---- card 12 pickers: Step 13 live slots (ColorPicker + DateTimePicker) ----
+// Pickers 1:1 with example/index.html + styles.css (.cpick/.csw/.swatch/
+// .cpop/.sv/.hueslider/.cp-foot + .cdt/.cdt-btn/.cal/.cal-head/.cal-dow/
+// .cal-days/.cal-time, card 12): 34px trigger + four 22px preset swatches
+// (gap 8) + 236px popup (SV square + 14px hue pill + 18px thumb + 26px
+// preview + hex + Done), 264px calendar popup (7-col grid, 2px gaps, day
+// cells, nav, dow row, time steppers + Done). Handlers cannot capture
+// locals (app.sr), so the builder parks the live pickers plus their
+// flippable hints here like the selector slots above: the void () onPick
+// body rebuilds the hex hint from hexLabel(), the void () onChange body
+// rebuilds the value hint from value(). Both popups stay closed in the
+// reference, so popups stay hidden in the census; open/close run through
+// press/openPopup/closePopup/openCalendar/closeCalendar driven by the pump.
+// Every mutation dirties through the setters plus add()/onPick/onChange;
+// no drawing, no staging, no natives here. Theme roles only; generic x/y/
+// index params; Silver style (nested ifs only, whole-string concat);
+// memory-safe (slots oversize by push-or-assign, null-checked reads,
+// no per-frame allocs).
+ColorPicker[] galleryCardPickerSlot = [];
+Label[] galleryCardPickerHintSlot = [];
+DateTimePicker[] galleryCardDateSlot = [];
+Label[] galleryCardDateHintSlot = [];
+
+void galleryOnPick() {
+    if (galleryCardPickerSlot.length == 0) {
+        return;
+    }
+    if (galleryCardPickerHintSlot.length == 0) {
+        return;
+    }
+    ColorPicker cp = galleryCardPickerSlot[0];
+    if (cp == null) {
+        return;
+    }
+    Label hint = galleryCardPickerHintSlot[0];
+    if (hint == null) {
+        return;
+    }
+    hint.setText("picked(): " + cp.hexLabel());
+}
+
+void galleryOnDateChange() {
+    if (galleryCardDateSlot.length == 0) {
+        return;
+    }
+    if (galleryCardDateHintSlot.length == 0) {
+        return;
+    }
+    DateTimePicker dt = galleryCardDateSlot[0];
+    if (dt == null) {
+        return;
+    }
+    Label hint = galleryCardDateHintSlot[0];
+    if (hint == null) {
+        return;
+    }
+    hint.setText("value(): " + dt.value());
+}
+
+// ---- card 12: DropDownSelector / ColorPicker / DateTimePicker ----
+public Box galleryCardPickers(int x, int y, int w, int h) {
+    Box card = galleryCardShell("DropDownSelector - ColorPicker - DateTimePicker", "dropdown_selector.sr - picker.sr - read-only press-to-pick field.");
+    card.setPosition(x, y);
+    card.setSize(w, h);
+    int cwPick = w;
+    if (cwPick <= 0) { cwPick = 372; }
+    Label l0 = new Label("Output device");
+    l0.setPosition(x + 16, y + 64);
+    l0.setSize(cwPick - 32, 20);
+    card.add(l0);
+    DropDownSelector dd = new DropDownSelector(x + 16, y + 88, cwPick - 32, 36);
+    dd.addOption("Built-in Speakers");
+    dd.addOption("Headphones");
+    dd.addOption("HDMI Monitor");
+    dd.setSelected(0);
+    card.add(dd);
+    Label h0 = new Label("selected(): Built-in Speakers");
+    h0.setPosition(x + 16, y + 134);
+    h0.setSize(cwPick - 32, 20);
+    card.add(h0);
+    if (galleryCardSelectorSlot.length == 0) {
+        galleryCardSelectorSlot.push(dd);
+    } else {
+        galleryCardSelectorSlot[0] = dd;
+    }
+    if (galleryCardSelectorHintSlot.length == 0) {
+        galleryCardSelectorHintSlot.push(h0);
+    } else {
+        galleryCardSelectorHintSlot[0] = h0;
+    }
+    void () hSelect;
+    hSelect = (void () {
+        galleryOnSelectorSelect();
+    });
+    dd.onSelect(hSelect);
+    Label l1 = new Label("Accent color (picked())");
+    l1.setPosition(x + 16, y + 164);
+    l1.setSize(cwPick - 32, 20);
+    card.add(l1);
+    ColorPicker cp = new ColorPicker(x + 16, y + 188, 34, 34);
+    cp.setPicked(new Color(10, 108, 214, 255));
+    card.add(cp);
+    Label h1 = new Label("picked(): #0A6CD6");
+    h1.setPosition(x + 58, y + 192);
+    h1.setSize(cwPick - 74, 20);
+    card.add(h1);
+    if (galleryCardPickerSlot.length == 0) {
+        galleryCardPickerSlot.push(cp);
+    } else {
+        galleryCardPickerSlot[0] = cp;
+    }
+    if (galleryCardPickerHintSlot.length == 0) {
+        galleryCardPickerHintSlot.push(h1);
+    } else {
+        galleryCardPickerHintSlot[0] = h1;
+    }
+    void () hPick;
+    hPick = (void () {
+        galleryOnPick();
+    });
+    cp.onPick(hPick);
+    Label l2 = new Label("Meeting time (value())");
+    l2.setPosition(x + 16, y + 232);
+    l2.setSize(cwPick - 32, 20);
+    card.add(l2);
+    DateTimePicker dt = new DateTimePicker(x + 16, y + 256, cwPick - 32, 36);
+    dt.setValue("2026-09-07T09:41");
+    card.add(dt);
+    Label h2 = new Label("value(): 2026-09-07T09:41");
+    h2.setPosition(x + 16, y + 302);
+    h2.setSize(cwPick - 32, 20);
+    card.add(h2);
+    if (galleryCardDateSlot.length == 0) {
+        galleryCardDateSlot.push(dt);
+    } else {
+        galleryCardDateSlot[0] = dt;
+    }
+    if (galleryCardDateHintSlot.length == 0) {
+        galleryCardDateHintSlot.push(h2);
+    } else {
+        galleryCardDateHintSlot[0] = h2;
+    }
+    void () hDate;
+    hDate = (void () {
+        galleryOnDateChange();
+    });
+    dt.onChange(hDate);
+    return card;
+}
+
+// ---- card 13: Image / SVGView (Step 14 live) ----
+// Media 1:1 with example/index.html + styles.css (.imgview/.svgview, card
+// 13): the banner is 110 tall across the full content width with the exact
+// 55% split (accent-hi top, surface-2 bottom; the accent-hi->accent ramp
+// has no emitter, so two solid blocks stand in), and the caption is the
+// Image's own in-banner run through caption() (12px accent-ink bottom-left
+// pad8/10, low-contrast on surface-2 by design -- never a separate Label).
+// SVGView is 272x110 r0 surface-2, left-aligned, with setSource carrying
+// one rect plus one circle plus one path so the three flat literals emit
+// at the fixed 1.35 scale. Builders take absolute page geometry like every
+// other card; children lay out absolutely inside with the 10px stack gap.
+// Every mutation dirties through the setters plus add()/setSource; no
+// drawing, no staging, no natives here. Theme roles only (the SVG fills
+// are fixed samples per GALLERY_SPEC Card 13 -- documented in image.sr);
+// generic x/y params; Silver style; memory-safe (one concat at setPath,
+// none per frame).
+public Box galleryCardMedia(int x, int y, int w, int h) {
+    Box card = galleryCardShell("Image - SVGView (flat subset)", "image.sr - textured quad vs flat paths/shapes.");
+    card.setPosition(x, y);
+    card.setSize(w, h);
+    int cwMed = w;
+    if (cwMed <= 0) { cwMed = 372; }
+    Image iv = new Image("wallpaper.png");
+    iv.setPosition(x + 16, y + 64);
+    iv.setSize(cwMed - 32, 110);
+    card.add(iv);
+    SVGView svg = new SVGView("shapes.svg");
+    svg.setPosition(x + 16, y + 184);
+    svg.setSize(272, 110);
+    svg.setSource("<rect><circle><path>");
+    card.add(svg);
+    return card;
+}
+
+// ---- card 14: Popup / Tooltip (Step 15 live slots) ----
+// Dialogs 1:1 with example/index.html + styles.css (.modal/.toast/.tip,
+// card 14 + GALLERY_SPEC 6.5): row gap 8 primary Show modal + default Show
+// toast; hint Hover for tooltip: password field (attach(target)). with the
+// trigger words in the dotted text-dim style; modal hidden (surface r12
+// pad16/18 shadow, title 14-700 Update available, body 13-dim, Install
+// primary + Later, 8px below the trigger row); toast hidden (surface-2
+// pill, 13px text Saved ..., 8px below the row, 2600ms auto-dismiss via
+// tick); tooltip hidden (text fill, bg ink, 12px, pad6/10 r8, Must be 8+
+// characters, 8px above the trigger centered). Handlers cannot capture
+// locals (app.sr), so the builder parks the live modal + toast + tip +
+// trigger here like the card 12 picker slots: void () onClick bodies call
+// showModal()/showToast(autoMs), void () onDismiss bodies log the dismiss,
+// tip show/hide run through showTip()/hideTip() + placeAbove(). Popups stay
+// hidden in the census (shown()/tipVisible() gates); transient show is
+// verified via the log line (showModal/showToast/showTip print), not
+// pixels. Every mutation dirties through the setters plus add()/onClick/
+// onDismiss/attach; no drawing, no staging, no natives here. Theme roles
+// only (trigger/modal/toast/bubble resolve live themes); generic x/y/index
+// params; Silver style (nested ifs only, whole-string concat); memory-safe
+// (slots oversize by push-or-assign, null-checked reads, no per-frame
+// allocs).
+Popup[] galleryCardModalSlot = [];
+Popup[] galleryCardToastSlot = [];
+Tooltip[] galleryCardTipSlot = [];
+Label[] galleryCardTrigSlot = [];
+
+void galleryOnModalShow() {
+    if (galleryCardModalSlot.length == 0) {
+        return;
+    }
+    Popup dlg = galleryCardModalSlot[0];
+    if (dlg == null) {
+        return;
+    }
+    dlg.showModal();
+}
+
+void galleryOnToastShow() {
+    if (galleryCardToastSlot.length == 0) {
+        return;
+    }
+    Popup toastPop = galleryCardToastSlot[0];
+    if (toastPop == null) {
+        return;
+    }
+    toastPop.showToast(toastPop.toastAutoMs());
+}
+
+void galleryOnModalDismiss() {
+    if (galleryCardModalSlot.length == 0) {
+        return;
+    }
+    Popup dlg = galleryCardModalSlot[0];
+    if (dlg == null) {
+        return;
+    }
+    printline("popup modal dismissed");
+}
+
+void galleryOnToastDismiss() {
+    if (galleryCardToastSlot.length == 0) {
+        return;
+    }
+    Popup toastPop = galleryCardToastSlot[0];
+    if (toastPop == null) {
+        return;
+    }
+    printline("popup toast dismissed");
+}
+
+void galleryOnTipShow() {
+    if (galleryCardTipSlot.length == 0) {
+        return;
+    }
+    if (galleryCardTrigSlot.length == 0) {
+        return;
+    }
+    Tooltip tip = galleryCardTipSlot[0];
+    if (tip == null) {
+        return;
+    }
+    Label trig = galleryCardTrigSlot[0];
+    if (trig == null) {
+        return;
+    }
+    tip.placeAbove(trig, 0);
+    tip.showTip();
+}
+
+void galleryOnTipHide() {
+    if (galleryCardTipSlot.length == 0) {
+        return;
+    }
+    Tooltip tip = galleryCardTipSlot[0];
+    if (tip == null) {
+        return;
+    }
+    tip.hideTip();
+}
+
+// OnFrame tick driver for the toast budget (pump calls this once per frame
+// with the elapsed slice; modal ticks are silent no-ops). No allocs,
+// null-checked, dirties only on the dismiss transition via tick().
+void galleryTickDialogs(int elapsedMs) {
+    if (elapsedMs < 0) {
+        elapsedMs = 0;
+    }
+    if (galleryCardToastSlot.length > 0) {
+        Popup toastPop = galleryCardToastSlot[0];
+        if (toastPop != null) {
+            toastPop.tick(elapsedMs);
+        }
+    }
+    if (galleryCardModalSlot.length > 0) {
+        Popup dlg = galleryCardModalSlot[0];
+        if (dlg != null) {
+            dlg.tick(elapsedMs);
+        }
+    }
+}
+
+// Transient-show verification via the log line, not pixels: raises each
+// surface once (show lines print), drives the toast budget to dismiss,
+// then lowers everything again so the census stays hidden. Headless-safe.
+void galleryVerifyDialogsTransient() {
+    if (galleryCardModalSlot.length == 0) {
+        return;
+    }
+    if (galleryCardToastSlot.length == 0) {
+        return;
+    }
+    if (galleryCardTipSlot.length == 0) {
+        return;
+    }
+    Popup dlg = galleryCardModalSlot[0];
+    if (dlg == null) {
+        return;
+    }
+    Popup toastPop = galleryCardToastSlot[0];
+    if (toastPop == null) {
+        return;
+    }
+    Tooltip tip = galleryCardTipSlot[0];
+    if (tip == null) {
+        return;
+    }
+    dlg.showModal();
+    if (dlg.shown() == false) {
+        return;
+    }
+    dlg.dismiss();
+    toastPop.showToast(toastPop.toastAutoMs());
+    if (toastPop.shown() == false) {
+        return;
+    }
+    toastPop.tick(toastPop.toastAutoMs());
+    if (toastPop.shown() == true) {
+        return;
+    }
+    tip.showTip();
+    if (tip.tipVisible() == false) {
+        return;
+    }
+    tip.hideTip();
+    printline("dialogs transient ok");
+}
+
+// ---- card 14: Popup / Tooltip ----
+public Box galleryCardDialogs(int x, int y, int w, int h) {
+    Box card = galleryCardShell("Popup modal + toast - Tooltip", "popup.sr - showModal / showToast / dismiss, centered, rounded.");
+    card.setPosition(x, y);
+    card.setSize(w, h);
+    int cwDlg = w;
+    if (cwDlg <= 0) { cwDlg = 372; }
+    Button modal = new Button("Show modal");
+    modal.setKind("primary");
+    modal.setPosition(x + 16, y + 64);
+    modal.setSize(130, 32);
+    card.add(modal);
+    Button toast = new Button("Show toast");
+    toast.setPosition(x + 154, y + 64);
+    toast.setSize(130, 32);
+    card.add(toast);
+    string preText = "Hover for tooltip: ";
+    string trigText = "password field";
+    string sufText = " (attach(target)).";
+    int preW = galleryMeasureRun(STAGE_FACE_R12(), preText);
+    int trigW = galleryMeasureRun(STAGE_FACE_R12(), trigText);
+    if (preW < 0) { preW = 0; }
+    if (trigW < 0) { trigW = 0; }
+    galleryPlaceRun(card, preText, STAGE_FACE_R12(), true, x + 16, y + 106, 20);
+    Label trig = new Label(trigText);
+    trig.setSmall(true);
+    trig.setDim(true);
+    trig.setDotted(true);
+    trig.setPosition(x + 16 + preW, y + 106);
+    trig.setSize(trigW, 20);
+    card.add(trig);
+    int sufX = x + 16 + preW + trigW;
+    galleryPlaceRun(card, sufText, STAGE_FACE_R12(), true, sufX, y + 106, 20);
+    Popup dlg = new Popup("Silver 0.2.0 is ready — modal popup blocks the view until dismissed.");
+    dlg.setTitle("Update available");
+    dlg.setPrimaryLabel("Install");
+    dlg.setDefaultLabel("Later");
+    dlg.setSize(360, 160);
+    dlg.setPosition(x + 6, y + 134);
+    card.add(dlg);
+    Popup toastPop = new Popup("Saved — toast auto-dismisses after a few seconds.");
+    toastPop.setModal(false);
+    toastPop.setSize(cwDlg - 32, 40);
+    toastPop.setPosition(x + 16, y + 134);
+    card.add(toastPop);
+    Tooltip tip = new Tooltip("Must be 8+ characters");
+    tip.attach(trig);
+    tip.placeAbove(trig, 0);
+    card.add(tip);
+    if (galleryCardModalSlot.length == 0) {
+        galleryCardModalSlot.push(dlg);
+    } else {
+        galleryCardModalSlot[0] = dlg;
+    }
+    if (galleryCardToastSlot.length == 0) {
+        galleryCardToastSlot.push(toastPop);
+    } else {
+        galleryCardToastSlot[0] = toastPop;
+    }
+    if (galleryCardTipSlot.length == 0) {
+        galleryCardTipSlot.push(tip);
+    } else {
+        galleryCardTipSlot[0] = tip;
+    }
+    if (galleryCardTrigSlot.length == 0) {
+        galleryCardTrigSlot.push(trig);
+    } else {
+        galleryCardTrigSlot[0] = trig;
+    }
+    void () hModal;
+    hModal = (void () {
+        galleryOnModalShow();
+    });
+    modal.onClick(hModal);
+    void () hToast;
+    hToast = (void () {
+        galleryOnToastShow();
+    });
+    toast.onClick(hToast);
+    void () hModalDismiss;
+    hModalDismiss = (void () {
+        galleryOnModalDismiss();
+    });
+    dlg.onDismiss(hModalDismiss);
+    void () hToastDismiss;
+    hToastDismiss = (void () {
+        galleryOnToastDismiss();
+    });
+    toastPop.onDismiss(hToastDismiss);
+    return card;
+}

@@ -4,7 +4,7 @@ mod export gui;
 //
 // All three controls are pure Silver state plus void () events: no natives,
 // no sibling imports, no region markers. Geometry comes from Control through
-// super(x, y, w, h). CheckBox and RadioButton default to a label-sized rect;
+// super(x, y, width, height). CheckBox and RadioButton default to a label-sized rect;
 // ToggleSwitch takes an explicit rect. The frame pump reads drawBg(),
 // drawFg(), drawLine() and fillColor() every frame, resolved from
 // currentTheme() -- never a hardcoded channel value -- and issues the
@@ -24,8 +24,11 @@ mod export gui;
 // Theme roles (every channel comes from currentTheme(), never a hardcoded
 // RGB literal): the "Opaque Mac" gallery (styles.css .ccheck/.cradio/
 // .ctoggle) gives a 19px box at radius 6 with a surface-2 fill plus
-// sf-border (border()) body; checked is an accent fill plus accent-hi
-// (accentHi()) border plus a white (accentInk()) two-seg checkmark. The
+// sf-border (border()) body; checked keeps the surface-2 fill with a
+// thicker accent-hi (accentHi()) border (2px: outer ring plus one 1px
+// inset) plus an accent (accent()) two-seg checkmark in the classic
+// asymmetric shape (short stub, low elbow, long sweep) drawn thin with
+// square terminals. The
 // radio is a 19px circle with the same surface-2 plus border body; selected
 // keeps that body with an accent border plus an accent dot inset by 4px
 // (11px dot). The toggle is a 46x27 pill at radius 999 with a track()
@@ -34,20 +37,21 @@ mod export gui;
 // body fill brightness(1.05) keeping border and label; pressed on the
 // toggle grows the knob to 23px for a scale(1.1) active feel; focused draws
 // a second 2px accent outline ring offset by 2 outside the indicator via
-// cornerSeg (GUI_FOCUS_WIDTH offset, drawFocus()). Disabled keeps body and
+// cornerSeg (FOCUS_WIDTH offset, drawFocus()). Disabled keeps body and
 // border with a textDim label and fires no events. Corners for the box use
 // cornerRadius() pinned to 6 in the constructor so the caller can still
 // re-round it; the circle uses size divided by 2 and the pill uses 999,
 // both clamped by the emitters to the roundest shape the rect allows.
-// Inlets use GUI_FOCUS_WIDTH for the focus offset.
+// Inlets use FOCUS_WIDTH for the focus offset.
 //
 // Draw protocol (same as button.sr and box.sr): draw() resolves the current
-// theme into cached GuiColor roles; paintOn() appends outline plus
+// theme into cached Color roles; paintOn() appends outline plus
 // stroke-text verts clamped to staging.length and skipped while hidden;
 // fillOn() appends the triangle-list indicator body; pushSeg() and
 // strokeRect() plus cornerSeg() are thin method wrappers over the vulkan.qs
 // shape emitters so no free function names are spent. CheckBox draws a
-// rounded box plus a two-seg checkmark when checked; RadioButton draws a
+// rounded box (double ring when checked for the thicker border) plus a
+// two-seg checkmark when checked; RadioButton draws a
 // circle plus a filled dot when selected; ToggleSwitch draws a rounded
 // track plus a sliding knob by state. Hover brightens the cached body;
 // focus draws the accent ring; disabled dims text through textDim.
@@ -81,11 +85,11 @@ class CheckBox : Control {
     private bool hasChange;
     private bool hovered;
     private bool focused;
-    GuiColor bg;
-    GuiColor fg;
-    GuiColor line;
-    GuiColor focus;
-    GuiColor check;
+    Color bg;
+    Color fg;
+    Color line;
+    Color focus;
+    Color check;
 
     construct(string text) {
         super(0, 0, 200, 24);
@@ -98,6 +102,7 @@ class CheckBox : Control {
         this.hasChange = false;
         this.hovered = false;
         this.focused = false;
+        this.setControlKind(kindCheckBox);
         this.draw();
     }
 
@@ -109,12 +114,17 @@ class CheckBox : Control {
         return this.isChecked;
     }
 
-    public void setChecked(bool v) {
-        if (this.isChecked == v) {
+    public void setChecked(bool isChecked) {
+        if (this.isChecked == isChecked) {
             return;
         }
-        this.isChecked = v;
+        this.isChecked = isChecked;
+        this.draw();
+        this.markDirty();
         if (this.enabled() == false) {
+            return;
+        }
+        if (this.visible() == false) {
             return;
         }
         if (this.hasChange == false) {
@@ -136,6 +146,8 @@ class CheckBox : Control {
 
     public void setHovered(bool v) {
         this.hovered = v;
+        this.draw();
+        this.markDirty();
     }
 
     public bool isFocused() {
@@ -144,15 +156,14 @@ class CheckBox : Control {
 
     public void setFocused(bool v) {
         this.focused = v;
+        this.draw();
+        this.markDirty();
     }
 
     public void draw() {
-        GuiTheme th = currentTheme();
-        GuiColor baseBg = th.surface2();
-        if (this.isChecked == true) {
-            baseBg = th.accent();
-        }
-        GuiColor baseLine = th.border();
+        Theme th = currentTheme();
+        Color baseBg = th.surface2();
+        Color baseLine = th.border();
         if (this.isChecked == true) {
             baseLine = th.accentHi();
         }
@@ -160,12 +171,13 @@ class CheckBox : Control {
             this.bg = baseBg;
             this.fg = th.textDim();
             this.line = baseLine;
+            this.check = th.textDim();
         } else {
             if (this.hovered == true) {
                 int hovR = baseBg.r() * 105 / 100;
                 int hovG = baseBg.g() * 105 / 100;
                 int hovB = baseBg.b() * 105 / 100;
-                this.bg = new GuiColor(hovR, hovG, hovB, baseBg.a());
+                this.bg = new Color(hovR, hovG, hovB, baseBg.a());
                 this.fg = th.foreground();
                 this.line = baseLine;
             } else {
@@ -173,36 +185,33 @@ class CheckBox : Control {
                 this.fg = th.foreground();
                 this.line = baseLine;
             }
+            this.check = th.accent();
         }
         this.focus = th.accent();
-        this.check = th.accentInk();
     }
 
-    public GuiColor drawBg() {
-        return this.bg;
+    public Color drawBg() {
+        return this.styleBg(this.bg);
     }
 
-    public GuiColor drawFg() {
-        return this.fg;
+    public Color drawFg() {
+        return this.styleFg(this.fg);
     }
 
-    public GuiColor drawLine() {
-        return this.line;
+    public Color drawLine() {
+        return this.styleLine(this.line);
     }
 
-    public GuiColor drawFocus() {
+    public Color drawFocus() {
         return this.focus;
     }
 
-    public GuiColor drawCheck() {
+    public Color drawCheck() {
         return this.check;
     }
 
-    public GuiColor fillColor() {
-        GuiTheme look = currentTheme();
-        if (this.isChecked == true) {
-            return look.accent();
-        }
+    public Color fillColor() {
+        Theme look = currentTheme();
         return look.surface2();
     }
 
@@ -216,6 +225,53 @@ class CheckBox : Control {
 
     public int gap() {
         return 10;
+    }
+
+    // Tick metrics (styles.css .ccheck .cbox::after): the accent check is
+    // the classic asymmetric mark -- short stub down the left to a low
+    // elbow, long sweep to the top right (ImGui RenderCheckMark
+    // proportions) -- tiled here as two thin segs A(4,8)->B(7,13)->C(14,4)
+    // with square terminals: each bar is offset perpendicular to its own
+    // direction (half-width 1.0, so 2px like Material's 2dp check), which
+    // cuts both ends square instead of the slanted points a shared
+    // vertical offset leaves. Down-stroke normal (-0.8575, 0.5145) is
+    // (-5,3)/|3,5|; up-stroke normal (0.7894, 0.6140) is
+    // (9,7)/|7,-9|; see the emitter calls below. The placement rides the
+    // endpoint accessors so the box, the emitters and this draw agree.
+    public int tickW() {
+        return 10;
+    }
+
+    public int tickH() {
+        return 9;
+    }
+
+    public int tickThick() {
+        return 2;
+    }
+
+    public int tickAx() {
+        return 4;
+    }
+
+    public int tickAy() {
+        return 8;
+    }
+
+    public int tickBx() {
+        return 7;
+    }
+
+    public int tickBy() {
+        return 13;
+    }
+
+    public int tickCx() {
+        return 14;
+    }
+
+    public int tickCy() {
+        return 4;
     }
 
     public int boxX() {
@@ -239,7 +295,7 @@ class CheckBox : Control {
     }
 
     public int focusWidth() {
-        return GUI_FOCUS_WIDTH;
+        return FOCUS_WIDTH;
     }
 
     public int focusOffset() {
@@ -308,12 +364,19 @@ class CheckBox : Control {
         int boxY = this.boxY();
         vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, boxX, boxY, boxS, boxS, this.cornerRadius());
         if (this.isChecked == true) {
-            double cx0 = boxX + 4;
-            double cy0 = boxY + 10;
-            double cx1 = boxX + 8;
-            double cy1 = boxY + 14;
-            double cx2 = boxX + 15;
-            double cy2 = boxY + 6;
+            if (boxS > 4) {
+                int rad1 = this.cornerRadius() - 1;
+                if (rad1 < 0) {
+                    rad1 = 0;
+                }
+                vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, boxX + 1, boxY + 1, boxS - 2, boxS - 2, rad1);
+            }
+            double cx0 = boxX + this.tickAx();
+            double cy0 = boxY + this.tickAy();
+            double cx1 = boxX + this.tickBx();
+            double cy1 = boxY + this.tickBy();
+            double cx2 = boxX + this.tickCx();
+            double cy2 = boxY + this.tickCy();
             vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, cx0, cy0, cx1, cy1);
             vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, cx1, cy1, cx2, cy2);
         }
@@ -354,11 +417,11 @@ class RadioButton : Control {
     private bool hasSelect;
     private bool hovered;
     private bool focused;
-    GuiColor bg;
-    GuiColor fg;
-    GuiColor line;
-    GuiColor focus;
-    GuiColor dot;
+    Color bg;
+    Color fg;
+    Color line;
+    Color focus;
+    Color dot;
 
     construct(string text, string group) {
         super(0, 0, 200, 24);
@@ -371,6 +434,7 @@ class RadioButton : Control {
         this.hasSelect = false;
         this.hovered = false;
         this.focused = false;
+        this.setControlKind(kindRadioButton);
         this.draw();
         radioGroupPeers.push(this);
     }
@@ -394,6 +458,9 @@ class RadioButton : Control {
         if (v == true) {
             for (int i = 0; i < radioGroupPeers.length; i++) {
                 RadioButton peer = radioGroupPeers[i];
+                if (peer == null) {
+                    continue;
+                }
                 if (peer.group() == this.groupName) {
                     peer.clearPeerSelection();
                 }
@@ -402,7 +469,12 @@ class RadioButton : Control {
         } else {
             this.isSel = false;
         }
+        this.draw();
+        this.markDirty();
         if (this.enabled() == false) {
+            return;
+        }
+        if (this.visible() == false) {
             return;
         }
         if (this.hasSelect == false) {
@@ -417,6 +489,8 @@ class RadioButton : Control {
     // handler. Called on siblings during setSelected(true); never fires.
     public void clearPeerSelection() {
         this.isSel = false;
+        this.draw();
+        this.markDirty();
     }
 
     public void onSelect(void () handler) {
@@ -430,6 +504,8 @@ class RadioButton : Control {
 
     public void setHovered(bool v) {
         this.hovered = v;
+        this.draw();
+        this.markDirty();
     }
 
     public bool isFocused() {
@@ -438,12 +514,14 @@ class RadioButton : Control {
 
     public void setFocused(bool v) {
         this.focused = v;
+        this.draw();
+        this.markDirty();
     }
 
     public void draw() {
-        GuiTheme th = currentTheme();
-        GuiColor baseBg = th.surface2();
-        GuiColor baseLine = th.border();
+        Theme th = currentTheme();
+        Color baseBg = th.surface2();
+        Color baseLine = th.border();
         if (this.isSel == true) {
             baseLine = th.accent();
         }
@@ -456,7 +534,7 @@ class RadioButton : Control {
                 int hovR = baseBg.r() * 105 / 100;
                 int hovG = baseBg.g() * 105 / 100;
                 int hovB = baseBg.b() * 105 / 100;
-                this.bg = new GuiColor(hovR, hovG, hovB, baseBg.a());
+                this.bg = new Color(hovR, hovG, hovB, baseBg.a());
                 this.fg = th.foreground();
                 this.line = baseLine;
             } else {
@@ -469,31 +547,28 @@ class RadioButton : Control {
         this.dot = th.accent();
     }
 
-    public GuiColor drawBg() {
-        return this.bg;
+    public Color drawBg() {
+        return this.styleBg(this.bg);
     }
 
-    public GuiColor drawFg() {
-        return this.fg;
+    public Color drawFg() {
+        return this.styleFg(this.fg);
     }
 
-    public GuiColor drawLine() {
-        return this.line;
+    public Color drawLine() {
+        return this.styleLine(this.line);
     }
 
-    public GuiColor drawFocus() {
+    public Color drawFocus() {
         return this.focus;
     }
 
-    public GuiColor drawDot() {
+    public Color drawDot() {
         return this.dot;
     }
 
-    public GuiColor fillColor() {
-        GuiTheme look = currentTheme();
-        if (this.isSel == true) {
-            return look.accent();
-        }
+    public Color fillColor() {
+        Theme look = currentTheme();
         return look.surface2();
     }
 
@@ -546,15 +621,15 @@ class RadioButton : Control {
     }
 
     public int innerX() {
-        return this.dotX() + 4;
+        return this.dotX() + this.innerInset();
     }
 
     public int innerY() {
-        return this.dotY() + 4;
+        return this.dotY() + this.innerInset();
     }
 
     public int focusWidth() {
-        return GUI_FOCUS_WIDTH;
+        return FOCUS_WIDTH;
     }
 
     public int focusOffset() {
@@ -666,6 +741,7 @@ class RadioButton : Control {
     }
 
     public void destroy() {
+        this.radioText = "";
         this.isSel = false;
         this.selectHandler = (void () { });
         this.hasSelect = false;
@@ -682,22 +758,23 @@ class ToggleSwitch : Control {
     private bool hovered;
     private bool focused;
     private bool pressed;
-    GuiColor bg;
-    GuiColor fg;
-    GuiColor line;
-    GuiColor focus;
-    GuiColor knob;
+    Color bg;
+    Color fg;
+    Color line;
+    Color focus;
+    Color knob;
 
-    construct(int x, int y, int w, int h) {
-        super(x, y, w, h);
+    construct(int x, int y, int width, int height) {
+        super(x, y, width, height);
         this.setPosition(x, y);
-        this.setSize(w, h);
+        this.setSize(width, height);
         this.isOn = false;
         this.toggleHandler = (void () { });
         this.hasToggle = false;
         this.hovered = false;
         this.focused = false;
         this.pressed = false;
+        this.setControlKind(kindToggleSwitch);
         this.draw();
     }
 
@@ -710,7 +787,12 @@ class ToggleSwitch : Control {
             return;
         }
         this.isOn = v;
+        this.draw();
+        this.markDirty();
         if (this.enabled() == false) {
+            return;
+        }
+        if (this.visible() == false) {
             return;
         }
         if (this.hasToggle == false) {
@@ -732,6 +814,8 @@ class ToggleSwitch : Control {
 
     public void setHovered(bool v) {
         this.hovered = v;
+        this.draw();
+        this.markDirty();
     }
 
     public bool isFocused() {
@@ -740,6 +824,8 @@ class ToggleSwitch : Control {
 
     public void setFocused(bool v) {
         this.focused = v;
+        this.draw();
+        this.markDirty();
     }
 
     public bool isPressed() {
@@ -748,15 +834,17 @@ class ToggleSwitch : Control {
 
     public void setPressed(bool v) {
         this.pressed = v;
+        this.draw();
+        this.markDirty();
     }
 
     public void draw() {
-        GuiTheme th = currentTheme();
-        GuiColor baseBg = th.track();
+        Theme th = currentTheme();
+        Color baseBg = th.track();
         if (this.isOn == true) {
             baseBg = th.ok();
         }
-        GuiColor baseLine = th.border();
+        Color baseLine = th.border();
         if (this.enabled() == false) {
             this.bg = baseBg;
             this.fg = th.textDim();
@@ -766,7 +854,7 @@ class ToggleSwitch : Control {
                 int hovR = baseBg.r() * 105 / 100;
                 int hovG = baseBg.g() * 105 / 100;
                 int hovB = baseBg.b() * 105 / 100;
-                this.bg = new GuiColor(hovR, hovG, hovB, baseBg.a());
+                this.bg = new Color(hovR, hovG, hovB, baseBg.a());
                 this.fg = th.foreground();
                 this.line = baseLine;
             } else {
@@ -779,28 +867,28 @@ class ToggleSwitch : Control {
         this.knob = th.accentInk();
     }
 
-    public GuiColor drawBg() {
-        return this.bg;
+    public Color drawBg() {
+        return this.styleBg(this.bg);
     }
 
-    public GuiColor drawFg() {
-        return this.fg;
+    public Color drawFg() {
+        return this.styleFg(this.fg);
     }
 
-    public GuiColor drawLine() {
-        return this.line;
+    public Color drawLine() {
+        return this.styleLine(this.line);
     }
 
-    public GuiColor drawFocus() {
+    public Color drawFocus() {
         return this.focus;
     }
 
-    public GuiColor drawKnob() {
+    public Color drawKnob() {
         return this.knob;
     }
 
-    public GuiColor fillColor() {
-        GuiTheme look = currentTheme();
+    public Color fillColor() {
+        Theme look = currentTheme();
         if (this.isOn == true) {
             return look.ok();
         }
@@ -828,6 +916,13 @@ class ToggleSwitch : Control {
 
     public int gap() {
         return 8;
+    }
+
+    // Knob inset (styles.css .ctoggle .pill::after top 2 left 2): the 21px
+    // knob parks 2px inside the 46x27 pill on both ends (left 2 off,
+    // left 21 on); knobX()/knobY() ride this plus pillWidth()/pillHeight().
+    public int knobInset() {
+        return 2;
     }
 
     public int knobTravel() {
@@ -858,19 +953,19 @@ class ToggleSwitch : Control {
         int tx = this.trackX();
         int ks = this.knobSize();
         if (this.isOn == true) {
-            int rx = tx + 46 - ks - 2;
+            int rx = tx + this.pillWidth() - ks - this.knobInset();
             if (rx < tx) {
                 rx = tx;
             }
             return rx;
         }
-        return tx + 2;
+        return tx + this.knobInset();
     }
 
     public int knobY() {
         int ty = this.trackY();
         int ks = this.knobSize();
-        int ky = ty + 27 / 2 - ks / 2;
+        int ky = ty + this.pillHeight() / 2 - ks / 2;
         if (ky < ty) {
             ky = ty;
         }
@@ -878,7 +973,7 @@ class ToggleSwitch : Control {
     }
 
     public int focusWidth() {
-        return GUI_FOCUS_WIDTH;
+        return FOCUS_WIDTH;
     }
 
     public int focusOffset() {

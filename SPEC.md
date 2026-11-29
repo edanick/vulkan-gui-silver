@@ -63,10 +63,10 @@ set, rendered entirely with `vulkan.qs` draw calls (textured quads,
 import * from gui;
 
 void main() {
-    GuiApp app = new GuiApp();
-    GuiWindow win = new GuiWindow("main", "Silver App", 800, 600);
-    GuiView home = new GuiView(0, 0, 800, 600);
-    GuiButton btn = new GuiButton("Click Me");
+    App app = new App();
+    Window win = new Window("main", "Silver App", 800, 600);
+    View home = new View(0, 0, 800, 600);
+    Button btn = new Button("Click Me");
     btn.setPosition(20, 20);
     btn.setSize(120, 32);
     btn.onClick((void () {
@@ -131,7 +131,7 @@ void main() {
     entry: "src/gui.sr",
     sources: [ "src/gui.sr", "src/color.sr", ... ],
     output: "build/gui.qs",
-    imports: ["../vulkan-silver/build/vulkan.qs"],
+    imports: ["../vulkan-silver/build/vulkan.qs", "../ecss/build/ecss.qs"],
     nativeModules: [
         { module: "vulkan1", windows: "vulkan-1.dll", linux: "libvulkan.so.1" }
     ]
@@ -147,7 +147,7 @@ NOT standalone.)
 
 ```srp
 {
-    imports: ["../../vulkan-silver/build/vulkan.qs", "../../build/gui.qs"],
+    imports: ["../../vulkan-silver/build/vulkan.qs", "../../ecss/build/ecss.qs", "../../build/gui.qs"],
     nativeModules: [
         { module: "vulkan1", windows: "vulkan-1.dll", linux: "libvulkan.so.1" }
     ]
@@ -188,7 +188,7 @@ Rules:
   the caller pick. Do NOT branch on `os.name()`: it is not target-aware on
   the Linux backend (returns an unpatched address int; see
   `vulkan-silver` S10.4).
-- Headless / no-GPU MUST degrade gracefully: `GuiApp.run()` with no usable
+- Headless / no-GPU MUST degrade gracefully: `App.run()` with no usable
   device shows the failure via `resultMessage()` text and exits non-zero --
   never a crash, never a shell-out. Layout-only tests (no window) MUST run
   with no native stanza at all.
@@ -209,15 +209,15 @@ Silver app
 | `Color` / `Font` / `Theme` | Look data: RGBA colors, typeface runs, Dark/Light/Custom palettes | Pure Silver, no natives |
 | `Control` | Base class: x/y/width/height, visible, enabled, parent/children, event slots | All widgets `: Control` (see S6) |
 | `View` | Screen in a window: fixed rect or full-window, swappable at runtime | Owns a control tree, not a surface |
-| `GuiWindow` / `TitleBar` | Native window handle + custom chrome + active view | Only layer touching windowing natives |
+| `Window` / `TitleBar` | Native window handle + custom chrome + active view | Only layer touching windowing natives |
 | Widgets (S6 list) | One class per control, custom-drawn every frame | Draw via `vulkan.qs` only |
-| `GuiApp` | Event loop, theme detection, frame pump | Detects system theme once at start |
+| `App` | Event loop, theme detection, frame pump | Detects system theme once at start |
 
 Rendering rule: every pixel of every control is a `vulkan.qs` draw
 (textured quad, rounded-rect fill, text run). No OS-native button, edit,
 list, or dialog is ever instantiated.
 
-Corner rule: `GUI_CORNER_RADIUS` (4) is the compiled-in default, not a
+Corner rule: `CORNER_RADIUS` (4) is the compiled-in default, not a
 hardcoded shape. Radius resolves per control as **own override, else the
 live look default** — `Control.setCornerRadius()` pins one control,
 `setDefaultCornerRadius()` re-skins every control that has not pinned its
@@ -235,7 +235,7 @@ knowing about it. Sample count is queried per device
 (`bestColorSamples(8)`), never assumed.
 
 Border rule: a control's outline is **a lighter shade of that control's own
-background**, never a fixed colour. `GuiTheme.border()` (58,58,68) is the
+background**, never a fixed colour. `Theme.border()` (58,58,68) is the
 dark surface (30,30,36) lightened ~13% toward white, and any other fill
 family derives its rim the same way — the accent fill (0,120,215) borders at
 (33,138,220). A single high-contrast border (white, say) is the harshest
@@ -258,62 +258,64 @@ idempotent. No union types, no explicit-value enums, no generics anywhere.
 
 ```silver
 // Look data (color.sr / font.sr / theme.sr)
-class GuiColor {
+class Color {
     construct(int r, int g, int b, int a);
     int r(); int g(); int b(); int a();
     string toHex();
 }
-GuiColor rgb(int r, int g, int b);
-GuiColor rgba(int r, int g, int b, int a);
-class GuiFont {
+Color rgb(int r, int g, int b);
+Color rgba(int r, int g, int b, int a);
+class Font {
     construct(string family, int size);
     string family(); int size(); bool bold(); bool italic();
     void setBold(bool v); void setItalic(bool v);
 }
-class GuiTheme {
+class Theme {
     construct(string name);
-    GuiColor background(); GuiColor foreground(); GuiColor accent();
-    GuiColor surface(); GuiColor border(); GuiColor textDim();
+    Color background(); Color foreground(); Color accent();
+    Color surface(); Color border(); Color textDim();
     string name(); bool isDark();
 }
-GuiTheme themeDark();
-GuiTheme themeLight();
-GuiTheme detectSystemTheme();   // default at app start; caller may override
-void setTheme(GuiTheme t);
-GuiTheme currentTheme();
+Theme themeDark();
+Theme themeLight();
+Theme detectSystemTheme();   // default at app start; caller may override
+void setTheme(Theme t);
+Theme currentTheme();
 void setDefaultCornerRadius(int r);  // re-skins every non-overridden control
-int defaultCornerRadius();           // GUI_CORNER_RADIUS until overridden
+int defaultCornerRadius();           // CORNER_RADIUS until overridden
 
 // Base + screen + window (control.sr / view.sr / window.sr / titlebar.sr)
 class Control {
-    construct(int x, int y, int w, int h);
+    construct(int x, int y, int width, int height);
     int x(); int y(); int width(); int height();
-    void setPosition(int x, int y); void setSize(int w, int h);
+    void setPosition(int x, int y); void setSize(int width, int height);
     bool visible(); void setVisible(bool v);
     bool enabled(); void setEnabled(bool v);
     int cornerRadius();                  // own override, else the look default
-    void setCornerRadius(int r);         // pin this control (negative -> 0)
+    void setCornerRadius(int radius);         // pin this control (negative -> 0)
     void useDefaultCornerRadius();       // drop the override
     bool hasCornerRadius();              // true while an override is set
     void add(Control child); void remove(Control child);
-    int childCount(); Control childAt(int i);
+    void detach(Control child);   // shared filter behind remove(), no dirty mark
+    int childCount(); Control childAt(int index);
 }
-class GuiView : Control {
-    construct(int x, int y, int w, int h);
+class View : Control {
+    construct(int x, int y, int width, int height);
     void show(); void hide();
+    void append(Control child); void remove(Control child);
 }
-class GuiWindow {
-    construct(string name, string title, int w, int h);
-    string name(); string title(); void setTitle(string t);
+class Window {
+    construct(string windowName, string windowTitle, int width, int height);
+    string name(); string title(); void setTitle(string title);
     int width(); int height(); int handle();
     bool defaultTitleBar(); void setDefaultTitleBar(bool v);
-    void showView(GuiView v); GuiView activeView();
+    void showView(View v); View activeView();
     void show(); void close(); void destroy();
     void onClose(void () handler);
 }
 class TitleBar : Control {
     construct(string title);
-    string title(); void setTitle(string t);
+    string title(); void setTitle(string title);
     int titleAlign(); void setTitleAlign(int a);  // 0 left, 1 center, 2 right
     string iconPath(); void setIcon(string p);
     void onMinimize(void () h); void onMaximize(void () h); void onClosePress(void () h);
@@ -321,91 +323,93 @@ class TitleBar : Control {
 int TITLE_ALIGN_LEFT(); int TITLE_ALIGN_CENTER(); int TITLE_ALIGN_RIGHT();
 
 // App loop (app.sr)
-class GuiApp {
+class App {
     construct();
     void run(); void quit();
     void onFrame(void () handler);
 }
 
 // Widgets -- one class each, all `: Control` (files in S8)
-class Box : Control { construct(int x, int y, int w, int h); }
-class GuiButton : Control {
+class Box : Control { construct(int x, int y, int width, int height); }
+class Button : Control {
     construct(string text);
-    string text(); void setText(string t);
+    string text(); void setText(string newText);
     void onClick(void () handler);
 }
 class Canvas : Control {
-    construct(int x, int y, int w, int h);
+    construct(int x, int y, int width, int height);
     void onDraw(void () handler);   // handler re-issues vulkan.qs draws
 }
 class CheckBox : Control {
     construct(string text);
-    bool checked(); void setChecked(bool v);
+    bool checked(); void setChecked(bool isChecked);
     void onChange(void () handler); // read checked() inside the handler
 }
 class CheckListView : Control {
-    construct(int x, int y, int w, int h);
-    void addItem(string s); bool itemChecked(int i); void setItemChecked(int i, bool v);
+    construct(int x, int y, int width, int height);
+    void addItem(string itemText); bool itemChecked(int index); void setItemChecked(int index, bool isChecked);
     int itemCount(); string itemAt(int i);
     void onChange(void () handler);
 }
 class ClipboardCopyControl : Control {
     construct(string text);
-    string text(); void setText(string t);
+    string text(); void setText(string newText);
     void copy();                    // one-shot copy, no monitoring
     void onCopy(void () handler);
 }
 class ColorPicker : Control {
-    construct(int x, int y, int w, int h);
-    GuiColor picked(); void setPicked(GuiColor c);
+    construct(int x, int y, int width, int height);
+    Color picked(); void setPicked(Color newColor);
     void onPick(void () handler);
 }
 class DateTimePicker : Control {
-    construct(int x, int y, int w, int h);
-    string value(); void setValue(string v);
+    construct(int x, int y, int width, int height);
+    string value(); void setValue(string newValue);
     void onChange(void () handler);
 }
 class DropDownMenu : Control {      // menu BAR (File, Edit, ...): horizontal
-    construct(int x, int y, int w, int h);  // top-level menus opening downward; NEVER a native menu
+    construct(int x, int y, int width, int height);  // top-level menus opening downward; NEVER a native menu
     void addMenu(string name); void addMenuItem(string menu, string item);
     string selected(); void onSelect(void () handler);
+    int trigger(); void setTrigger(int t);  // MENU_TRIGGER_HOVER (default) or MENU_TRIGGER_CLICK
 }
+int MENU_TRIGGER_HOVER(); int MENU_TRIGGER_CLICK();
 // DropDownSelector: read-only textbox-like field (NOT editable, NOT a menu
 // bar). Shows selected() text; press opens the option list, pick one.
 // NOTE: this class is ALWAYS named DropDownSelector. The well-known
 // C-synonym for this control MUST NOT appear in code, comments, or docs.
 class DropDownSelector : Control {
-    construct(int x, int y, int w, int h);
+    construct(int x, int y, int width, int height);
     void addOption(string s); int selectedIndex(); string selected();
-    void setSelected(int i); int optionCount(); string optionAt(int i);
+    void setSelected(int index); int optionCount(); string optionAt(int i);
     void onSelect(void () handler);
 }
-class HorizontalLine : Control { construct(int x, int y, int w); }
-class GuiImageView : Control {
+class HorizontalLine : Control { construct(int x, int y, int width); }
+class Image : Control {
     construct(string path);
     string path(); void setPath(string p);
 }
 class Label : Control {
     construct(string text);
-    string text(); void setText(string t);
+    string text(); void setText(string newText);
     string link(); void setLink(string url);  // empty = plain label
     void onLinkOpen(void () handler);
 }
 class ListView : Control {
-    construct(int x, int y, int w, int h);
-    void addItem(string s); int selectedIndex(); string selected();
+    construct(int x, int y, int width, int height);
+    void addItem(string itemText); int selectedIndex(); string selected();
     int itemCount(); string itemAt(int i);
     void onSelect(void () handler);
 }
 class Popup : Control {             // modal + centered toast in one class
     construct(string text);
-    void showModal(); void showToast(int ms); void dismiss();
+    void showModal(); void showToast(int milliseconds); void dismiss();
     bool modal(); void setModal(bool v);
     void onDismiss(void () handler);
 }
 class ProgressBar : Control {
-    construct(int x, int y, int w, int h);
-    int value(); void setValue(int v); int maximum(); void setMaximum(int m);
+    construct(int x, int y, int width, int height);
+    int value(); void setValue(int newValue); int maximum(); void setMaximum(int m);
 }
 class RadioButton : Control {
     construct(string text, string group);
@@ -413,9 +417,9 @@ class RadioButton : Control {
     void onSelect(void () handler);
 }
 class Slider : Control {            // 1-value or 2-value via second handle
-    construct(int min, int max, int value);
-    int min(); int max(); int value(); void setValue(int v);
-    int value2(); void setValue2(int v); bool dual(); void setDual(bool v);
+    construct(int minimum, int maximum, int initialValue);
+    int min(); int max(); int value(); void setValue(int newValue);
+    int secondValue(); void setSecondValue(int newValue); bool dual(); void setDual(bool v);
     void onChange(void () handler);
 }
 class SVGView : Control {           // flat path/shape subset only (see S10)
@@ -423,44 +427,44 @@ class SVGView : Control {           // flat path/shape subset only (see S10)
     string path(); void setPath(string p);
 }
 class TabControl : Control {
-    construct(int x, int y, int w, int h);
-    void addTab(string name); int activeTab(); void setActiveTab(int i);
+    construct(int x, int y, int width, int height);
+    void addTab(string name); int activeTab(); void setActiveTab(int index);
     int tabCount(); string tabAt(int i);
     void onTabChange(void () handler);
 }
 class Table : Control {
-    construct(int x, int y, int w, int h);
-    void setColumns(string[] names); void addRow(string[] cells);
-    int rowCount(); int colCount(); string cellAt(int r, int c);
+    construct(int x, int y, int width, int height);
+    void setColumns(string[] columnNames); void addRow(string[] cellValues);
+    int rowCount(); int colCount(); string cellAt(int row, int column);
     void onSelect(void () handler);
 }
 class TabView : Control {           // page host driven by a TabControl
-    construct(int x, int y, int w, int h);
-    void setTabs(TabControl t); void showPage(int i); int activePage();
+    construct(int x, int y, int width, int height);
+    void setTabs(TabControl t); void showPage(int index); int activePage();
 }
 class TextArea : Control {
-    construct(int x, int y, int w, int h);
-    string text(); void setText(string t);
+    construct(int x, int y, int width, int height);
+    string text(); void setText(string newText);
     void onChange(void () handler);
 }
 class TextBox : Control {           // kind: "text"|"password"|"email"|"numeric"
     construct(string kind);
-    string kind(); string text(); void setText(string t);
+    string kind(); string text(); void setText(string newText);
     void onChange(void () handler); void onSubmit(void () handler);
 }
 class TreeView : Control {
-    construct(int x, int y, int w, int h);
-    void addNode(string path); string selected(); int nodeCount();
+    construct(int x, int y, int width, int height);
+    void addNode(string nodePath); string selected(); int nodeCount();
     void onSelect(void () handler);
 }
 class ToggleSwitch : Control {
-    construct(int x, int y, int w, int h);
+    construct(int x, int y, int width, int height);
     bool on(); void setOn(bool v);
     void onToggle(void () handler);
 }
 class Tooltip : Control {
     construct(string text);
-    void attach(Control target); string text(); void setText(string t);
+    void attach(Control target); string text(); void setText(string newText);
     void showTip(); void hideTip();
 }
 ```
@@ -468,6 +472,105 @@ class Tooltip : Control {
 Follow-up milestones extend this shape mechanically (one file, one class,
 `void ()` events only): data-grid editing, rich-text runs, drag/drop,
 scroll containers, virtualized lists.
+
+### DOM mutation examples (`append` / `remove` / `children`)
+
+`append()` is the scroll-aware have-path on a `View`: it adds the child,
+re-maps the view's owned scroll bar over the new overflow window, and marks
+the tree dirty in one step. `remove()` overrides `Control.remove()` and
+re-syncs the same way (both share `detach()`, so the filter lives in exactly
+one place). The child list itself is private: callers read it through
+`childCount()` / `childAt()`, which is null-safe past the ends.
+
+```silver
+// ✅ Positive: append() re-syncs the scroll bar + marks dirty.
+home.append(btn);
+home.append(card);
+
+// ✅ Positive: remove() removes and re-syncs the same way.
+home.remove(oldCard);
+
+// ✅ Positive: read children through childCount()/childAt(), null-checked.
+for (int i = 0; i < home.childCount(); i++) {
+    Control child = home.childAt(i);
+    if (child != null) {
+        child.setVisible(true);
+    }
+}
+
+// ❌ Negative: raw add() on a View skips the scroll re-sync.
+home.add(btn);
+
+// ❌ Negative: no direct list access -- children is private, use childAt().
+home.children.push(btn);
+
+// ❌ Negative: childAt() past the end returns null -- never skip the check.
+Control missing = home.childAt(99);
+missing.setVisible(true);
+
+// ❌ Negative: the old names are gone -- adopt()/forget() do not exist.
+home.adopt(btn);
+home.forget(oldCard);
+```
+
+### Naming examples (generic consumer names)
+
+Consumer-facing names carry NO library affix -- no `gui` / `libname` /
+`vulkangui` / `silvervulkangui` prefix, suffix, or otherwise. The module
+itself stays `gui` (`import * from gui;` -- library identity), and
+internal helpers are also plain generic bare words (`colorHexByte`,
+`windowTakeHandle`, `gallery*`, `pump*`, `kind*`, `textClip*` -- every
+top-level free-function name MUST stay globally unique by the
+flat-dispatch rule, so audit before each release). Every class, function,
+and look constant anyone writes is a plain generic word with no prefix.
+
+```silver
+// ✅ Positive: generic class names.
+App app = new App();
+Window win = new Window("main", "Silver App", 800, 600);
+View home = new View(0, 0, 800, 600);
+Button btn = new Button("Click Me");
+Color ink = rgb(243, 243, 246);
+Font face = new Font("System", FONT_SIZE);
+Theme dark = themeDark();
+GuiHost host = new GuiHost();
+
+// ✅ Positive: unprefixed look constants.
+int radius = CORNER_RADIUS;
+int cardRadius = RADIUS_CARD;
+int windowRadius = RADIUS_WINDOW;
+int pad = PADDING;
+int border = BORDER_WIDTH;
+int focus = FOCUS_WIDTH;
+int small = FONT_SMALL;
+int title = FONT_TITLE;
+
+// ❌ Negative: Gui-prefixed class names do not exist.
+GuiApp app = new GuiApp();            // use App
+GuiWindow win = new Window("x", "y", 1, 1); // use Window, never GuiWindow
+GuiButton btn = new GuiButton("Go");  // use Button
+GuiColor ink = new GuiColor(0, 0, 0, 255); // use Color
+GuiView home = new GuiView(0, 0, 1, 1);    // use View
+GuiFont face = new GuiFont("System", 14);  // use Font
+GuiTheme dark = themeDark();          // use Theme
+
+// ❌ Negative: GUI_-prefixed constants do not exist.
+int radius = GUI_CORNER_RADIUS;       // use CORNER_RADIUS
+int pad = GUI_PADDING;                // use PADDING
+int size = GUI_FONT_SIZE;             // use FONT_SIZE
+int focus = GUI_FOCUS_WIDTH;          // use FOCUS_WIDTH
+```
+
+One collision resolution is recorded here, not hidden: `vulkan.qs`
+already exports `ImageView`, and consumers merge both bundles flat, so
+this library's raster holder is `Image` (`class Image : Control`), not
+`ImageView`. The pair coexists with no clash: `vulkan.ImageView` beside
+`gui.Image`.
+
+Coordinates are always `x` and `y` -- methods (`x()`/`y()`), params
+(`(x, y, width, height)`), never `positionX`/`positionY` anywhere. `x`/`y`
+are always exempt alongside the channel `r`/`g`/`b`/`a` names, never
+negatives; `width`/`height` stay full words.
 
 ## 7. Look, theme, and event rules
 
@@ -479,8 +582,8 @@ scroll containers, virtualized lists.
 - ROUNDED BY DEFAULT: buttons, text fields, popups, tooltips, toggles, and
   title bar use rounded fills. `HorizontalLine` and table grid lines are
   the only sharp 1-px elements.
-- THEME CLASS: `GuiTheme` carries background/foreground (accent, surface,
-  border, dim text). Custom themes are `new GuiTheme("name")` + setter
+- THEME CLASS: `Theme` carries background/foreground (accent, surface,
+  border, dim text). Custom themes are `new Theme("name")` + setter
   calls (or a helper constructor); `setTheme()` swaps live. Controls MUST
   NOT hardcode RGB literals at draw sites -- always read the current theme.
 - TITLE BAR: custom-drawn, identical on Windows/Linux. Icon left, title
@@ -488,7 +591,38 @@ scroll containers, virtualized lists.
   `setDefaultTitleBar(false)` hides the OS chrome and shows this bar;
   `true` keeps the OS frame (for accessibility/debug). macOS button order
   is out of scope (v1 OSs are Windows + Linux).
-- VIEWS: a `GuiView` is a full control tree with either an explicit rect
+  Alignment travels as plain `int` (no enums in the language): `0` left,
+  `1` center, `2` right, spelled `TITLE_ALIGN_LEFT()` / `TITLE_ALIGN_CENTER()` /
+  `TITLE_ALIGN_RIGHT()` and read back through `titleAlign()`.
+
+  ```silver
+  // ✅ Positive: align through the TITLE_ALIGN_* int constants.
+  TitleBar bar = new TitleBar("Silver App");
+  bar.setTitleAlign(TITLE_ALIGN_LEFT());
+  bar.setTitleAlign(TITLE_ALIGN_CENTER());
+  bar.setTitleAlign(TITLE_ALIGN_RIGHT());
+  int current = bar.titleAlign();
+
+  // ❌ Negative: no enums, no strings for alignment.
+  bar.setTitleAlign("center");
+  ```
+
+  Menu open triggers travel as plain `int` exactly like title alignment
+  (no enums in the language): `MENU_TRIGGER_HOVER()` opens the hovered
+  top-level menu with no click (the default), `MENU_TRIGGER_CLICK()`
+  opens on press only, read back through `trigger()`.
+
+  ```silver
+  // ✅ Positive: hover opens by default; opt into click explicitly.
+  DropDownMenu menu = new DropDownMenu(0, 0, 1180, 44);
+  int t = menu.trigger();               // MENU_TRIGGER_HOVER()
+  menu.setTrigger(MENU_TRIGGER_CLICK()); // press-to-open from here on
+
+  // ❌ Negative: no enums, no strings, no other ints for the trigger.
+  menu.setTrigger("hover");
+  menu.setTrigger(7);
+  ```
+- VIEWS: a `View` is a full control tree with either an explicit rect
   or the whole window. `showView()` swaps the active tree; state belongs
   to the view (switching back restores it). Views never own surfaces.
 - EVENTS: every handler is `void ()` (DOCS/259). A control STORES the
@@ -510,16 +644,16 @@ vulkan-gui-silver/
   gui.srp                  // type: quicksilver manifest (+ imports vulkan.qs)
   src/                     // one file per area, EVERY file declares `mod export gui`
     gui.sr                 // facade: module decl + look constants index + notes (no logic)
-    color.sr               // GuiColor + rgb()/rgba() helpers
-    font.sr                // GuiFont
-    theme.sr               // GuiTheme + themeDark()/themeLight()/detectSystemTheme()
+    color.sr               // Color + rgb()/rgba() helpers
+    font.sr                // Font
+    theme.sr               // Theme + themeDark()/themeLight()/detectSystemTheme()
     control.sr             // Control base (: inheritance root)
-    app.sr                 // GuiApp event loop + frame pump
-    view.sr                // GuiView
-    window.sr              // GuiWindow (multi-window, defaultTitleBar, showView)
+    app.sr                 // App event loop + frame pump
+    view.sr                // View
+    window.sr              // Window (multi-window, defaultTitleBar, showView)
     titlebar.sr            // TitleBar + TITLE_ALIGN_* constants
     box.sr                 // Box + HorizontalLine
-    button.sr              // GuiButton
+    button.sr              // Button
     label.sr               // Label (plain + link)
     textinput.sr           // TextBox + TextArea
     toggle.sr              // CheckBox + RadioButton + ToggleSwitch
@@ -529,10 +663,21 @@ vulkan-gui-silver/
     dropdown_selector.sr   // DropDownSelector (read-only press-to-pick field)
     picker.sr              // ColorPicker + DateTimePicker
     slider.sr              // Slider (single/dual) + ProgressBar
+    scrollbar.sr           // ScrollBar vertical/horizontal + auto-hide
     popup.sr               // Popup (modal/toast) + Tooltip
     canvas.sr              // Canvas (custom vulkan.qs draws)
-    image.sr               // GuiImageView + SVGView (flat subset)
+    image.sr               // Image + SVGView (flat subset)
     clipboard.sr           // ClipboardCopyControl (one-shot copy)
+    palette.sr             // look-data bridge: 15 roles over the live theme,
+                           // border rule, shadow/radii, color packing
+    stage.sr               // retained staging + *Col/atlas/shadow emitters
+    host.sr                // GuiHost: single DOM frame owner + input pump
+    styling.sr             // ecss bridge: applyStyleSheet / styleWindow, layout flow
+    eml.sr                 // EML markup parser (EmlNode / EmlDocument)
+    ui.sr                  // Ui: eml -> live window, bindings, typed finders
+  tools/emlc/             // emlc: markup + Logic file -> generated binding module
+  examples/eml_test/      // headless EML + ecss bridge checks
+  examples/eml_demo/      // Silver Tasks: ui/*.eml + ui/*.ecss + src/{tasks,tasks_eml,host}.sr
   examples/basic_demo/     // consumer: demo.srp (imports + nativeModules) + demo.sr
   build/                   // gui.qs + demo binaries (never loose elsewhere)
 ```
@@ -590,13 +735,23 @@ vulkan-gui-silver/
   ProgressBar/ListView/DropDownSelector/TabControl/TabView`) + headless
   layout test green.
 - [ ] M3: data controls (`Table/TreeView/CheckListView/TextArea/
-  DropDownMenu/ColorPicker/DateTimePicker/Popup/Tooltip/GuiImageView/
+  DropDownMenu/ColorPicker/DateTimePicker/Popup/Tooltip/Image/
   ClipboardCopyControl/HorizontalLine`) + Win32 window milestone on
   Windows hardware.
 - [ ] M4: `SVGView` flat-subset + custom `TitleBar` (alignments, icon,
   min/max/close) on both OSs; full 30-control demo with Dark/Light/Custom
   screenshots pixel-compared.
 - [ ] M5: virtualized lists, scroll containers, drag/drop, rich-text runs.
+- [x] M6 (markup + styles, headless): EML markup (`EML.md`) and ecss
+  stylesheets (`../ecss/SPEC.md`) build the same Control trees as code;
+  `applyStyleSheet` styles code-built trees too. Control gained name /
+  style class / own style / colour overrides (drawBg/Fg/Line route through
+  styleBg/Fg/Line). emlc generates handler bindings + typed accessors from
+  the `Logic` file. Verified: ecss_test 110/110, eml_test 174/174,
+  eml_demo `--check` exit 0, gallery/basic_demo/stage compile for both
+  targets. Pending: first windowed run of eml_demo; Theme colours from
+  ecss; Tooltip attribute. (scrollbar_demo fails to compile before and
+  after this milestone: `pumpHitView` / `DestroyWindow` in its own source.)
 
 ## 10. Open questions and language findings (decided -- do not re-probe)
 
@@ -604,7 +759,7 @@ vulkan-gui-silver/
    S10). Handlers read control state; no `(bool state)` / `(int x, int y)`
    signatures exist in v1. Revisit if the language gains
    indirect-with-args.
-2. Look source: settled -- all metrics come from `GuiTheme` data.
+2. Look source: settled -- all metrics come from `Theme` data.
    `detectSystemTheme()` is start-up-only; per-frame OS queries are
    forbidden (same class as the `os.name()` finding in `vulkan-silver`
    S10.4).
@@ -616,6 +771,21 @@ vulkan-gui-silver/
 5. Window-handle handoff: like `vulkan-silver` M2, consumer manifests
    declare the windowing module (`x11` -> `libX11.so.6` on Linux,
    Win32 `user32` names on Windows); the library never hardcodes them.
+6. Int/double boundary: settled -- an `int` argument passed to a `double`
+   parameter arrives with its bits reinterpreted (int 6 reads as ~3e-323,
+   not 6.0), while `double d = intExpr;` assignment and mixed `int + double`
+   arithmetic convert correctly; conversely `int i = doubleExpr;`
+   assignment does NOT convert (7.9 reads back as 4620580627691444634),
+   so int snapshots of double math must be restructured, never assigned.
+   Geometry helpers taking doubles (`galleryDiagBar`,
+   `galleryTri`) therefore take true doubles from every caller: int
+   coordinates ride `double t = intExpr;` temporaries, and their internal
+   view-cull math stays in double space mirroring `galleryViewCulls`
+   (which itself stays pure-int). Bare `0` / `1`
+   offsets are forbidden for the same reason (use `0.0` / `1.0`).
+   Violations collapse to pixel (0,0) or cull everything: that is how the
+   checkbox ticks, dropdown chevrons, calendar glyphs, nav arrows and the
+   SVG triangle rendered invisibly until this rule landed. Do not re-probe.
 
 ## 11. References
 

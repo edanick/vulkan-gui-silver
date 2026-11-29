@@ -4,7 +4,7 @@ mod export gui;
 //
 // All four controls are pure Silver state plus void () events: no natives,
 // no sibling imports, no region markers. Geometry comes from Control
-// through super(x, y, w, h). The frame pump reads fillColor() every frame,
+// through super(x, y, width, height). The frame pump reads fillColor() every frame,
 // resolved from currentTheme() -- never a hardcoded channel value --
 // and issues the vulkan.qs draws itself. Table grid lines are sharp 1-px
 // elements (the documented exception to the rounded-default rule); list and
@@ -13,21 +13,35 @@ mod export gui;
 // Opaque Mac gallery (example/styles.css lines 377-413 lists plus table
 // plus sheet, example/index.html lines 263-305 lists plus tableduo): the
 // list container pads 4 (containerPad()) in a surface-2 fill plus an
-// sf-border rim at radius 8 (GUI_CORNER_RADIUS, panelRadius()); rows carry
-// 13.5px text (rowTextSize() maps to GUI_FONT_SIZE 14, nearest int pixel
-// size, same mapping as button) with 6px vertical / 10px horizontal padding
-// (rowPadV/H) in transparent pills that hover at surface radius 7
-// (rowRadius()) and select at accent radius 7 with accent-ink text; the
-// tree indents 18px per depth step (indentPx()) while the selected node
-// reads the same accent pill; the record-table header row is a surface-2
-// fill with dim 12px text (headerTextSize() is GUI_FONT_SMALL) over 1px
-// grid lines (gridWidth() is GUI_BORDER_WIDTH) and the selected row reads
-// accent with white text; the spreadsheet sheet beside it cues lettered
-// column headers plus numbered row headers (dim on surface-2) with a 34px
-// row-header column (sheetRowHeaderWidth()), full cell grid lines, 6px
-// vertical / 8px horizontal cell padding (cellPadV/H), an accent selected
-// cell with white text, and a 2px accent focus outline. Disabled keeps all
-// fills and rims with textDim text and fires no events.
+// sf-border rim at radius 8 (CORNER_RADIUS, panelRadius()); rows stand
+// 32px tall (31.6px reference: 19.575 line at 13.5px plus 12px padding,
+// rowHeight()) and carry 13.5px text (rowTextSize() maps to FONT_SIZE 14,
+// nearest int pixel size, same mapping as button) with 6px vertical /
+// 10px horizontal padding (rowPadV/H) in transparent pills that hover at
+// surface radius 7 (rowRadius()) and select at accent radius 7 with
+// accent-ink text; checklist rows carry the same 32px pills with a 19px
+// r6 checkbox square (boxSize()/boxRadius()) plus the accent two-seg tick
+// at a 10px label gap (gap()); the tree carries no panel or border and
+// indents 18px per depth step (indentPx()) with a 2px node gap
+// (nodeGap()) while each node shows a marker in the indent gutter: a
+// filled disc (markerSize()/markerRadius()) at depth 0 and a hollow ring
+// at deeper levels; the selected node reads a text-width accent pill at
+// radius 6 with 1px vertical / 8px horizontal text padding
+// (selRadius()/selPadV()/selPadH()) and accent-ink text; the record table
+// (isSheet() false) carries a 32px surface-2 header (32.4 reference, dim
+// 12px-600 headerTextSize() is FONT_SMALL, pad 7/10 headerPadV/H) over 34px
+// body rows (33.9 reference, pad 7/10 cellPadV/H) closed by 1px grid lines
+// (gridWidth() is BORDER_WIDTH, horizontals only) with whole-row accent
+// selection; the spreadsheet sheet (isSheet() true) carries a 38px
+// surface-2 formula bar (name 36 mono 11.5 r6 plus italic fx plus filling
+// value r6, formulaRef()/formulaValue() read B2/9 KB) over a 30px header
+// (29.7 reference, 11.5-600, pad 6/4) plus 31px rows (31.1 reference, pad
+// 6/8) with lettered column headers plus numbered row headers (dim on
+// surface-2) in a 34px row-header column (sheetRowHeaderWidth(), data
+// widths 140 sheetColumnWidth() at the 598 reference), full cell grid
+// lines, single-cell accent selection at 600, and a 2px accent focus
+// outline. Disabled keeps all fills and rims with textDim text and fires
+// no events.
 //
 // Event rule: every handler is void () only. Handlers read control state
 // (selectedIndex()/selected(), itemChecked(), selectedRow()/
@@ -59,12 +73,20 @@ mod export gui;
 // hardcoded RGB); paintOn() appends the outline plus visible row/cell text
 // clamped to staging.length and skipped while hidden. The selected row,
 // cell, or node draws one extra highlight rect around its row so the pump
-// accent pass has geometry to recolor. CheckListView draws one checkbox
-// square per row plus an "x" mark when checked. TreeView indents text by
-// depth (slash count in the path) times indentPx() (18px per step). Table draws the header row
-// first at even-split column widths, then the scrolled cell window with
-// full 1px grid lines, a hover cell pill, an accent selected cell, and a
-// 2px accent focus outline around the focused cell.
+// accent pass has geometry to recolor. CheckListView draws one 19px r6
+// checkbox square per row plus the accent two-seg tick when checked (the
+// toggle.sr checkbox geometry, ridden through tickAx/tickAy/tickBx/
+// tickBy/tickCx/tickCy). TreeView carries no panel fill or rim and indents
+// text by depth (slash count in the path) times indentPx() (18px per step)
+// with a 2px node gap (nodeGap()); depth 0 shows a filled disc while deeper
+// levels show a hollow ring in the indent gutter (markerX()/markerY() at
+// markerSize()/markerRadius()), and the selected node draws its text-width
+// accent pill (selPadH()/selPadV() at selRadius()). Table draws the header
+// row first (record even-split widths, sheet 34 plus data widths), then
+// the scrolled cell window: record with horizontal 1px grid lines and
+// whole-row hover/selection, sheet with full 1px grid lines plus row
+// headers plus formula bar and single-cell hover/selection, plus a 2px
+// accent focus outline around the focused cell.
 //
 // Memory safety: every item array oversizes by one; out-of-range reads
 // return safe defaults; destroy() is one unconditional teardown block
@@ -74,6 +96,19 @@ mod export gui;
 // chains), field counters move by + 1 (loop and scratch locals use ++),
 // whole-string == checks only, array slots and s[i] bound to locals
 // before use.
+//
+// Scroll bars (see the ownership table in scrollbar.sr): ListView,
+// CheckListView and TreeView each own one private vertical ScrollBar;
+// Table owns a vertical plus a horizontal bar (rows plus the sheet column
+// axis). Bars are member-held (never tree children), start autoHide ON,
+// and sync through syncScrollBar() as range 0..maxTop / 0..maxLeft (total
+// minus visible, floored at 0), pageStep the window size, value the
+// current offset, docked as 14px overlay chrome at scrollBarWidth().
+// Accessors vScrollBar()/hScrollBar()/scrollBar(),
+// overflow needsScroll()/needsHScroll(), visibility scrollVisible()/
+// hScrollVisible(), policy scrollPolicy()/setScrollPolicy() and
+// showScrollBar()/hideScrollBar() are additive: every verb documented above
+// keeps its signature and SPEC S6 stays untouched.
 
 class ListView : Control {
     private string[] rows;
@@ -84,17 +119,19 @@ class ListView : Control {
     void () selectHandler;
     private bool hasSelect;
     private bool focusFlag;
-    GuiColor bg;
-    GuiColor fg;
-    GuiColor line;
-    GuiColor hoverBg;
-    GuiColor selBg;
-    GuiColor selInk;
-    GuiColor focus;
-    GuiColor dim;
+    private ScrollBar vBar;
+    private string scrollRule;
+    Color bg;
+    Color fg;
+    Color line;
+    Color hoverBg;
+    Color selBg;
+    Color selInk;
+    Color focus;
+    Color dim;
 
-    construct(int x, int y, int w, int h) {
-        super(x, y, w, h);
+    construct(int x, int y, int width, int height) {
+        super(x, y, width, height);
         this.rows = [""];
         this.rowTotal = 0;
         this.selIdx = -1;
@@ -103,30 +140,43 @@ class ListView : Control {
         this.selectHandler = (void () { });
         this.hasSelect = false;
         this.focusFlag = false;
+        this.scrollRule = "auto";
+        this.vBar = new ScrollBar("vertical");
+        this.vBar.setAutoHide(true);
+        this.syncScrollBar();
+        this.setControlKind(kindListView);
         this.draw();
     }
 
-    public void addItem(string s) {
-        this.rows[this.rowTotal] = s;
+    public void addItem(string itemText) {
+        this.rows[this.rowTotal] = itemText;
         this.rows.add("");
         this.rowTotal = this.rowTotal + 1;
+        this.syncScrollBar();
+        this.draw();
+        this.markDirty();
     }
 
     // Gesture driver for the frame pump: selects row i and fires onSelect
     // on change only. Same-index re-presses and out-of-range presses are
     // silent no-ops. While disabled the set still stores but never fires.
-    public void pressItem(int i) {
-        if (i < 0) {
+    public void pressItem(int index) {
+        if (index < 0) {
             return;
         }
-        if (i >= this.rowTotal) {
+        if (index >= this.rowTotal) {
             return;
         }
-        if (i == this.selIdx) {
+        if (index == this.selIdx) {
             return;
         }
-        this.selIdx = i;
+        this.selIdx = index;
+        this.draw();
+        this.markDirty();
         if (this.enabled() == false) {
+            return;
+        }
+        if (this.visible() == false) {
             return;
         }
         if (this.hasSelect == false) {
@@ -156,14 +206,14 @@ class ListView : Control {
         return this.rowTotal;
     }
 
-    public string itemAt(int i) {
-        if (i < 0) {
+    public string itemAt(int index) {
+        if (index < 0) {
             return "";
         }
-        if (i >= this.rowTotal) {
+        if (index >= this.rowTotal) {
             return "";
         }
-        return this.rows[i];
+        return this.rows[index];
     }
 
     public void onSelect(void () handler) {
@@ -183,6 +233,8 @@ class ListView : Control {
             return;
         }
         this.hovIdx = v;
+        this.draw();
+        this.markDirty();
     }
 
     public bool isFocused() {
@@ -191,6 +243,8 @@ class ListView : Control {
 
     public void setFocused(bool v) {
         this.focusFlag = v;
+        this.draw();
+        this.markDirty();
     }
 
     public int scrollTop() {
@@ -209,6 +263,9 @@ class ListView : Control {
             v = maxTop;
         }
         this.topIdx = v;
+        this.syncScrollBar();
+        this.draw();
+        this.markDirty();
     }
 
     public int visibleRows() {
@@ -219,12 +276,127 @@ class ListView : Control {
         return fit;
     }
 
-    // Gallery metrics: rows stand 20px tall; hover and selection pills
-    // round at 7; the container rounds at the panel radius (8). The row
-    // baseline of row i accounts for the scroll window; out-of-range rows
-    // read as the container top.
+    // Scroll-bar ownership (see the ownership table in scrollbar.sr): one
+    // private vertical bar, member-held and autoHide ON. syncScrollBar()
+    // maps the row window onto it as range 0..maxTop, pageStep the visible
+    // count, value the top index, docked as 14px trailing-edge overlay
+    // chrome. Additive surface only; every verb above keeps its signature.
+    public ScrollBar vScrollBar() {
+        return this.vBar;
+    }
+
+    public ScrollBar scrollBar() {
+        return this.vBar;
+    }
+
+    public int scrollBarWidth() {
+        return 14;
+    }
+
+    public bool needsScroll() {
+        return this.rowTotal > this.visibleRows();
+    }
+
+    public bool scrollVisible() {
+        if (this.vBar == null) {
+            return false;
+        }
+        return this.vBar.thumbVisible();
+    }
+
+    public string scrollPolicy() {
+        return this.scrollRule;
+    }
+
+    public void setScrollPolicy(string p) {
+        if (p == "auto") {
+            this.scrollRule = p;
+            if (this.vBar != null) {
+                this.vBar.setAutoHide(true);
+                this.vBar.setVisible(true);
+            }
+            this.draw();
+            this.markDirty();
+        }
+        if (p == "always") {
+            this.scrollRule = p;
+            if (this.vBar != null) {
+                this.vBar.setAutoHide(false);
+                this.vBar.setVisible(true);
+            }
+            this.draw();
+            this.markDirty();
+        }
+        if (p == "never") {
+            this.scrollRule = p;
+            if (this.vBar != null) {
+                this.vBar.setVisible(false);
+            }
+            this.draw();
+            this.markDirty();
+        }
+    }
+
+    public void showScrollBar() {
+        if (this.vBar == null) {
+            return;
+        }
+        this.vBar.setVisible(true);
+        this.draw();
+        this.markDirty();
+    }
+
+    public void hideScrollBar() {
+        if (this.vBar == null) {
+            return;
+        }
+        this.vBar.setVisible(false);
+        this.draw();
+        this.markDirty();
+    }
+
+    // Maps the row window onto the owned bar (range/page/value above) and
+    // docks it as trailing-edge overlay chrome. Callers invoke this after
+    // geometry changes (content mutators already do); null-safe across
+    // partial setup (lazily creates the bar) and clamps a stranded offset.
+    public void syncScrollBar() {
+        if (this.vBar == null) {
+            this.vBar = new ScrollBar("vertical");
+            this.vBar.setAutoHide(true);
+        }
+        int maxTop = this.rowTotal - this.visibleRows();
+        if (maxTop < 0) {
+            maxTop = 0;
+        }
+        int pos = this.topIdx;
+        if (pos < 0) {
+            pos = 0;
+        }
+        if (pos > maxTop) {
+            pos = maxTop;
+        }
+        this.topIdx = pos;
+        this.vBar.setRange(0, maxTop);
+        this.vBar.setPageStep(this.visibleRows());
+        this.vBar.setValue(pos);
+        int bw = this.scrollBarWidth();
+        int bx = this.x() + this.width() - bw;
+        if (bx < this.x()) {
+            bx = this.x();
+        }
+        this.vBar.setPosition(bx, this.y());
+        this.vBar.setSize(bw, this.height());
+    }
+
+    // Gallery metrics: rows stand 32px tall (31.6px reference: 19.575px
+    // line at 13.5px text plus 6px top and bottom padding, so four rows
+    // plus 4px top and bottom panel padding fill the 136px reference
+    // panel exactly); hover and selection pills round at 7; the container
+    // rounds at the panel radius (8). The row baseline of row index
+    // accounts for the scroll window; out-of-range rows read as the
+    // container top.
     public int rowHeight() {
-        return 20;
+        return 32;
     }
 
     public int rowRadius() {
@@ -232,23 +404,23 @@ class ListView : Control {
     }
 
     public int panelRadius() {
-        return GUI_CORNER_RADIUS;
+        return CORNER_RADIUS;
     }
 
-    public int rowY(int i) {
-        if (i < 0) {
+    public int rowY(int index) {
+        if (index < 0) {
             return this.y();
         }
-        if (i >= this.rowTotal) {
+        if (index >= this.rowTotal) {
             return this.y();
         }
         int rh = this.rowHeight();
-        return this.y() + this.containerPad() + (i - this.topIdx) * rh;
+        return this.y() + this.containerPad() + (index - this.topIdx) * rh;
     }
 
     // Gallery inset and text metrics (example/styles.css lines 377-387,
     // index.html lines 263-280): container pad 4; rows carry 13.5px text
-    // (rowTextSize maps to GUI_FONT_SIZE 14, nearest int pixel size) with
+    // (rowTextSize maps to FONT_SIZE 14, nearest int pixel size) with
     // 6px vertical / 10px horizontal padding at radius 7. rowTextX/Y give
     // the gallery text origin inside a row; gridOriginX/Y give the
     // scroll-independent grid base (first row top at scroll 0) and
@@ -280,11 +452,11 @@ class ListView : Control {
     }
 
     public int rowTextSize() {
-        return GUI_FONT_SIZE;
+        return FONT_SIZE;
     }
 
     public int textSize() {
-        return GUI_FONT_SIZE;
+        return FONT_SIZE;
     }
 
     public int headerHeight() {
@@ -311,18 +483,18 @@ class ListView : Control {
         return this.x() + this.containerPad() + this.rowPadH();
     }
 
-    public int rowTextY(int i) {
-        if (i < 0) {
+    public int rowTextY(int index) {
+        if (index < 0) {
             return this.y();
         }
-        if (i >= this.rowTotal) {
+        if (index >= this.rowTotal) {
             return this.y();
         }
-        return this.rowY(i) + this.rowPadV();
+        return this.rowY(index) + this.rowPadV();
     }
 
     public int focusWidth() {
-        return GUI_FOCUS_WIDTH;
+        return FOCUS_WIDTH;
     }
 
     public int focusOffset() {
@@ -330,7 +502,7 @@ class ListView : Control {
     }
 
     void draw() {
-        GuiTheme th = currentTheme();
+        Theme th = currentTheme();
         this.bg = th.surface2();
         if (this.enabled() == false) {
             this.fg = th.textDim();
@@ -345,35 +517,35 @@ class ListView : Control {
         this.dim = th.textDim();
     }
 
-    GuiColor drawBg() {
-        return this.bg;
+    Color drawBg() {
+        return this.styleBg(this.bg);
     }
 
-    GuiColor drawFg() {
-        return this.fg;
+    Color drawFg() {
+        return this.styleFg(this.fg);
     }
 
-    GuiColor drawLine() {
-        return this.line;
+    Color drawLine() {
+        return this.styleLine(this.line);
     }
 
-    GuiColor drawHover() {
+    Color drawHover() {
         return this.hoverBg;
     }
 
-    GuiColor drawAccent() {
+    Color drawAccent() {
         return this.selBg;
     }
 
-    GuiColor drawInk() {
+    Color drawInk() {
         return this.selInk;
     }
 
-    GuiColor drawFocus() {
+    Color drawFocus() {
         return this.focus;
     }
 
-    GuiColor drawDim() {
+    Color drawDim() {
         return this.dim;
     }
 
@@ -484,11 +656,18 @@ class ListView : Control {
         this.selectHandler = (void () { });
         this.hasSelect = false;
         this.focusFlag = false;
+        this.scrollRule = "auto";
+        if (this.vBar != null) {
+            this.vBar.destroy();
+            this.vBar.setAutoHide(true);
+            this.vBar.setVisible(true);
+        }
+        this.syncScrollBar();
         this.draw();
     }
 
-    public GuiColor fillColor() {
-        GuiTheme look = currentTheme();
+    public Color fillColor() {
+        Theme look = currentTheme();
         return look.surface2();
     }
 }
@@ -502,17 +681,21 @@ class CheckListView : Control {
     void () changeHandler;
     private bool hasChange;
     private bool focusFlag;
-    GuiColor bg;
-    GuiColor fg;
-    GuiColor line;
-    GuiColor hoverBg;
-    GuiColor selBg;
-    GuiColor selInk;
-    GuiColor focus;
-    GuiColor dim;
+    private ScrollBar vBar;
+    private string scrollRule;
+    Color bg;
+    Color fg;
+    Color line;
+    Color hoverBg;
+    Color selBg;
+    Color selInk;
+    Color hi;
+    Color focus;
+    Color dim;
+    Color check;
 
-    construct(int x, int y, int w, int h) {
-        super(x, y, w, h);
+    construct(int x, int y, int width, int height) {
+        super(x, y, width, height);
         this.rows = [""];
         this.flags = [false];
         this.rowTotal = 0;
@@ -521,42 +704,55 @@ class CheckListView : Control {
         this.changeHandler = (void () { });
         this.hasChange = false;
         this.focusFlag = false;
+        this.scrollRule = "auto";
+        this.vBar = new ScrollBar("vertical");
+        this.vBar.setAutoHide(true);
+        this.syncScrollBar();
+        this.setControlKind(kindCheckListView);
         this.draw();
     }
 
-    public void addItem(string s) {
-        this.rows[this.rowTotal] = s;
+    public void addItem(string itemText) {
+        this.rows[this.rowTotal] = itemText;
         this.rows.add("");
         this.flags[this.rowTotal] = false;
         this.flags.add(false);
         this.rowTotal = this.rowTotal + 1;
+        this.syncScrollBar();
+        this.draw();
+        this.markDirty();
     }
 
-    public bool itemChecked(int i) {
-        if (i < 0) {
+    public bool itemChecked(int index) {
+        if (index < 0) {
             return false;
         }
-        if (i >= this.rowTotal) {
+        if (index >= this.rowTotal) {
             return false;
         }
-        return this.flags[i];
+        return this.flags[index];
     }
 
     // Programmatic check: stores v and fires onChange only when the stored
     // flag really changes. Out-of-range sets and same-value sets are silent
     // no-ops. While disabled the set still stores but never fires.
-    public void setItemChecked(int i, bool v) {
-        if (i < 0) {
+    public void setItemChecked(int index, bool isChecked) {
+        if (index < 0) {
             return;
         }
-        if (i >= this.rowTotal) {
+        if (index >= this.rowTotal) {
             return;
         }
-        if (this.flags[i] == v) {
+        if (this.flags[index] == isChecked) {
             return;
         }
-        this.flags[i] = v;
+        this.flags[index] = isChecked;
+        this.draw();
+        this.markDirty();
         if (this.enabled() == false) {
+            return;
+        }
+        if (this.visible() == false) {
             return;
         }
         if (this.hasChange == false) {
@@ -571,19 +767,24 @@ class CheckListView : Control {
     // Gesture driver for the frame pump: flips the checkbox at row i and
     // fires onChange exactly once. Out-of-range presses are silent no-ops.
     // While disabled the flip still stores but never fires.
-    public void pressItem(int i) {
-        if (i < 0) {
+    public void pressItem(int index) {
+        if (index < 0) {
             return;
         }
-        if (i >= this.rowTotal) {
+        if (index >= this.rowTotal) {
             return;
         }
-        if (this.flags[i] == true) {
-            this.flags[i] = false;
+        if (this.flags[index] == true) {
+            this.flags[index] = false;
         } else {
-            this.flags[i] = true;
+            this.flags[index] = true;
         }
+        this.draw();
+        this.markDirty();
         if (this.enabled() == false) {
+            return;
+        }
+        if (this.visible() == false) {
             return;
         }
         if (this.hasChange == false) {
@@ -599,14 +800,14 @@ class CheckListView : Control {
         return this.rowTotal;
     }
 
-    public string itemAt(int i) {
-        if (i < 0) {
+    public string itemAt(int index) {
+        if (index < 0) {
             return "";
         }
-        if (i >= this.rowTotal) {
+        if (index >= this.rowTotal) {
             return "";
         }
-        return this.rows[i];
+        return this.rows[index];
     }
 
     public void onChange(void () handler) {
@@ -626,6 +827,8 @@ class CheckListView : Control {
             return;
         }
         this.hovIdx = v;
+        this.draw();
+        this.markDirty();
     }
 
     public bool isFocused() {
@@ -634,6 +837,8 @@ class CheckListView : Control {
 
     public void setFocused(bool v) {
         this.focusFlag = v;
+        this.draw();
+        this.markDirty();
     }
 
     public int scrollTop() {
@@ -652,6 +857,9 @@ class CheckListView : Control {
             v = maxTop;
         }
         this.topIdx = v;
+        this.syncScrollBar();
+        this.draw();
+        this.markDirty();
     }
 
     public int visibleRows() {
@@ -662,11 +870,127 @@ class CheckListView : Control {
         return fit;
     }
 
-    // Gallery metrics: rows stand 20px tall with radius-7 hover pills; the
-    // checkbox square is 12px at radius 6 (gallery cbox); the container
-    // rounds at the panel radius (8).
+    // Scroll-bar ownership (see the ownership table in scrollbar.sr): one
+    // private vertical bar, member-held and autoHide ON. syncScrollBar()
+    // maps the row window onto it as range 0..maxTop, pageStep the visible
+    // count, value the top index, docked as 14px trailing-edge overlay
+    // chrome. Additive surface only; every verb above keeps its signature.
+    public ScrollBar vScrollBar() {
+        return this.vBar;
+    }
+
+    public ScrollBar scrollBar() {
+        return this.vBar;
+    }
+
+    public int scrollBarWidth() {
+        return 14;
+    }
+
+    public bool needsScroll() {
+        return this.rowTotal > this.visibleRows();
+    }
+
+    public bool scrollVisible() {
+        if (this.vBar == null) {
+            return false;
+        }
+        return this.vBar.thumbVisible();
+    }
+
+    public string scrollPolicy() {
+        return this.scrollRule;
+    }
+
+    public void setScrollPolicy(string p) {
+        if (p == "auto") {
+            this.scrollRule = p;
+            if (this.vBar != null) {
+                this.vBar.setAutoHide(true);
+                this.vBar.setVisible(true);
+            }
+            this.draw();
+            this.markDirty();
+        }
+        if (p == "always") {
+            this.scrollRule = p;
+            if (this.vBar != null) {
+                this.vBar.setAutoHide(false);
+                this.vBar.setVisible(true);
+            }
+            this.draw();
+            this.markDirty();
+        }
+        if (p == "never") {
+            this.scrollRule = p;
+            if (this.vBar != null) {
+                this.vBar.setVisible(false);
+            }
+            this.draw();
+            this.markDirty();
+        }
+    }
+
+    public void showScrollBar() {
+        if (this.vBar == null) {
+            return;
+        }
+        this.vBar.setVisible(true);
+        this.draw();
+        this.markDirty();
+    }
+
+    public void hideScrollBar() {
+        if (this.vBar == null) {
+            return;
+        }
+        this.vBar.setVisible(false);
+        this.draw();
+        this.markDirty();
+    }
+
+    // Maps the row window onto the owned bar (range/page/value above) and
+    // docks it as trailing-edge overlay chrome. Callers invoke this after
+    // geometry changes (content mutators already do); null-safe across
+    // partial setup (lazily creates the bar) and clamps a stranded offset.
+    public void syncScrollBar() {
+        if (this.vBar == null) {
+            this.vBar = new ScrollBar("vertical");
+            this.vBar.setAutoHide(true);
+        }
+        int maxTop = this.rowTotal - this.visibleRows();
+        if (maxTop < 0) {
+            maxTop = 0;
+        }
+        int pos = this.topIdx;
+        if (pos < 0) {
+            pos = 0;
+        }
+        if (pos > maxTop) {
+            pos = maxTop;
+        }
+        this.topIdx = pos;
+        this.vBar.setRange(0, maxTop);
+        this.vBar.setPageStep(this.visibleRows());
+        this.vBar.setValue(pos);
+        int bw = this.scrollBarWidth();
+        int bx = this.x() + this.width() - bw;
+        if (bx < this.x()) {
+            bx = this.x();
+        }
+        this.vBar.setPosition(bx, this.y());
+        this.vBar.setSize(bw, this.height());
+    }
+
+    // Gallery metrics: rows stand 32px tall (31.6px reference, same panel
+    // arithmetic as ListView: four reference rows plus panel padding fill
+    // 136px, three rows plus padding fill the 104px reference checklist
+    // exactly) with radius-7 hover pills; the checkbox square is 19px at
+    // radius 6 (the toggle.sr checkbox geometry) with the accent two-seg
+    // tick at a 10px label gap (gap()); the container rounds at the panel
+    // radius (8).
     public int rowHeight() {
-        return 20;
+        return 32;
     }
 
     public int rowRadius() {
@@ -674,11 +998,11 @@ class CheckListView : Control {
     }
 
     public int panelRadius() {
-        return GUI_CORNER_RADIUS;
+        return CORNER_RADIUS;
     }
 
     public int boxSize() {
-        return 12;
+        return 19;
     }
 
     public int boxRadius() {
@@ -689,31 +1013,34 @@ class CheckListView : Control {
         return this.x() + this.containerPad();
     }
 
-    public int boxY(int i) {
-        if (i < 0) {
+    public int boxY(int index) {
+        if (index < 0) {
             return this.y();
         }
-        if (i >= this.rowTotal) {
+        if (index >= this.rowTotal) {
             return this.y();
         }
-        int rh = this.rowHeight();
-        return this.y() + this.containerPad() + (i - this.topIdx) * rh;
+        int center = this.rowY(index) + (this.rowHeight() - this.boxSize()) / 2;
+        if (center < this.y()) {
+            center = this.y();
+        }
+        return center;
     }
 
-    public int rowY(int i) {
-        if (i < 0) {
+    public int rowY(int index) {
+        if (index < 0) {
             return this.y();
         }
-        if (i >= this.rowTotal) {
+        if (index >= this.rowTotal) {
             return this.y();
         }
         int rh = this.rowHeight();
-        return this.y() + this.containerPad() + (i - this.topIdx) * rh;
+        return this.y() + this.containerPad() + (index - this.topIdx) * rh;
     }
 
     // Gallery inset and text metrics (example/styles.css lines 377-387,
     // index.html lines 263-280): container pad 4; rows carry 13.5px text
-    // (rowTextSize maps to GUI_FONT_SIZE 14, nearest int pixel size) with
+    // (rowTextSize maps to FONT_SIZE 14, nearest int pixel size) with
     // 6px vertical / 10px horizontal padding at radius 7. The label trails
     // the checkbox square by gap() (10px, gallery .ccheck gap); rowTextX/Y
     // give the gallery label origin and checkX/checkY(i) give the "x" mark
@@ -745,15 +1072,57 @@ class CheckListView : Control {
     }
 
     public int rowTextSize() {
-        return GUI_FONT_SIZE;
+        return FONT_SIZE;
     }
 
     public int textSize() {
-        return GUI_FONT_SIZE;
+        return FONT_SIZE;
     }
 
     public int gap() {
         return 10;
+    }
+
+    // Tick metrics (styles.css .ccheck .cbox::after, same geometry as the
+    // toggle.sr checkbox): the classic asymmetric accent check --
+    // A(4,8)->B(7,13)->C(14,4), thin 2px bars with square terminals
+    // (per-segment perpendicular offsets, see toggle.sr). Endpoints ride
+    // to the row box origin (boxX()/boxY(index)) so the box, the legacy
+    // paint, and the staging emitter agree.
+    public int tickW() {
+        return 10;
+    }
+
+    public int tickH() {
+        return 9;
+    }
+
+    public int tickThick() {
+        return 2;
+    }
+
+    public int tickAx() {
+        return 4;
+    }
+
+    public int tickAy() {
+        return 8;
+    }
+
+    public int tickBx() {
+        return 7;
+    }
+
+    public int tickBy() {
+        return 13;
+    }
+
+    public int tickCx() {
+        return 14;
+    }
+
+    public int tickCy() {
+        return 4;
     }
 
     public int headerHeight() {
@@ -780,26 +1149,26 @@ class CheckListView : Control {
         return this.boxX() + 3;
     }
 
-    public int checkY(int i) {
-        return this.boxY(i);
+    public int checkY(int index) {
+        return this.boxY(index);
     }
 
     public int rowTextX() {
         return this.boxX() + this.boxSize() + this.gap();
     }
 
-    public int rowTextY(int i) {
-        if (i < 0) {
+    public int rowTextY(int index) {
+        if (index < 0) {
             return this.y();
         }
-        if (i >= this.rowTotal) {
+        if (index >= this.rowTotal) {
             return this.y();
         }
-        return this.rowY(i) + this.rowPadV();
+        return this.rowY(index) + this.rowPadV();
     }
 
     public int focusWidth() {
-        return GUI_FOCUS_WIDTH;
+        return FOCUS_WIDTH;
     }
 
     public int focusOffset() {
@@ -807,59 +1176,66 @@ class CheckListView : Control {
     }
 
     void draw() {
-        GuiTheme th = currentTheme();
+        Theme th = currentTheme();
         this.bg = th.surface2();
         if (this.enabled() == false) {
             this.fg = th.textDim();
+            this.check = th.textDim();
         } else {
             this.fg = th.foreground();
+            this.check = th.accent();
         }
         this.line = th.border();
         this.hoverBg = th.surface();
         this.selBg = th.accent();
         this.selInk = th.accentInk();
+        this.hi = th.accentHi();
         this.focus = th.accent();
         this.dim = th.textDim();
     }
 
-    GuiColor drawBg() {
-        return this.bg;
+    Color drawBg() {
+        return this.styleBg(this.bg);
     }
 
-    GuiColor drawFg() {
-        return this.fg;
+    Color drawFg() {
+        return this.styleFg(this.fg);
     }
 
-    GuiColor drawLine() {
-        return this.line;
+    Color drawLine() {
+        return this.styleLine(this.line);
     }
 
-    GuiColor drawHover() {
+    Color drawHover() {
         return this.hoverBg;
     }
 
-    GuiColor drawAccent() {
+    Color drawAccent() {
         return this.selBg;
     }
 
-    GuiColor drawInk() {
+    Color drawInk() {
         return this.selInk;
     }
 
-    GuiColor drawFocus() {
+    Color drawHi() {
+        return this.hi;
+    }
+
+    Color drawFocus() {
         return this.focus;
     }
 
-    GuiColor drawDim() {
+    Color drawDim() {
         return this.dim;
     }
 
-    GuiColor drawBox() {
+    Color drawBox() {
         return this.bg;
     }
 
-    GuiColor drawCheck() {
-        return this.selInk;
+    Color drawCheck() {
+        return this.check;
     }
 
     int fillOn(int[] staging, int vtx, int fbW, int fbH) {
@@ -887,9 +1263,7 @@ class CheckListView : Control {
         for (int k = this.topIdx; k < end; k++) {
             bool ticked = this.flags[k];
             if (ticked == true) {
-                int slot2 = k - this.topIdx;
-                int by2 = this.y() + this.containerPad() + slot2 * rowH;
-                vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.boxX(), by2, this.boxSize(), this.boxSize(), this.boxRadius());
+                vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.boxX(), this.boxY(k), this.boxSize(), this.boxSize(), this.boxRadius());
             }
         }
         return vtx;
@@ -937,9 +1311,25 @@ class CheckListView : Control {
             if (k == this.hovIdx) {
                 vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx + 2, ry - 2, bw - 4, rowH, this.rowRadius());
             }
-            vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, this.boxX(), ry, this.boxSize(), this.boxSize(), this.boxRadius());
+            int cbx = this.boxX();
+            int cby = this.boxY(k);
+            vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, cbx, cby, this.boxSize(), this.boxSize(), this.boxRadius());
             if (ticked == true) {
-                // NOTEXT: vtx = drawText(staging, vtx, "x", this.checkX(), this.checkY(k), 2, fbW, fbH, cap);
+                if (this.boxSize() > 4) {
+                    int rad1 = this.boxRadius() - 1;
+                    if (rad1 < 0) {
+                        rad1 = 0;
+                    }
+                    vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, cbx + 1, cby + 1, this.boxSize() - 2, this.boxSize() - 2, rad1);
+                }
+                double tx0 = cbx + this.tickAx();
+                double ty0 = cby + this.tickAy();
+                double tx1 = cbx + this.tickBx();
+                double ty1 = cby + this.tickBy();
+                double tx2 = cbx + this.tickCx();
+                double ty2 = cby + this.tickCy();
+                vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, tx0, ty0, tx1, ty1);
+                vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, tx1, ty1, tx2, ty2);
             }
             // NOTEXT: vtx = drawText(staging, vtx, item, this.rowTextX(), this.rowTextY(k), 2, fbW, fbH, cap);
         }
@@ -964,11 +1354,18 @@ class CheckListView : Control {
         this.changeHandler = (void () { });
         this.hasChange = false;
         this.focusFlag = false;
+        this.scrollRule = "auto";
+        if (this.vBar != null) {
+            this.vBar.destroy();
+            this.vBar.setAutoHide(true);
+            this.vBar.setVisible(true);
+        }
+        this.syncScrollBar();
         this.draw();
     }
 
-    public GuiColor fillColor() {
-        GuiTheme look = currentTheme();
+    public Color fillColor() {
+        Theme look = currentTheme();
         return look.surface2();
     }
 }
@@ -983,17 +1380,19 @@ class TreeView : Control {
     void () selectHandler;
     private bool hasSelect;
     private bool focusFlag;
-    GuiColor bg;
-    GuiColor fg;
-    GuiColor line;
-    GuiColor hoverBg;
-    GuiColor selBg;
-    GuiColor selInk;
-    GuiColor focus;
-    GuiColor dim;
+    private ScrollBar vBar;
+    private string scrollRule;
+    Color bg;
+    Color fg;
+    Color line;
+    Color hoverBg;
+    Color selBg;
+    Color selInk;
+    Color focus;
+    Color dim;
 
-    construct(int x, int y, int w, int h) {
-        super(x, y, w, h);
+    construct(int x, int y, int width, int height) {
+        super(x, y, width, height);
         this.nodes = [""];
         this.openFlags = [true];
         this.nodeTotal = 0;
@@ -1003,33 +1402,46 @@ class TreeView : Control {
         this.selectHandler = (void () { });
         this.hasSelect = false;
         this.focusFlag = false;
+        this.scrollRule = "auto";
+        this.vBar = new ScrollBar("vertical");
+        this.vBar.setAutoHide(true);
+        this.syncScrollBar();
+        this.setControlKind(kindTreeView);
         this.draw();
     }
 
-    public void addNode(string path) {
-        this.nodes[this.nodeTotal] = path;
+    public void addNode(string nodePath) {
+        this.nodes[this.nodeTotal] = nodePath;
         this.nodes.add("");
         this.openFlags[this.nodeTotal] = true;
         this.openFlags.add(true);
         this.nodeTotal = this.nodeTotal + 1;
+        this.syncScrollBar();
+        this.draw();
+        this.markDirty();
     }
 
     // Gesture driver for the frame pump: selects node i and fires onSelect
     // on change only. Same-node re-presses and out-of-range presses are
     // silent no-ops. While disabled the set still stores but never fires.
-    public void pressNode(int i) {
-        if (i < 0) {
+    public void pressNode(int index) {
+        if (index < 0) {
             return;
         }
-        if (i >= this.nodeTotal) {
+        if (index >= this.nodeTotal) {
             return;
         }
-        string cur = this.nodes[i];
+        string cur = this.nodes[index];
         if (cur == this.sel) {
             return;
         }
         this.sel = cur;
+        this.draw();
+        this.markDirty();
         if (this.enabled() == false) {
+            return;
+        }
+        if (this.visible() == false) {
             return;
         }
         if (this.hasSelect == false) {
@@ -1058,14 +1470,14 @@ class TreeView : Control {
         return this.nodeTotal;
     }
 
-    public string nodeAt(int i) {
-        if (i < 0) {
+    public string nodeAt(int index) {
+        if (index < 0) {
             return "";
         }
-        if (i >= this.nodeTotal) {
+        if (index >= this.nodeTotal) {
             return "";
         }
-        return this.nodes[i];
+        return this.nodes[index];
     }
 
     public void onSelect(void () handler) {
@@ -1074,7 +1486,7 @@ class TreeView : Control {
     }
 
     // Depth of a path is its slash count: "a" is 0, "a/b" is 1,
-    // "a/b/c" is 2. The pump indents by depth times 12px.
+    // "a/b/c" is 2. The pump indents by depth times 18px.
     public int depthOf(string path) {
         int d = 0;
         int n = path.length;
@@ -1087,14 +1499,14 @@ class TreeView : Control {
         return d;
     }
 
-    public int depthAt(int i) {
-        if (i < 0) {
+    public int depthAt(int index) {
+        if (index < 0) {
             return 0;
         }
-        if (i >= this.nodeTotal) {
+        if (index >= this.nodeTotal) {
             return 0;
         }
-        string p = this.nodes[i];
+        string p = this.nodes[index];
         return this.depthOf(p);
     }
 
@@ -1115,27 +1527,29 @@ class TreeView : Control {
                 } else {
                     this.openFlags[i] = true;
                 }
+                this.draw();
+                this.markDirty();
                 return;
             }
         }
     }
 
-    // True when any collapsed ancestor hides row idx from paint. Index
+    // True when any collapsed ancestor hides row index from paint. Index
     // addressing is unaffected: collapse changes paint only.
-    public bool isHiddenByCollapse(int idx) {
-        if (idx < 0) {
+    public bool isHiddenByCollapse(int index) {
+        if (index < 0) {
             return true;
         }
-        if (idx >= this.nodeTotal) {
+        if (index >= this.nodeTotal) {
             return true;
         }
-        string me = this.nodes[idx];
+        string me = this.nodes[index];
         for (int i = 0; i < this.nodeTotal; i++) {
             if (this.nodes[i] == me) {
             } else {
                 string anc = this.nodes[i];
                 string prefix = anc + "/";
-                if (me.starts_with(prefix)) {
+                if (ecssStartsWith(me, prefix)) {
                     if (this.openFlags[i] == false) {
                         return true;
                     }
@@ -1157,6 +1571,8 @@ class TreeView : Control {
             return;
         }
         this.hovIdx = v;
+        this.draw();
+        this.markDirty();
     }
 
     public bool isFocused() {
@@ -1165,6 +1581,8 @@ class TreeView : Control {
 
     public void setFocused(bool v) {
         this.focusFlag = v;
+        this.draw();
+        this.markDirty();
     }
 
     public int scrollTop() {
@@ -1183,52 +1601,225 @@ class TreeView : Control {
             v = maxTop;
         }
         this.topIdx = v;
+        this.syncScrollBar();
+        this.draw();
+        this.markDirty();
     }
 
     public int visibleRows() {
-        int fit = this.height() / this.rowHeight();
+        int pitch = this.rowHeight() + this.nodeGap();
+        int fit = this.height() / pitch;
         if (fit < 1) {
             fit = 1;
         }
         return fit;
     }
 
-    // Gallery metrics: rows stand 20px tall with radius-7 hover and
-    // selection pills; depth indents 18px per slash (indentPx, gallery
-    // .tree padding-left); the container rounds at the panel radius (8).
+    // Scroll-bar ownership (see the ownership table in scrollbar.sr): one
+    // private vertical bar, member-held and autoHide ON. syncScrollBar()
+    // maps the node window onto it as range 0..maxTop, pageStep the visible
+    // count, value the top index, docked as 14px trailing-edge overlay
+    // chrome. Additive surface only; every verb above keeps its signature.
+    public ScrollBar vScrollBar() {
+        return this.vBar;
+    }
+
+    public ScrollBar scrollBar() {
+        return this.vBar;
+    }
+
+    public int scrollBarWidth() {
+        return 14;
+    }
+
+    public bool needsScroll() {
+        return this.nodeTotal > this.visibleRows();
+    }
+
+    public bool scrollVisible() {
+        if (this.vBar == null) {
+            return false;
+        }
+        return this.vBar.thumbVisible();
+    }
+
+    public string scrollPolicy() {
+        return this.scrollRule;
+    }
+
+    public void setScrollPolicy(string p) {
+        if (p == "auto") {
+            this.scrollRule = p;
+            if (this.vBar != null) {
+                this.vBar.setAutoHide(true);
+                this.vBar.setVisible(true);
+            }
+            this.draw();
+            this.markDirty();
+        }
+        if (p == "always") {
+            this.scrollRule = p;
+            if (this.vBar != null) {
+                this.vBar.setAutoHide(false);
+                this.vBar.setVisible(true);
+            }
+            this.draw();
+            this.markDirty();
+        }
+        if (p == "never") {
+            this.scrollRule = p;
+            if (this.vBar != null) {
+                this.vBar.setVisible(false);
+            }
+            this.draw();
+            this.markDirty();
+        }
+    }
+
+    public void showScrollBar() {
+        if (this.vBar == null) {
+            return;
+        }
+        this.vBar.setVisible(true);
+        this.draw();
+        this.markDirty();
+    }
+
+    public void hideScrollBar() {
+        if (this.vBar == null) {
+            return;
+        }
+        this.vBar.setVisible(false);
+        this.draw();
+        this.markDirty();
+    }
+
+    // Maps the node window onto the owned bar (range/page/value above) and
+    // docks it as trailing-edge overlay chrome. Callers invoke this after
+    // geometry changes (content mutators already do); null-safe across
+    // partial setup (lazily creates the bar) and clamps a stranded offset.
+    public void syncScrollBar() {
+        if (this.vBar == null) {
+            this.vBar = new ScrollBar("vertical");
+            this.vBar.setAutoHide(true);
+        }
+        int maxTop = this.nodeTotal - this.visibleRows();
+        if (maxTop < 0) {
+            maxTop = 0;
+        }
+        int pos = this.topIdx;
+        if (pos < 0) {
+            pos = 0;
+        }
+        if (pos > maxTop) {
+            pos = maxTop;
+        }
+        this.topIdx = pos;
+        this.vBar.setRange(0, maxTop);
+        this.vBar.setPageStep(this.visibleRows());
+        this.vBar.setValue(pos);
+        int bw = this.scrollBarWidth();
+        int bx = this.x() + this.width() - bw;
+        if (bx < this.x()) {
+            bx = this.x();
+        }
+        this.vBar.setPosition(bx, this.y());
+        this.vBar.setSize(bw, this.height());
+    }
+
+    // Gallery metrics: rows stand 20px tall (13.5px text line 19.575
+    // rounded) with a 2px node gap (nodeGap()), so the row pitch is 22px;
+    // the selected node reads a text-width accent pill at radius 6 with
+    // 1px vertical / 8px horizontal text padding
+    // (selRadius()/selPadV()/selPadH()); depth indents 18px per slash
+    // (indentPx(), gallery .tree padding-left); each node shows a marker
+    // in the indent gutter: a filled 6px disc (markerSize()/
+    // markerRadius()) at depth 0 and a hollow ring at deeper levels
+    // (markerX()/markerY()). The tree carries no panel or border: there
+    // is no panel fill or rim, only pills, markers, and text.
     public int rowHeight() {
         return 20;
     }
 
     public int rowRadius() {
-        return 7;
+        return 6;
+    }
+
+    public int selRadius() {
+        return this.rowRadius();
+    }
+
+    public int selPadH() {
+        return 8;
+    }
+
+    public int selPadV() {
+        return 1;
+    }
+
+    public int nodeGap() {
+        return 2;
+    }
+
+    public int gap() {
+        return this.nodeGap();
+    }
+
+    public int markerSize() {
+        return 6;
+    }
+
+    public int markerRadius() {
+        return 3;
+    }
+
+    public int markerX(int index) {
+        if (index < 0) {
+            return this.gridOriginX();
+        }
+        if (index >= this.nodeTotal) {
+            return this.gridOriginX();
+        }
+        int tx = this.rowTextX(index);
+        return tx - this.indentWidth() / 2 - this.markerSize() / 2;
+    }
+
+    public int markerY(int index) {
+        if (index < 0) {
+            return this.y();
+        }
+        if (index >= this.nodeTotal) {
+            return this.y();
+        }
+        return this.rowY(index) + this.rowHeight() / 2 - this.markerSize() / 2;
     }
 
     public int panelRadius() {
-        return GUI_CORNER_RADIUS;
+        return CORNER_RADIUS;
     }
 
     public int indentWidth() {
         return this.indentPx();
     }
 
-    public int rowY(int i) {
-        if (i < 0) {
+    public int rowY(int index) {
+        if (index < 0) {
             return this.y();
         }
-        if (i >= this.nodeTotal) {
+        if (index >= this.nodeTotal) {
             return this.y();
         }
-        int rh = this.rowHeight();
-        return this.y() + this.containerPad() + (i - this.topIdx) * rh;
+        int pitch = this.rowHeight() + this.nodeGap();
+        return this.y() + this.containerPad() + (index - this.topIdx) * pitch;
     }
 
     // Gallery inset and text metrics (example/styles.css lines 377-390,
     // index.html lines 274-280): container pad 4; rows carry 13.5px text
-    // (rowTextSize maps to GUI_FONT_SIZE 14, nearest int pixel size) with
-    // 6px vertical / 10px horizontal padding at radius 7; each depth step
-    // indents 18px. rowTextX(i)/rowTextY(i) give the gallery text origin
-    // for node i (out-of-range reads as the container top-left);
+    // (rowTextSize maps to FONT_SIZE 14, nearest int pixel size) with
+    // 6px vertical / 10px horizontal padding; the selected pill rounds at
+    // radius 6 (selRadius()); each depth step indents 18px.
+    // rowTextX(index)/rowTextY(index) give the gallery text origin for
+    // node index (out-of-range reads as the container top-left);
     // gridOriginX/Y give the scroll-independent grid base and gridOrigin()
     // is the y base. headerHeight is 0 (no header row).
     public int containerPad() {
@@ -1256,11 +1847,11 @@ class TreeView : Control {
     }
 
     public int rowTextSize() {
-        return GUI_FONT_SIZE;
+        return FONT_SIZE;
     }
 
     public int textSize() {
-        return GUI_FONT_SIZE;
+        return FONT_SIZE;
     }
 
     public int indentPx() {
@@ -1283,29 +1874,29 @@ class TreeView : Control {
         return this.gridOriginY();
     }
 
-    public int rowTextX(int i) {
-        if (i < 0) {
+    public int rowTextX(int index) {
+        if (index < 0) {
             return this.gridOriginX();
         }
-        if (i >= this.nodeTotal) {
+        if (index >= this.nodeTotal) {
             return this.gridOriginX();
         }
-        int depth = this.depthAt(i);
+        int depth = this.depthAt(index);
         return this.x() + this.containerPad() + this.rowPadH() + depth * this.indentPx();
     }
 
-    public int rowTextY(int i) {
-        if (i < 0) {
+    public int rowTextY(int index) {
+        if (index < 0) {
             return this.y();
         }
-        if (i >= this.nodeTotal) {
+        if (index >= this.nodeTotal) {
             return this.y();
         }
-        return this.rowY(i) + this.rowPadV();
+        return this.rowY(index) + this.rowPadV();
     }
 
     public int focusWidth() {
-        return GUI_FOCUS_WIDTH;
+        return FOCUS_WIDTH;
     }
 
     public int focusOffset() {
@@ -1313,7 +1904,7 @@ class TreeView : Control {
     }
 
     void draw() {
-        GuiTheme th = currentTheme();
+        Theme th = currentTheme();
         this.bg = th.surface2();
         if (this.enabled() == false) {
             this.fg = th.textDim();
@@ -1321,42 +1912,42 @@ class TreeView : Control {
             this.fg = th.foreground();
         }
         this.line = th.border();
-        this.hoverBg = th.surface();
+        this.hoverBg = th.surface2();
         this.selBg = th.accent();
         this.selInk = th.accentInk();
         this.focus = th.accent();
         this.dim = th.textDim();
     }
 
-    GuiColor drawBg() {
-        return this.bg;
+    Color drawBg() {
+        return this.styleBg(this.bg);
     }
 
-    GuiColor drawFg() {
-        return this.fg;
+    Color drawFg() {
+        return this.styleFg(this.fg);
     }
 
-    GuiColor drawLine() {
-        return this.line;
+    Color drawLine() {
+        return this.styleLine(this.line);
     }
 
-    GuiColor drawHover() {
+    Color drawHover() {
         return this.hoverBg;
     }
 
-    GuiColor drawAccent() {
+    Color drawAccent() {
         return this.selBg;
     }
 
-    GuiColor drawInk() {
+    Color drawInk() {
         return this.selInk;
     }
 
-    GuiColor drawFocus() {
+    Color drawFocus() {
         return this.focus;
     }
 
-    GuiColor drawDim() {
+    Color drawDim() {
         return this.dim;
     }
 
@@ -1364,7 +1955,6 @@ class TreeView : Control {
         if (this.visible() == false) {
             return vtx;
         }
-        vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x(), this.y(), this.width(), this.height(), this.cornerRadius());
         int rowH = this.rowHeight();
         int fit = this.visibleRows();
         int end = this.topIdx + fit;
@@ -1378,8 +1968,7 @@ class TreeView : Control {
                     if (this.hovIdx < end) {
                         if (this.hovIdx != selAt) {
                             if (this.isHiddenByCollapse(this.hovIdx) == false) {
-                                int slot = this.hovIdx - this.topIdx;
-                                int hy = this.y() + this.containerPad() + slot * rowH;
+                                int hy = this.rowY(this.hovIdx);
                                 vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x() + 2, hy - 2, this.width() - 4, rowH, this.rowRadius());
                             }
                         }
@@ -1392,11 +1981,17 @@ class TreeView : Control {
                 if (selAt >= this.topIdx) {
                     if (selAt < end) {
                         if (this.isHiddenByCollapse(selAt) == false) {
-                            int slot2 = selAt - this.topIdx;
-                            int sy = this.y() + this.containerPad() + slot2 * rowH;
+                            int sy = this.rowY(selAt);
                             vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.x() + 2, sy - 2, this.width() - 4, rowH, this.rowRadius());
                         }
                     }
+                }
+            }
+        }
+        for (int k = this.topIdx; k < end; k++) {
+            if (this.isHiddenByCollapse(k) == false) {
+                if (this.depthAt(k) == 0) {
+                    vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, this.markerX(k), this.markerY(k), this.markerSize(), this.markerSize(), this.markerRadius());
                 }
             }
         }
@@ -1430,7 +2025,6 @@ class TreeView : Control {
         int bx = this.x();
         int by = this.y();
         int bw = this.width();
-        vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, bw, this.height(), this.cornerRadius());
         int rowH = this.rowHeight();
         int fit = this.visibleRows();
         int end = this.topIdx + fit;
@@ -1441,9 +2035,7 @@ class TreeView : Control {
             if (this.isHiddenByCollapse(k) == false) {
                 string p = this.nodes[k];
                 int depth = this.depthOf(p);
-                int slot = k - this.topIdx;
-                int ry = by + this.containerPad() + slot * rowH;
-                int ix = bx + this.containerPad() + this.rowPadH() + depth * this.indentPx();
+                int ry = this.rowY(k);
                 if (p == this.sel) {
                     vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx + 2, ry - 2, bw - 4, rowH, this.rowRadius());
                 }
@@ -1452,6 +2044,10 @@ class TreeView : Control {
                     } else {
                         vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx + 2, ry - 2, bw - 4, rowH, this.rowRadius());
                     }
+                }
+                if (depth == 0) {
+                } else {
+                    vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, this.markerX(k), this.markerY(k), this.markerSize(), this.markerSize(), this.markerRadius());
                 }
                 // NOTEXT: vtx = drawText(staging, vtx, p, this.rowTextX(k), this.rowTextY(k), 2, fbW, fbH, cap);
             }
@@ -1478,11 +2074,18 @@ class TreeView : Control {
         this.selectHandler = (void () { });
         this.hasSelect = false;
         this.focusFlag = false;
+        this.scrollRule = "auto";
+        if (this.vBar != null) {
+            this.vBar.destroy();
+            this.vBar.setAutoHide(true);
+            this.vBar.setVisible(true);
+        }
+        this.syncScrollBar();
         this.draw();
     }
 
-    public GuiColor fillColor() {
-        GuiTheme look = currentTheme();
+    public Color fillColor() {
+        Theme look = currentTheme();
         return look.surface2();
     }
 }
@@ -1497,27 +2100,31 @@ class Table : Control {
     private int selCol;
     private int topRow;
     private int leftCol;
+    private ScrollBar vBar;
+    private ScrollBar hBar;
+    private string scrollRule;
     private int hovRow;
     private int hovCol;
     private int focusRow;
     private int focusCol;
     private bool focusFlag;
+    private bool sheetFlag;
     void () selectHandler;
     private bool hasSelect;
-    GuiColor bg;
-    GuiColor fg;
-    GuiColor line;
-    GuiColor headerBg;
-    GuiColor headerFg;
-    GuiColor gridLine;
-    GuiColor hoverBg;
-    GuiColor selBg;
-    GuiColor selInk;
-    GuiColor focus;
-    GuiColor dim;
+    Color bg;
+    Color fg;
+    Color line;
+    Color headerBg;
+    Color headerFg;
+    Color gridLine;
+    Color hoverBg;
+    Color selBg;
+    Color selInk;
+    Color focus;
+    Color dim;
 
-    construct(int x, int y, int w, int h) {
-        super(x, y, w, h);
+    construct(int x, int y, int width, int height) {
+        super(x, y, width, height);
         this.colNames = [""];
         this.colTotal = 0;
         this.grid = [];
@@ -1532,18 +2139,26 @@ class Table : Control {
         this.focusRow = -1;
         this.focusCol = -1;
         this.focusFlag = false;
+        this.sheetFlag = false;
         this.selectHandler = (void () { });
         this.hasSelect = false;
+        this.scrollRule = "auto";
+        this.vBar = new ScrollBar("vertical");
+        this.vBar.setAutoHide(true);
+        this.hBar = new ScrollBar("horizontal");
+        this.hBar.setAutoHide(true);
+        this.syncScrollBar();
+        this.setControlKind(kindTable);
         this.draw();
     }
 
     // Replaces the column set and clears every row: packed rows depend on
     // the stride, so columns always come first. Fires no event.
-    public void setColumns(string[] names) {
+    public void setColumns(string[] columnNames) {
         this.colNames = [""];
         this.colTotal = 0;
-        for (int j = 0; j < names.length; j++) {
-            this.colNames[this.colTotal] = names[j];
+        for (int j = 0; j < columnNames.length; j++) {
+            this.colNames[this.colTotal] = columnNames[j];
             this.colNames.add("");
             this.colTotal = this.colTotal + 1;
         }
@@ -1558,57 +2173,68 @@ class Table : Control {
         this.hovCol = -1;
         this.focusRow = -1;
         this.focusCol = -1;
+        this.syncScrollBar();
+        this.draw();
+        this.markDirty();
     }
 
     // Appends one row. Short cell lists pad with ""; long ones truncate to
     // the column count. Each stored row takes gridStride slots: the cells
     // plus one spare sentinel, so the row buffer oversizes by one. With no
     // columns set the call is a silent no-op. Fires no event.
-    public void addRow(string[] cells) {
+    public void addRow(string[] cellValues) {
         if (this.colTotal == 0) {
             return;
         }
-        int mut take = cells.length;
+        int mut take = cellValues.length;
         if (take > this.colTotal) {
             take = this.colTotal;
         }
         for (int j = 0; j < take; j++) {
-            this.grid.add(cells[j]);
+            this.grid.add(cellValues[j]);
         }
         for (int j = take; j < this.colTotal; j++) {
             this.grid.add("");
         }
         this.grid.add("");
         this.rowTotal = this.rowTotal + 1;
+        this.syncScrollBar();
+        this.draw();
+        this.markDirty();
     }
 
     // Gesture driver for the frame pump: selects cell (r, c) and fires
     // onSelect on change only. Same-cell re-presses and out-of-range
     // presses are silent no-ops. While disabled the set still stores (plus
     // parks the focus cell) but never fires.
-    public void pressCell(int r, int c) {
-        if (r < 0) {
+    public void pressCell(int row, int column) {
+        if (row < 0) {
             return;
         }
-        if (r >= this.rowTotal) {
+        if (row >= this.rowTotal) {
             return;
         }
-        if (c < 0) {
+        if (column < 0) {
             return;
         }
-        if (c >= this.colTotal) {
+        if (column >= this.colTotal) {
             return;
         }
-        if (r == this.selRow) {
-            if (c == this.selCol) {
+        if (row == this.selRow) {
+            if (column == this.selCol) {
                 return;
             }
         }
-        this.selRow = r;
-        this.selCol = c;
-        this.focusRow = r;
-        this.focusCol = c;
+        this.selRow = row;
+        this.selCol = column;
+        this.focusRow = row;
+        this.focusCol = column;
+        this.draw();
+        this.markDirty();
         if (this.enabled() == false) {
+            return;
+        }
+        if (this.visible() == false) {
             return;
         }
         if (this.hasSelect == false) {
@@ -1628,20 +2254,20 @@ class Table : Control {
         return this.colTotal;
     }
 
-    public string cellAt(int r, int c) {
-        if (r < 0) {
+    public string cellAt(int row, int column) {
+        if (row < 0) {
             return "";
         }
-        if (r >= this.rowTotal) {
+        if (row >= this.rowTotal) {
             return "";
         }
-        if (c < 0) {
+        if (column < 0) {
             return "";
         }
-        if (c >= this.colTotal) {
+        if (column >= this.colTotal) {
             return "";
         }
-        return this.grid[r * this.gridStride + c];
+        return this.grid[row * this.gridStride + column];
     }
 
     public string columnAt(int c) {
@@ -1654,9 +2280,10 @@ class Table : Control {
         return this.colNames[c];
     }
 
-    // Even-split column width: the control width shared equally. Same for
-    // every column; 0 when no columns exist. The pump uses it for header
-    // and cell x positions.
+    // Column width: record shares the control width equally; sheet shares
+    // the width minus the 34px row header equally (34 + 4 x 140 at the
+    // 598px reference width, 140.45 reference). Same for every column;
+    // 0 when no columns exist. The pump uses it for header and cell x.
     public int columnWidth(int c) {
         if (this.colTotal == 0) {
             return 0;
@@ -1667,11 +2294,22 @@ class Table : Control {
         if (c >= this.colTotal) {
             return 0;
         }
-        int cw = this.width() / this.colTotal;
-        if (cw < 1) {
-            cw = 1;
+        if (this.sheetFlag == true) {
+            int mut avail = this.width() - this.sheetRowHeaderWidth();
+            if (avail < 1) {
+                avail = 1;
+            }
+            int mut cw = avail / this.colTotal;
+            if (cw < 1) {
+                cw = 1;
+            }
+            return cw;
         }
-        return cw;
+        int cw2 = this.width() / this.colTotal;
+        if (cw2 < 1) {
+            cw2 = 1;
+        }
+        return cw2;
     }
 
     public int selectedRow() {
@@ -1685,6 +2323,77 @@ class Table : Control {
     public void onSelect(void () handler) {
         this.selectHandler = handler;
         this.hasSelect = true;
+    }
+
+    // Record vs sheet mode (Step 10): false is the record table (whole-row
+    // selection, even-split widths, no formula bar); true is the
+    // spreadsheet sheet (single-cell selection, 34px row header plus data
+    // widths, formula bar on top). Defaults to record. Fires no event.
+    public bool isSheet() {
+        return this.sheetFlag;
+    }
+
+    public void setSheet(bool v) {
+        this.sheetFlag = v;
+        this.syncScrollBar();
+        this.draw();
+        this.markDirty();
+    }
+
+    // Selection shape for paint and emitters: record selects the whole row
+    // (any column in selRow reads selected); sheet selects one cell only.
+    public bool isSelected(int row, int column) {
+        if (row < 0) {
+            return false;
+        }
+        if (row >= this.rowTotal) {
+            return false;
+        }
+        if (column < 0) {
+            return false;
+        }
+        if (column >= this.colTotal) {
+            return false;
+        }
+        if (this.sheetFlag == true) {
+            if (row == this.selRow) {
+                if (column == this.selCol) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (row == this.selRow) {
+            return true;
+        }
+        return false;
+    }
+
+    public bool isHovered(int row, int column) {
+        if (row < 0) {
+            return false;
+        }
+        if (row >= this.rowTotal) {
+            return false;
+        }
+        if (column < 0) {
+            return false;
+        }
+        if (column >= this.colTotal) {
+            return false;
+        }
+        if (this.sheetFlag == true) {
+            if (row == this.hovRow) {
+                if (column == this.hovCol) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (row == this.hovRow) {
+            return true;
+        }
+        return false;
     }
 
     // Hover cell driver for the frame pump: parks the sheet hover cue.
@@ -1713,11 +2422,15 @@ class Table : Control {
         }
         this.hovRow = r;
         this.hovCol = c;
+        this.draw();
+        this.markDirty();
     }
 
     public void clearHover() {
         this.hovRow = -1;
         this.hovCol = -1;
+        this.draw();
+        this.markDirty();
     }
 
     public bool isFocused() {
@@ -1726,6 +2439,8 @@ class Table : Control {
 
     public void setFocused(bool v) {
         this.focusFlag = v;
+        this.draw();
+        this.markDirty();
     }
 
     public int focusedRow() {
@@ -1753,11 +2468,15 @@ class Table : Control {
         }
         this.focusRow = r;
         this.focusCol = c;
+        this.draw();
+        this.markDirty();
     }
 
     public void clearFocus() {
         this.focusRow = -1;
         this.focusCol = -1;
+        this.draw();
+        this.markDirty();
     }
 
     // Spreadsheet sheet cues: column c reads "A".."Z" (whole-string single
@@ -1795,12 +2514,246 @@ class Table : Control {
         return 34;
     }
 
-    public int headerHeight() {
-        return 22;
+    // Reference data column width at the 598px sheet width: 34 + 4 x 140
+    // fills 594, the remaining 4 cover the 1px outer rims plus rounding
+    // (140.45 reference). columnWidth() computes the live fill
+    // (width minus row header shared equally); this accessor pins the
+    // reference int for callers that read the spec width by name.
+    public int sheetColumnWidth() {
+        return 140;
     }
 
+    // Header heights (GALLERY_SPEC Card 10): record 32 (32.4 reference,
+    // surface-2 12px-600-dim), sheet 30 (29.7 reference, 11.5-600).
+    public int headerHeight() {
+        if (this.sheetFlag == true) {
+            return 30;
+        }
+        return 32;
+    }
+
+    // Body row heights: record 34 (33.9 reference, pad 7/10), sheet 31
+    // (31.1 reference, pad 6/8).
     public int rowHeight() {
-        return 20;
+        if (this.sheetFlag == true) {
+            return 31;
+        }
+        return 34;
+    }
+
+    // Formula bar (sheet only, GALLERY_SPEC Card 10 y 1667..1705):
+    // surface-2 strip 38 tall carrying the 36-min mono name box (r6),
+    // the italic mono fx marker, and the filling value box (r6). Record
+    // tables carry no formula bar (0).
+    public int formulaBarHeight() {
+        if (this.sheetFlag == true) {
+            return 38;
+        }
+        return 0;
+    }
+
+    public int formulaPadH() {
+        return 8;
+    }
+
+    public int formulaPadV() {
+        return 6;
+    }
+
+    public int formulaGap() {
+        return 8;
+    }
+
+    public int nameBoxWidth() {
+        return 36;
+    }
+
+    public int nameBoxHeight() {
+        return 23;
+    }
+
+    public int nameBoxRadius() {
+        return 6;
+    }
+
+    public int valueBoxHeight() {
+        return 24;
+    }
+
+    public int valueBoxRadius() {
+        return 6;
+    }
+
+    public int fxWidth() {
+        return 16;
+    }
+
+    public int formulaTextSize() {
+        return FONT_SMALL;
+    }
+
+    public int nameBoxX() {
+        return this.x() + this.formulaPadH();
+    }
+
+    public int nameBoxY() {
+        if (this.sheetFlag == false) {
+            return this.y();
+        }
+        int bh = this.formulaBarHeight();
+        int nh = this.nameBoxHeight();
+        return this.y() + (bh - nh) / 2;
+    }
+
+    public int nameBoxTextX() {
+        return this.nameBoxX() + 6;
+    }
+
+    public int nameBoxTextY() {
+        return this.nameBoxY() + 5;
+    }
+
+    public int fxX() {
+        return this.nameBoxX() + this.nameBoxWidth() + this.formulaGap();
+    }
+
+    public int fxY() {
+        if (this.sheetFlag == false) {
+            return this.y();
+        }
+        return this.y() + this.formulaBarHeight() / 2 - 6;
+    }
+
+    public int valueBoxX() {
+        return this.fxX() + this.fxWidth() + this.formulaGap();
+    }
+
+    public int valueBoxY() {
+        if (this.sheetFlag == false) {
+            return this.y();
+        }
+        int bh = this.formulaBarHeight();
+        int vh = this.valueBoxHeight();
+        return this.y() + (bh - vh) / 2;
+    }
+
+    public int valueBoxWidth() {
+        if (this.sheetFlag == false) {
+            return 0;
+        }
+        int mut w = this.x() + this.width() - this.formulaPadH() - this.valueBoxX();
+        if (w < 0) {
+            w = 0;
+        }
+        return w;
+    }
+
+    public int valueBoxTextX() {
+        return this.valueBoxX() + 8;
+    }
+
+    public int valueBoxTextY() {
+        return this.valueBoxY() + 6;
+    }
+
+    // Formula bar content: the selected cell ref (B2) plus its value (9 KB).
+    // Empty while nothing is selected; fires no events.
+    public string formulaRef() {
+        if (this.sheetFlag == false) {
+            return "";
+        }
+        if (this.selRow < 0) {
+            return "";
+        }
+        if (this.selRow >= this.rowTotal) {
+            return "";
+        }
+        if (this.selCol < 0) {
+            return "";
+        }
+        if (this.selCol >= this.colTotal) {
+            return "";
+        }
+        string letter = this.sheetColumnLetter(this.selCol);
+        string label = this.sheetRowLabel(this.selRow);
+        if (letter == "") {
+            return "";
+        }
+        if (label == "") {
+            return "";
+        }
+        return letter + label;
+    }
+
+    public string formulaValue() {
+        if (this.sheetFlag == false) {
+            return "";
+        }
+        if (this.selRow < 0) {
+            return "";
+        }
+        if (this.selRow >= this.rowTotal) {
+            return "";
+        }
+        if (this.selCol < 0) {
+            return "";
+        }
+        if (this.selCol >= this.colTotal) {
+            return "";
+        }
+        return this.cellAt(this.selRow, this.selCol);
+    }
+
+    // Row-header chrome (sheet only): the fixed 34px corner plus numbered
+    // row cells. Record tables carry none (origins read as the grid base).
+    public int rowHeaderX() {
+        return this.x();
+    }
+
+    public int rowHeaderY(int r) {
+        if (this.sheetFlag == false) {
+            return this.gridOriginY();
+        }
+        if (r < 0) {
+            return this.gridOriginY();
+        }
+        if (r >= this.rowTotal) {
+            return this.gridOriginY();
+        }
+        return this.cellY(r);
+    }
+
+    public int rowHeaderTextX() {
+        return this.x() + this.headerPadH();
+    }
+
+    public int rowHeaderTextY(int r) {
+        if (r < 0) {
+            return this.gridOriginY();
+        }
+        if (r >= this.rowTotal) {
+            return this.gridOriginY();
+        }
+        return this.cellY(r) + this.headerPadV();
+    }
+
+    public int cornerWidth() {
+        if (this.sheetFlag == true) {
+            return this.sheetRowHeaderWidth();
+        }
+        return 0;
+    }
+
+    public int cornerHeight() {
+        return this.headerHeight();
+    }
+
+    public int cornerX() {
+        return this.x();
+    }
+
+    public int cornerY() {
+        return this.y() + this.formulaBarHeight();
     }
 
     public int cellRadius() {
@@ -1808,62 +2761,81 @@ class Table : Control {
     }
 
     public int panelRadius() {
-        return GUI_CORNER_RADIUS;
+        return CORNER_RADIUS;
     }
 
     public int gridWidth() {
-        return GUI_BORDER_WIDTH;
+        return BORDER_WIDTH;
     }
 
     public int headerTextSize() {
-        return GUI_FONT_SMALL;
+        return FONT_SMALL;
     }
 
     public int rowTextSize() {
-        return GUI_FONT_SIZE;
+        return FONT_SIZE;
     }
 
     // Gallery inset and grid metrics (example/styles.css lines 392-413,
-    // index.html lines 283-305 tableduo): container pad 4; the sheet grid
-    // pads cells 6px vertical / 8px horizontal (cellPadV/H) over 1px
-    // sf-border grid lines (gridWidth); record header cells pad 7px
-    // vertical / 10px horizontal (headerPadV/H) under the 12px dim header
-    // (headerTextSize); the corner row-header column spans 34px
-    // (sheetRowHeaderWidth) at the panel radius (8). headerTextX(c) and
-    // headerTextY() give the gallery header text origin; cellTextX(c) and
-    // cellTextY(r) give the gallery cell text origin (out-of-range reads
-    // as the container top-left). gridOriginX/Y give the
-    // scroll-independent grid base (first cell top-left at scroll 0) and
-    // gridOrigin() is the y base. indentPx is 0 (no tree indent).
+    // index.html lines 283-305 tableduo): no container inset (0; cells fill
+    // to the 1px outer rim, unlike the 4px list panels); the sheet grid
+    // pads cells 6px vertical / 8px horizontal (cellPadV/H) and the record
+    // grid pads 7px vertical / 10px horizontal over 1px sf-border grid
+    // lines (gridWidth); record header cells pad 7px vertical / 10px
+    // horizontal (headerPadV/H) and sheet headers pad 6px vertical / 4px
+    // horizontal under the dim header (headerTextSize()); the corner
+    // row-header column spans 34px (sheetRowHeaderWidth) at the panel
+    // radius (8). headerTextX(c) and headerTextY() give the gallery header
+    // text origin; cellTextX(c) and cellTextY(r) give the gallery cell text
+    // origin (out-of-range reads as the container top-left). gridOriginX/Y
+    // give the scroll-independent grid base (first cell top-left at scroll
+    // 0) and gridOrigin() is the y base. indentPx is 0 (no tree indent).
     public int containerPad() {
-        return 4;
+        return 0;
     }
 
+    // Cell pads: sheet 8/6 (6 vertical / 8 horizontal, styles.css
+    // .sheetgrid gridcell); record 10/7 (7 vertical / 10 horizontal, table
+    // .grid th/td). Aliases track the live mode.
     public int cellPadH() {
-        return 8;
+        if (this.sheetFlag == true) {
+            return 8;
+        }
+        return 10;
     }
 
     public int cellPadV() {
-        return 6;
+        if (this.sheetFlag == true) {
+            return 6;
+        }
+        return 7;
     }
 
     public int cellPadX() {
-        return 8;
+        return this.cellPadH();
     }
 
     public int cellPadY() {
-        return 6;
+        return this.cellPadV();
     }
 
     public int cellPad() {
-        return 6;
+        return this.cellPadV();
     }
 
+    // Header pads: record 10/7 (table .grid th); sheet 4/6 (sheet .shead
+    // 6 vertical / 4 horizontal).
     public int headerPadH() {
+        if (this.sheetFlag == true) {
+            return 4;
+        }
         return 10;
     }
 
     public int headerPadV() {
+        if (this.sheetFlag == true) {
+            return 6;
+        }
         return 7;
     }
 
@@ -1872,11 +2844,14 @@ class Table : Control {
     }
 
     public int gridOriginX() {
+        if (this.sheetFlag == true) {
+            return this.x() + this.sheetRowHeaderWidth();
+        }
         return this.x() + this.containerPad();
     }
 
     public int gridOriginY() {
-        return this.y() + this.headerHeight() + this.containerPad();
+        return this.y() + this.formulaBarHeight() + this.headerHeight() + this.containerPad();
     }
 
     public int gridOrigin() {
@@ -1894,7 +2869,7 @@ class Table : Control {
     }
 
     public int headerTextY() {
-        return this.y() + this.headerPadV();
+        return this.y() + this.formulaBarHeight() + this.headerPadV();
     }
 
     public int cellTextX(int c) {
@@ -1924,7 +2899,10 @@ class Table : Control {
         if (c >= this.colTotal) {
             return this.x();
         }
-        int cw = this.columnWidth(0);
+        int cw = this.columnWidth(c);
+        if (this.sheetFlag == true) {
+            return this.x() + this.sheetRowHeaderWidth() + (c - this.leftCol) * cw;
+        }
         return this.x() + this.containerPad() + (c - this.leftCol) * cw;
     }
 
@@ -1937,11 +2915,12 @@ class Table : Control {
         }
         int headH = this.headerHeight();
         int rowH = this.rowHeight();
-        return this.y() + headH + this.containerPad() + (r - this.topRow) * rowH;
+        int formH = this.formulaBarHeight();
+        return this.y() + formH + headH + this.containerPad() + (r - this.topRow) * rowH;
     }
 
     public int focusWidth() {
-        return GUI_FOCUS_WIDTH;
+        return FOCUS_WIDTH;
     }
 
     public int focusOffset() {
@@ -1964,6 +2943,9 @@ class Table : Control {
             r = maxTop;
         }
         this.topRow = r;
+        this.syncScrollBar();
+        this.draw();
+        this.markDirty();
     }
 
     public int scrollCol() {
@@ -1974,7 +2956,7 @@ class Table : Control {
         if (c < 0) {
             c = 0;
         }
-        int maxLeft = this.colTotal - 1;
+        int mut maxLeft = this.colTotal - this.visibleCols();
         if (maxLeft < 0) {
             maxLeft = 0;
         }
@@ -1982,6 +2964,9 @@ class Table : Control {
             c = maxLeft;
         }
         this.leftCol = c;
+        this.syncScrollBar();
+        this.draw();
+        this.markDirty();
     }
 
     public int scrollTop() {
@@ -2001,15 +2986,220 @@ class Table : Control {
     }
 
     public int visibleRows() {
-        int fit = (this.height() - this.headerHeight()) / this.rowHeight();
+        int fit = (this.height() - this.formulaBarHeight() - this.headerHeight()) / this.rowHeight();
         if (fit < 1) {
             fit = 1;
         }
         return fit;
     }
 
+    // Visible column count: record shares the full width, sheet shares the
+    // width minus the 34px row header. At least 1 so the horizontal page
+    // never collapses; the horizontal bar stays auto-hidden while all
+    // columns fit.
+    public int visibleCols() {
+        if (this.colTotal <= 0) {
+            return 1;
+        }
+        int cw = this.columnWidth(0);
+        if (cw <= 0) {
+            return 1;
+        }
+        if (this.sheetFlag == true) {
+            int mut avail = this.width() - this.sheetRowHeaderWidth();
+            if (avail < 1) {
+                avail = 1;
+            }
+            int mut fit = avail / cw;
+            if (fit < 1) {
+                fit = 1;
+            }
+            return fit;
+        }
+        int fit2 = this.width() / cw;
+        if (fit2 < 1) {
+            fit2 = 1;
+        }
+        return fit2;
+    }
+
+    // Scroll-bar ownership (see the ownership table in scrollbar.sr):
+    // private vertical plus horizontal bars, member-held and autoHide ON.
+    // syncScrollBar() maps rows onto the vertical bar (range 0..maxTop,
+    // pageStep the visible count, value the top row) and sheet columns onto
+    // the horizontal bar (range 0..colTotal - 1, pageStep visibleCols(),
+    // value the left column), both docked as 14px overlay chrome. Additive
+    // surface only; every verb above keeps its signature.
+    public ScrollBar vScrollBar() {
+        return this.vBar;
+    }
+
+    public ScrollBar hScrollBar() {
+        return this.hBar;
+    }
+
+    public ScrollBar scrollBar() {
+        return this.vBar;
+    }
+
+    public int scrollBarWidth() {
+        return 14;
+    }
+
+    public bool needsScroll() {
+        return this.rowTotal > this.visibleRows();
+    }
+
+    public bool needsHScroll() {
+        return this.colTotal > this.visibleCols();
+    }
+
+    public bool scrollVisible() {
+        if (this.vBar == null) {
+            return false;
+        }
+        return this.vBar.thumbVisible();
+    }
+
+    public bool hScrollVisible() {
+        if (this.hBar == null) {
+            return false;
+        }
+        return this.hBar.thumbVisible();
+    }
+
+    public string scrollPolicy() {
+        return this.scrollRule;
+    }
+
+    public void setScrollPolicy(string p) {
+        if (p == "auto") {
+            this.scrollRule = p;
+            if (this.vBar != null) {
+                this.vBar.setAutoHide(true);
+                this.vBar.setVisible(true);
+            }
+            if (this.hBar != null) {
+                this.hBar.setAutoHide(true);
+                this.hBar.setVisible(true);
+            }
+            this.draw();
+            this.markDirty();
+        }
+        if (p == "always") {
+            this.scrollRule = p;
+            if (this.vBar != null) {
+                this.vBar.setAutoHide(false);
+                this.vBar.setVisible(true);
+            }
+            if (this.hBar != null) {
+                this.hBar.setAutoHide(false);
+                this.hBar.setVisible(true);
+            }
+            this.draw();
+            this.markDirty();
+        }
+        if (p == "never") {
+            this.scrollRule = p;
+            if (this.vBar != null) {
+                this.vBar.setVisible(false);
+            }
+            if (this.hBar != null) {
+                this.hBar.setVisible(false);
+            }
+            this.draw();
+            this.markDirty();
+        }
+    }
+
+    public void showScrollBar() {
+        if (this.vBar != null) {
+            this.vBar.setVisible(true);
+        }
+        if (this.hBar != null) {
+            this.hBar.setVisible(true);
+        }
+        this.draw();
+        this.markDirty();
+    }
+
+    public void hideScrollBar() {
+        if (this.vBar != null) {
+            this.vBar.setVisible(false);
+        }
+        if (this.hBar != null) {
+            this.hBar.setVisible(false);
+        }
+        this.draw();
+        this.markDirty();
+    }
+
+    // Maps the row and sheet-column windows onto the owned bars
+    // (range/page/value above) and docks them as overlay chrome: vertical
+    // on the trailing edge, horizontal on the bottom edge. Rows map as
+    // range 0..maxTop (total minus visible, floored at 0); columns map as
+    // range 0..maxLeft (total minus visible, floored at 0) so the
+    // horizontal bar stays auto-hidden while every column fits. Callers
+    // invoke this after geometry changes (content mutators already do);
+    // null-safe across partial setup (lazily creates the bars) and clamps
+    // stranded offsets.
+    public void syncScrollBar() {
+        if (this.vBar == null) {
+            this.vBar = new ScrollBar("vertical");
+            this.vBar.setAutoHide(true);
+        }
+        if (this.hBar == null) {
+            this.hBar = new ScrollBar("horizontal");
+            this.hBar.setAutoHide(true);
+        }
+        int maxTop = this.rowTotal - this.visibleRows();
+        if (maxTop < 0) {
+            maxTop = 0;
+        }
+        int pos = this.topRow;
+        if (pos < 0) {
+            pos = 0;
+        }
+        if (pos > maxTop) {
+            pos = maxTop;
+        }
+        this.topRow = pos;
+        this.vBar.setRange(0, maxTop);
+        this.vBar.setPageStep(this.visibleRows());
+        this.vBar.setValue(pos);
+        int mut maxLeft = this.colTotal - this.visibleCols();
+        if (maxLeft < 0) {
+            maxLeft = 0;
+        }
+        int side = this.leftCol;
+        if (side < 0) {
+            side = 0;
+        }
+        if (side > maxLeft) {
+            side = maxLeft;
+        }
+        this.leftCol = side;
+        this.hBar.setRange(0, maxLeft);
+        this.hBar.setPageStep(this.visibleCols());
+        this.hBar.setValue(side);
+        int bw = this.scrollBarWidth();
+        int vx = this.x() + this.width() - bw;
+        if (vx < this.x()) {
+            vx = this.x();
+        }
+        this.vBar.setPosition(vx, this.y());
+        this.vBar.setSize(bw, this.height());
+        int bh = this.scrollBarWidth();
+        int hy = this.y() + this.height() - bh;
+        if (hy < this.y()) {
+            hy = this.y();
+        }
+        this.hBar.setPosition(this.x(), hy);
+        this.hBar.setSize(this.width(), bh);
+    }
+
     void draw() {
-        GuiTheme th = currentTheme();
+        Theme th = currentTheme();
         this.bg = th.surface();
         if (this.enabled() == false) {
             this.fg = th.textDim();
@@ -2027,48 +3217,67 @@ class Table : Control {
         this.dim = th.textDim();
     }
 
-    GuiColor drawBg() {
-        return this.bg;
+    Color drawBg() {
+        return this.styleBg(this.bg);
     }
 
-    GuiColor drawFg() {
-        return this.fg;
+    Color drawFg() {
+        return this.styleFg(this.fg);
     }
 
-    GuiColor drawLine() {
-        return this.line;
+    Color drawLine() {
+        return this.styleLine(this.line);
     }
 
-    GuiColor drawHeaderBg() {
+    Color drawHeaderBg() {
         return this.headerBg;
     }
 
-    GuiColor drawHeaderFg() {
+    Color drawHeaderFg() {
         return this.headerFg;
     }
 
-    GuiColor drawGrid() {
+    Color drawGrid() {
         return this.gridLine;
     }
 
-    GuiColor drawHover() {
+    Color drawHover() {
         return this.hoverBg;
     }
 
-    GuiColor drawAccent() {
+    Color drawAccent() {
         return this.selBg;
     }
 
-    GuiColor drawInk() {
+    Color drawInk() {
         return this.selInk;
     }
 
-    GuiColor drawFocus() {
+    Color drawFocus() {
         return this.focus;
     }
 
-    GuiColor drawDim() {
+    Color drawDim() {
         return this.dim;
+    }
+
+    // Formula bar roles (sheet only): the bar itself reads surface-2 like
+    // the header; the name and value boxes read surface like fields. All
+    // resolve from the live theme, never literals.
+    Color drawFormulaBg() {
+        return this.headerBg;
+    }
+
+    Color drawNameBg() {
+        return this.bg;
+    }
+
+    Color drawValueBg() {
+        return this.bg;
+    }
+
+    Color drawFormulaFg() {
+        return this.fg;
     }
 
     int fillOn(int[] staging, int vtx, int fbW, int fbH) {
@@ -2079,47 +3288,24 @@ class Table : Control {
         if (this.colTotal == 0) {
             return vtx;
         }
-        int cw = this.columnWidth(0);
-        int headH = this.headerHeight();
         int rowH = this.rowHeight();
         int fit = this.visibleRows();
         int rend = this.topRow + fit;
         if (rend > this.rowTotal) {
             rend = this.rowTotal;
         }
-        if (this.hovRow >= 0) {
-            if (this.hovRow < this.rowTotal) {
-                if (this.hovCol >= 0) {
-                    if (this.hovCol < this.colTotal) {
-                        if (this.hovRow >= this.topRow) {
-                            if (this.hovRow < rend) {
-                                if (this.hovCol >= this.leftCol) {
-                                    int hslot = this.hovRow - this.topRow;
-                                    int hys = this.y() + headH + this.containerPad() + hslot * rowH;
-                                    int hxs = this.x() + this.containerPad() + (this.hovCol - this.leftCol) * cw;
-                                    vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, hxs - 2, hys - 2, cw - 2, rowH, this.cellRadius());
-                                }
-                            }
-                        }
+        for (int r = this.topRow; r < rend; r++) {
+            for (int c = this.leftCol; c < this.colTotal; c++) {
+                int cw = this.columnWidth(c);
+                int cx = this.cellX(c);
+                int cy = this.cellY(r);
+                if (this.isHovered(r, c) == true) {
+                    if (this.isSelected(r, c) == false) {
+                        vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, cx - 2, cy - 2, cw - 2, rowH, this.cellRadius());
                     }
                 }
-            }
-        }
-        if (this.selRow >= 0) {
-            if (this.selRow < this.rowTotal) {
-                if (this.selCol >= 0) {
-                    if (this.selCol < this.colTotal) {
-                        if (this.selRow >= this.topRow) {
-                            if (this.selRow < rend) {
-                                if (this.selCol >= this.leftCol) {
-                                    int sslot = this.selRow - this.topRow;
-                                    int sys = this.y() + headH + this.containerPad() + sslot * rowH;
-                                    int sxs = this.x() + this.containerPad() + (this.selCol - this.leftCol) * cw;
-                                    vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, sxs - 2, sys - 2, cw - 2, rowH, this.cellRadius());
-                                }
-                            }
-                        }
-                    }
+                if (this.isSelected(r, c) == true) {
+                    vtx = drawRoundRectFill(staging, vtx, staging.length, fbW, fbH, cx - 2, cy - 2, cw - 2, rowH, this.cellRadius());
                 }
             }
         }
@@ -2157,17 +3343,21 @@ class Table : Control {
         if (this.colTotal == 0) {
             return vtx;
         }
-        int cw = this.columnWidth(0);
         int headH = this.headerHeight();
         int rowH = this.rowHeight();
+        int formH = this.formulaBarHeight();
         for (int c = this.leftCol; c < this.colTotal; c++) {
             string head = this.colNames[c];
-            int slot = c - this.leftCol;
-            int cx = bx + this.containerPad() + slot * cw;
             // NOTEXT: vtx = drawText(staging, vtx, head, this.headerTextX(c), this.headerTextY(), 2, fbW, fbH, cap);
         }
+        if (formH > 0) {
+            double fx0 = bx;
+            double fy0 = by + formH;
+            double fx1 = bx + bw;
+            vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, fx0, fy0, fx1, fy0);
+        }
         double lx0 = bx;
-        double ly0 = by + headH;
+        double ly0 = by + formH + headH;
         double lx1 = bx + bw;
         vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, lx0, ly0, lx1, ly0);
         int fit = this.visibleRows();
@@ -2176,37 +3366,26 @@ class Table : Control {
             rend = this.rowTotal;
         }
         for (int r = this.topRow; r < rend; r++) {
-            int rslot = r - this.topRow;
-            int ry = by + headH + this.containerPad() + rslot * rowH;
+            int ry = this.cellY(r);
             double gx0 = bx;
             double gy0 = ry + rowH;
             double gx1 = bx + bw;
             vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, gx0, gy0, gx1, gy0);
             for (int c = this.leftCol; c < this.colTotal; c++) {
-                int cslot = c - this.leftCol;
-                int cx = bx + this.containerPad() + cslot * cw;
-                double vx0 = bx + cslot * cw;
-                if (cslot > 0) {
-                    double vy0 = by + headH;
+                int cw = this.columnWidth(c);
+                int cx = this.cellX(c);
+                if (this.sheetFlag == true) {
+                    double vx0 = cx;
+                    double vy0 = by + formH + headH;
                     double vy1 = ry + rowH;
                     vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, vx0, vy0, vx0, vy1);
                 }
                 string cell = this.grid[r * this.gridStride + c];
-                if (r == this.selRow) {
-                    if (c == this.selCol) {
+                if (this.isSelected(r, c) == true) {
+                    vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, cx - 2, ry - 2, cw - 2, rowH, this.cellRadius());
+                } else {
+                    if (this.isHovered(r, c) == true) {
                         vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, cx - 2, ry - 2, cw - 2, rowH, this.cellRadius());
-                    }
-                }
-                if (r == this.hovRow) {
-                    if (c == this.hovCol) {
-                        if (r == this.selRow) {
-                            if (c == this.selCol) {
-                            } else {
-                                vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, cx - 2, ry - 2, cw - 2, rowH, this.cellRadius());
-                            }
-                        } else {
-                            vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, cx - 2, ry - 2, cw - 2, rowH, this.cellRadius());
-                        }
                     }
                 }
                 // NOTEXT: vtx = drawText(staging, vtx, cell, this.cellTextX(c), this.cellTextY(r), 2, fbW, fbH, cap);
@@ -2221,10 +3400,10 @@ class Table : Control {
                                 if (this.focusRow >= this.topRow) {
                                     if (this.focusRow < rend) {
                                         if (this.focusCol >= this.leftCol) {
-                                            int fslot = this.focusRow - this.topRow;
-                                            int fy = by + headH + this.containerPad() + fslot * rowH;
-                                            int fx = bx + this.containerPad() + (this.focusCol - this.leftCol) * cw;
-                                            vtx = this.cornerSeg(staging, vtx, cap, fbW, fbH, fx - 2, fy - 2, cw - 2, rowH, this.cellRadius());
+                                            int fy = this.cellY(this.focusRow);
+                                            int fx = this.cellX(this.focusCol);
+                                            int fw = this.columnWidth(this.focusCol);
+                                            vtx = this.cornerSeg(staging, vtx, cap, fbW, fbH, fx - 2, fy - 2, fw - 2, rowH, this.cellRadius());
                                         }
                                     }
                                 }
@@ -2252,13 +3431,26 @@ class Table : Control {
         this.focusRow = -1;
         this.focusCol = -1;
         this.focusFlag = false;
+        this.sheetFlag = false;
         this.selectHandler = (void () { });
         this.hasSelect = false;
+        this.scrollRule = "auto";
+        if (this.vBar != null) {
+            this.vBar.destroy();
+            this.vBar.setAutoHide(true);
+            this.vBar.setVisible(true);
+        }
+        if (this.hBar != null) {
+            this.hBar.destroy();
+            this.hBar.setAutoHide(true);
+            this.hBar.setVisible(true);
+        }
+        this.syncScrollBar();
         this.draw();
     }
 
-    public GuiColor fillColor() {
-        GuiTheme look = currentTheme();
+    public Color fillColor() {
+        Theme look = currentTheme();
         return look.surface();
     }
 }

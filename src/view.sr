@@ -1,20 +1,312 @@
 mod export gui;
 
-// view.sr -- GuiView: a swappable screen (control tree) inside a window.
+// view.sr -- View: a swappable screen (control tree) inside a window.
 //
 // A view IS a Control (geometry plus children through super), so widget
 // agents attach widgets with plain view.add(w). show() and hide() only
 // flip visibility read through visible(); the active-view swap itself is
-// GuiWindow.showView(). A view owns its control tree and never owns a
+// Window.showView(). A view owns its control tree and never owns a
 // surface: rendering stays in the vulkan.qs frame pump. This file declares
 // NO free functions and NO natives.
+//
+// Scroll bars (see the ownership table in scrollbar.sr): View owns one
+// private vertical ScrollBar for child overflow. The bar is member-held,
+// never auto-added to the Control tree (so childCount() keeps counting
+// caller content and contentBottom() below never sees its own chrome), and
+// starts autoHide ON through syncScrollBar(). The scroll window maps as
+// range 0..overflowHeight() (child overflow pixels, floored at 0), pageStep
+// the view height, singleStep the wheel/keyboard line step (32px, one
+// ListView row), value the scrollPos pixel offset, docked as 14px overlay
+// chrome on the trailing edge. Accessors vScrollBar()/scrollBar(),
+// overflow needsScroll(), visibility scrollVisible(), policy
+// scrollPolicy()/setScrollPolicy() and showScrollBar()/hideScrollBar() are
+// additive: show()/hide() keep their signatures and SPEC S6 stays
+// untouched. Callers invoke syncScrollBar() after add()/remove() or after
+// resizing; paint offsets view children by -scrollTop through the stage
+// scroll bias and culls them to the view rect through the stage view clip,
+// while the owned bar emits fixed (chrome stays put).
 
-class GuiView : Control {
-    construct(int x, int y, int w, int h) {
-        super(x, y, w, h);
+class View : Control {
+    private ScrollBar vBar;
+    private string scrollRule;
+    private int scrollPos;
+    private int scrollGoal;
+    private bool scrollGliding;
+    private int scrollInsetTop;
+
+    construct(int x, int y, int width, int height) {
+        super(x, y, width, height);
+        this.scrollRule = "auto";
+        this.scrollPos = 0;
+        this.scrollGoal = 0;
+        this.scrollGliding = false;
+        this.scrollInsetTop = 0;
+        this.vBar = new ScrollBar("vertical");
+        this.vBar.setAutoHide(true);
+        this.setControlKind(kindView);
+        this.syncScrollBar();
     }
 
     public void show() { this.setVisible(true); }
 
     public void hide() { this.setVisible(false); }
+
+    // ---- DOM mutation entry points (have / not-have in one place) ----
+    // append() adds a child and re-maps the owned scroll bar over the new
+    // overflow window in the same step, so callers never add() without
+    // re-syncing. remove() overrides Control.remove() and re-syncs the same
+    // way (it reuses detach(), so the filter lives in exactly one place).
+    // Both mark the tree dirty for the frame owner. Raw add() keeps its
+    // inherited Control behavior (plus dirty); prefer these two here.
+    public void append(Control child) {
+        if (child == null) { return; }
+        this.add(child);
+        this.syncScrollBar();
+        this.markDirty();
+    }
+
+    public void remove(Control child) {
+        if (child == null) { return; }
+        this.detach(child);
+        this.syncScrollBar();
+        this.markDirty();
+    }
+
+    public ScrollBar vScrollBar() {
+        return this.vBar;
+    }
+
+    public ScrollBar scrollBar() {
+        return this.vBar;
+    }
+
+    public int scrollBarWidth() {
+        return 14;
+    }
+
+    // Deepest child bottom edge (y + height); the view top when childless.
+    // The owned bar is a member, never a tree child, so it never feeds this.
+    public int contentBottom() {
+        int base = this.y();
+        int n = this.childCount();
+        for (int i = 0; i < n; i++) {
+            Control child = this.childAt(i);
+            if (child != null) {
+                int edge = child.y() + child.height();
+                if (edge > base) {
+                    base = edge;
+                }
+            }
+        }
+        return base;
+    }
+
+    // Child overflow pixels past the view bottom edge, floored at 0.
+    public int overflowHeight() {
+        int over = this.contentBottom() - (this.y() + this.height());
+        if (over < 0) {
+            over = 0;
+        }
+        return over;
+    }
+
+    public bool needsScroll() {
+        return this.overflowHeight() > 0;
+    }
+
+    public bool scrollVisible() {
+        if (this.vBar == null) {
+            return false;
+        }
+        return this.vBar.thumbVisible();
+    }
+
+    public string scrollPolicy() {
+        return this.scrollRule;
+    }
+
+    public void setScrollPolicy(string p) {
+        if (p == "auto") {
+            this.scrollRule = p;
+            if (this.vBar != null) {
+                this.vBar.setAutoHide(true);
+                this.vBar.setVisible(true);
+            }
+        }
+        if (p == "always") {
+            this.scrollRule = p;
+            if (this.vBar != null) {
+                this.vBar.setAutoHide(false);
+                this.vBar.setVisible(true);
+            }
+        }
+        if (p == "never") {
+            this.scrollRule = p;
+            if (this.vBar != null) {
+                this.vBar.setVisible(false);
+            }
+        }
+    }
+
+    public void showScrollBar() {
+        if (this.vBar == null) {
+            return;
+        }
+        this.vBar.setVisible(true);
+    }
+
+    public void hideScrollBar() {
+        if (this.vBar == null) {
+            return;
+        }
+        this.vBar.setVisible(false);
+    }
+
+    // Pixel scroll offset into the overflow. The stage scroll bias
+    // offsets view children by -scrollPos while the owned bar stays fixed;
+    // the stage view clip culls scrolled children to the view rect.
+    public int scrollTop() {
+        return this.scrollPos;
+    }
+
+    public void setScrollTop(int v) {
+        int maxTop = this.overflowHeight();
+        if (v < 0) {
+            v = 0;
+        }
+        if (v > maxTop) {
+            v = maxTop;
+        }
+        this.scrollPos = v;
+        this.scrollGoal = v;
+        this.scrollGliding = false;
+        this.syncScrollBar();
+        this.markDirty();
+    }
+
+    // Eased scroll: moves the glide goal by deltaPixels (clamped) and lets
+    // stepScrollGlide() walk scrollTop toward it once per frame. Chained
+    // calls stack onto the pending goal, so fast wheel spins never lose
+    // distance. Any direct setScrollTop (bar drag, keys) cancels the glide.
+    public void glideScrollBy(int deltaPixels) {
+        int base = this.scrollPos;
+        if (this.scrollGliding) {
+            base = this.scrollGoal;
+        }
+        int goal = this.clampScroll(base + deltaPixels);
+        if (goal == this.scrollPos) {
+            this.setScrollTop(goal);
+            return;
+        }
+        this.scrollGoal = goal;
+        this.scrollGliding = true;
+    }
+
+    // Immediate pixel scroll that keeps a pending glide intact: the glide
+    // goal shifts by the same amount, so precise (touchpad) deltas mixed
+    // with notch glides never jump or drop distance.
+    public void scrollByPixels(int deltaPixels) {
+        bool wasGliding = this.scrollGliding;
+        int goal = this.clampScroll(this.scrollGoal + deltaPixels);
+        this.setScrollTop(this.scrollPos + deltaPixels);
+        if (wasGliding) {
+            if (goal != this.scrollPos) {
+                this.scrollGoal = goal;
+                this.scrollGliding = true;
+            }
+        }
+    }
+
+    public bool scrollGlideActive() {
+        return this.scrollGliding;
+    }
+
+    public void setScrollInsetTop(int v) {
+        if (v < 0) { v = 0; }
+        this.scrollInsetTop = v;
+        this.syncScrollBar();
+        this.markDirty();
+    }
+
+    public int scrollInsetTop() {
+        return this.scrollInsetTop;
+    }
+
+    // One glide frame: a third of the remaining gap, snapping the last
+    // couple of pixels, so a 32px notch settles in about eight frames. Ends
+    // the glide once the goal is reached or clamping stops all movement.
+    public bool stepScrollGlide() {
+        if (this.scrollGliding == false) {
+            return false;
+        }
+        int goal = this.scrollGoal;
+        int before = this.scrollPos;
+        int gap = goal - before;
+        int move = gap / 3;
+        if (move == 0) {
+            move = gap;
+        }
+        this.setScrollTop(before + move);
+        if (this.scrollPos != goal) {
+            if (this.scrollPos != before) {
+                this.scrollGoal = goal;
+                this.scrollGliding = true;
+            }
+        }
+        return true;
+    }
+
+    int clampScroll(int v) {
+        int maxTop = this.overflowHeight();
+        if (v > maxTop) {
+            v = maxTop;
+        }
+        if (v < 0) {
+            v = 0;
+        }
+        return v;
+    }
+
+    // Maps the overflow window onto the owned bar (range/page/value above)
+    // and docks it as trailing-edge overlay chrome. Null-safe across
+    // partial setup (lazily creates the bar); clamps a stranded offset.
+    // The singleStep line step (32px, one ListView row) drives wheel and
+    // keyboard deltas through the pump; thumb math then reads as the
+    public void syncScrollBar() {
+        if (this.vBar == null) {
+            this.vBar = new ScrollBar("vertical");
+        }
+        int over = this.overflowHeight();
+        int pos = this.scrollPos;
+        if (pos < 0) {
+            pos = 0;
+        }
+        if (pos > over) {
+            pos = over;
+        }
+        this.scrollPos = pos;
+        this.vBar.setRange(0, over);
+        int inset = this.scrollInsetTop;
+        this.vBar.setPageStep(this.height() - inset);
+        this.vBar.setSingleStep(32);
+        this.vBar.setValue(pos);
+        int bw = this.scrollBarWidth();
+        int bx = this.x() + this.width() - bw;
+        if (bx < this.x()) {
+            bx = this.x();
+        }
+        this.vBar.setPosition(bx, this.y() + inset);
+        this.vBar.setSize(bw, this.height() - inset);
+    }
+
+    public void destroy() {
+        this.scrollPos = 0;
+        this.scrollRule = "auto";
+        if (this.vBar != null) {
+            this.vBar.destroy();
+            this.vBar.setAutoHide(true);
+            this.vBar.setVisible(true);
+        }
+        this.syncScrollBar();
+    }
 }

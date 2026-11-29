@@ -1,6 +1,6 @@
 mod export gui;
 
-// font.sr -- GuiFont look data: typeface run descriptor.
+// font.sr -- Font look data: typeface run descriptor.
 //
 // A font names a family at a pixel size with bold/italic style flags.
 // Glyph discovery, parsing, and raster come from vulkan.qs; this class
@@ -12,13 +12,13 @@ mod export gui;
 // is banned here). "System" resolves through the vulkan.qs system-font
 // discovery at draw time (DejaVu on Linux). Body, secondary, and title
 // pixel sizes live with the other look metrics in theme.sr
-// (GUI_FONT_SIZE, GUI_FONT_SMALL, GUI_FONT_TITLE). This file stays
+// (FONT_SIZE, FONT_SMALL, FONT_TITLE). This file stays
 // self-contained (no cross-file reads) so it compiles standalone.
 
 // Default typeface family for runs that name no family of their own.
-string GUI_FONT_FAMILY = "System";
+string FONT_FAMILY = "System";
 
-class GuiFont {
+class Font {
     private string ffamily;
     private int fsize;
     private bool fbold;
@@ -48,5 +48,5 @@ class GuiFont {
 // The default run family, read by draw sites that name no family of
 // their own. Function form follows the TITLE_ALIGN_*() constant style.
 public string defaultFontFamily() {
-    return GUI_FONT_FAMILY;
+    return FONT_FAMILY;
 }

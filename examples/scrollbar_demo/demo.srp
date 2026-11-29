@@ -1,0 +1,26 @@
+{
+    name: "scrollbar_demo",
+    version: "0.2.0",
+    description: "High-level consumer: scrollable ListView, TextArea and Table",
+    author: "Silver",
+    copyright: "Copyright 2026 Silver",
+    entry: "demo.sr",
+    sources: [
+        "demo.sr"
+    ],
+    output: "../../build/scrollbar_demo.exe",
+    imports: [
+        "../../../vulkan-silver/build/vulkan.qs",
+        "../../../ecss/build/ecss.qs",
+        "../../build/gui.qs"
+    ],
+    nativeModules: [
+        { module: "vulkan1", windows: "vulkan-1.dll", linux: "libvulkan.so.1" },
+        { module: "x11", windows: "libX11.dll", linux: "libX11.so.6" },
+        { module: "w32u", windows: "user32.dll" },
+        { module: "w32m", windows: "imm32.dll" },
+        { module: "w32k", windows: "kernel32.dll" },
+        { module: "w32c", windows: "msvcrt.dll" },
+        { module: "ntdll", windows: "ntdll.dll" }
+    ]
+}

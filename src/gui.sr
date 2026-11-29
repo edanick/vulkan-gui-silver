@@ -16,40 +16,70 @@ mod export gui;
 // cross-module calls resolve by bare name plus arity. Rule: every
 // top-level free-function name MUST stay globally unique across all
 // modules. Method names are exempt (receiver-typed dispatch). Internal
-// helpers use the gui-prefixed convention (guiColorHexByte and friends);
-// future modules MUST keep that convention and audit before each release.
+// helpers use plain generic bare names (colorHexByte and friends);
+// future modules MUST keep names globally unique and audit before each release.
 // Region markers are FORBIDDEN in all src files: bundle sources lex raw
 // and never preprocess, so one marker breaks every consumer build.
 // OS differences live in per-OS DATA constants picked by the caller;
 // there is no OS-name branching anywhere in this library.
 //
 // Look-layer index (CORE LOOK foundation, landed):
-//   color.sr  (GuiColor plus rgb()/rgba() helpers)
-//   font.sr   (GuiFont)
-//   theme.sr  (GuiTheme plus themeDark()/themeLight()/detectSystemTheme()
-//              plus setTheme()/currentTheme() plus GUI_* look metrics)
+//   color.sr  (Color plus rgb()/rgba() helpers)
+//   font.sr   (Font)
+//   theme.sr  (Theme plus themeDark()/themeLight()/detectSystemTheme()
+//              plus setTheme()/currentTheme() plus CORNER_RADIUS/PADDING/BORDER_WIDTH/FOCUS_WIDTH/FONT_SIZE look metrics)
 // Widget layers (one file per area, each class custom-drawn every frame
 // through vulkan.qs draw calls only):
 //   control.sr           (Control base: rect, visible, enabled, tree)
-//   app.sr               (GuiApp event loop plus frame pump)
-//   view.sr              (GuiView screen tree, swappable at runtime)
-//   window.sr            (GuiWindow handle plus chrome plus active view)
+//   app.sr               (App event loop plus frame pump)
+//   view.sr              (View screen tree, swappable at runtime)
+//   window.sr            (Window handle plus chrome plus active view)
 //   titlebar.sr          (TitleBar plus TITLE_ALIGN_* constants)
 //   box.sr               (Box plus HorizontalLine)
-//   button.sr            (GuiButton)
+//   button.sr            (Button)
 //   label.sr             (Label, plain plus link)
 //   textinput.sr         (TextBox plus TextArea)
 //   toggle.sr            (CheckBox plus RadioButton plus ToggleSwitch)
 //   list.sr              (ListView plus CheckListView plus TreeView plus Table)
-//   tab.sr               (TabControl plus TabView page host)
+//   tab.sr               (TabControl plus TabView page host plus
+//                         SegmentedStrip toolbar switcher)
 //   dropdown_menu.sr     (DropDownMenu bar: File, Edit, and friends)
 //   dropdown_selector.sr (DropDownSelector: read-only press-to-pick field)
 //   picker.sr            (ColorPicker plus DateTimePicker)
 //   slider.sr            (Slider single/dual plus ProgressBar)
+//   scrollbar.sr         (ScrollBar vertical/horizontal plus auto-hide;
+//                         opt-in ownership only -- see the ownership table
+//                         in scrollbar.sr)
 //   popup.sr             (Popup modal/toast plus Tooltip)
 //   canvas.sr            (Canvas custom vulkan.qs draws)
-//   image.sr             (GuiImageView plus SVGView flat subset)
+//   image.sr             (Image plus SVGView flat subset)
 //   clipboard.sr         (ClipboardCopyControl one-shot copy)
+//   palette.sr           (theme look-data bridge: 15 roles over the live
+//                         theme, border rule, shadow/radii metrics, color
+//                         packing)
+//   stage.sr             (retained staging plus *Col/atlas/shadow emitters
+//                         through the vulkan.qs API, plus the retained->
+//                         staged render step: per-frame scene walk over the
+//                         active view tree)
+//   host.sr              (GuiHost: the single DOM frame owner holding
+//                         render plus have/not-have mutation logic and
+//                         pointer/key input pump helpers)
+//   styling.sr           (ecss bridge: applyStyleSheet/styleWindow for any
+//                         control tree -- selectors, cascade, layout flow,
+//                         colour overrides, content properties)
+//   eml.sr               (EML markup parser: EmlNode/EmlDocument,
+//                         parseEml/loadEml)
+//   ui.sr                (Ui: eml document -> live window; factory,
+//                         attributes, pages, handler bindings, menu routes,
+//                         typed finders, loadUi/loadUiText)
+//   extension.sr         (ControlExtension: kind-range hooks that let a
+//                         sibling library's Control subclasses paint,
+//                         take pointer input, lay out their parts and
+//                         join EML -- plus setBaseStyles/pinTheme)
+//
+// Dependency: styling.sr, eml.sr, ui.sr and Control's style identity use
+// ecss.qs (../ecss), so gui.srp imports it and every consumer lists
+// ../ecss/build/ecss.qs next to vulkan.qs. EML reference: EML.md.
 //
 // Look, theme, and event rules (from SPEC S7): same pixels everywhere,
 // rounded by default, every control reads the current theme instead of

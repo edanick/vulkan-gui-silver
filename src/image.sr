@@ -1,6 +1,6 @@
 mod export gui;
 
-// image.sr -- GuiImageView (raster path holder) + SVGView (flat path/shape
+// image.sr -- Image (raster path holder) + SVGView (flat path/shape
 // subset only: rect/circle/line/path/text counts parsed from caller-supplied
 // source; no filters, no animation, no scripting, no external refs).
 //
@@ -9,42 +9,56 @@ mod export gui;
 // the vulkan.qs texture path.
 //
 // Opaque Mac gallery (example/styles.css lines 571-583 .imgview plus
-// .svgview; example/index.html lines 369-381 media card): GuiImageView is
-// a frame plus banner art approximating the gallery gradient plus a path
-// label. Gallery metrics: banner height 110px (.imgview height), split
-// 55/45 (accent-hi 0 percent plus accent 55 percent plus surface-2 55
-// percent plus surface-2 100 percent), label bottom-left 12px
-// (GUI_FONT_SMALL) with pad 8 vertical plus 10 horizontal (.imgview
-// padding 8px 10px). No gradient emitter exists in vulkan.qs, so the
-// banner is two solid blocks: accent-hi across the top 55 percent
-// (splitRatio) plus surface-2 across the bottom 45 percent. The label
-// sits bottom-left in accent-ink at labelX/labelY. Fit insets one border
-// pixel so the outline stays visible while fill covers the full frame;
-// both modes flow through imageRectX/Y/W/H so the compositor uploads real
-// pixels via the texture path using those fitted bounds (textured quad
-// vs flat subset per SPEC S6, no filters or animation per S7).
+// .svgview; example/index.html lines 369-381 media card): Image is
+// a frame plus banner art approximating the gallery gradient plus an
+// in-banner caption (Step 14: caption() carried on the control itself,
+// never a separate Label child). Gallery metrics: banner height 110px
+// (.imgview height), exact 55/45 split (accent-hi 0 percent plus accent
+// 55 percent plus surface-2 55 percent plus surface-2 100 percent),
+// caption bottom-left 12px (FONT_SMALL) with pad 8 vertical plus 10
+// horizontal (.imgview padding 8px 10px). No gradient emitter exists in
+// vulkan.qs, so the banner is two solid blocks: accent-hi across the top
+// exactly 55 percent (splitRatio, bannerTopH derives from it) plus
+// surface-2 across the bottom 45 percent. The caption sits bottom-left
+// in accent-ink at labelX/labelY -- on the surface-2 band, so it reads
+// very low contrast; that is what the reference shows, keep it. Fit
+// insets one border pixel so the outline stays visible while fill covers
+// the full frame; both modes flow through imageRectX/Y/W/H so the
+// compositor uploads real pixels via the texture path using those fitted
+// bounds (textured quad vs flat subset per SPEC S6, no filters or
+// animation per S7).
 // Metric helpers expose every gallery number by name (bannerHeight,
-// galleryHeight, minHeight, defaultHeight for 110; splitRatio,
+// defaultHeight, minHeight, defaultHeight for 110; splitRatio,
 // splitPercent, splitTop for 55; labelPadX/labelPadH for 10,
 // labelPadY/labelPadV/labelPad for 8, labelTextSize/textSize/labelSize
 // for 12); bannerTopH() derives from splitRatio() and labelX()/labelY()
 // derive from labelPadX()/labelPadY()/labelTextSize() so callers and the
 // pump agree. SVGView is a frame plus flat shapes drawn from the source
-// counts: an accent rounded rect where rects hold, an ok-green circle
-// where circles hold, a warn triangle where paths hold (three outline
-// edges via a small method emitter, no fill emitter for triangles), plus
-// a text label carrying summary() (src path while doc stays empty).
-// Gallery metrics: SVG square 110px (.svgview height 110, square by
-// gallerySize/svgSize/minSize), rect 52x52 r10 (x10 y14 per viewBox
-// 0 0 200 80), circle r26 (cx105 cy40), triangle M150 62 L175 18 L200 62
-// Z; shape helpers (shapeRectX/Y/W/H/R, shapeCircleCX/CY/R,
-// shapeTriX0/Y0/X1/Y1/X2/Y2) carry the viewBox numbers and svgRect/
-// svgCircle/svgTri geometry derives from them. Counts,
-// hasUnsupported(), and summary() stay unchanged.
+// counts: a literal-sample rounded rect where rects hold, a literal-sample
+// circle where circles hold, a literal-sample triangle where paths hold
+// (three outline edges via a small method emitter, no fill emitter for
+// triangles), plus a text label carrying summary() (src path while doc
+// stays empty). Gallery metrics (Step 14): SVGView 272 wide (defaultWidth)
+// by 110 tall, r0 square by construction, surface-2 fill; the three shapes
+// draw at fixed scale 1.35 (svgScaleNum/svgScaleDen) from the 200x80 design
+// space with a 1px frame inset (svgFrameInset) and no other offset -- ints
+// truncate, so reference fractions land within 1px (rect 871/2144 70x70
+// r13, circle c999/2180 r35, tri 1060/2209 1094/2150 1128/2209). Shape
+// helpers (shapeRectX/Y/W/H/R, shapeCircleCX/CY/R, shapeTriX0/Y0/X1/Y1/X2/
+// Y2) carry the viewBox numbers (rect 52x52 r10 at 10,14; circle r26 at
+// 105,40; triangle M150 62 L175 18 L200 62 Z) and svgRect/svgCircle/svgTri
+// geometry derives from them through the fixed scale. The three fills are
+// FIXED sample literals per GALLERY_SPEC Card 13 (rect #0A6CD6, circle
+// #2BB84D, tri #F0B429, unchanged in dark -- like the palette.sr
+// swatches, data just like theme.sr palettes): sampleRect()/sampleCircle()/
+// sampleTri() return the cached lits (textDim while disabled, so the dim
+// treatment is kept with no per-frame news). Counts, hasUnsupported(), and
+// summary() stay unchanged; filters/animation/script/refs are parsed only
+// to report hasUnsupported() and never render.
 // Disabled dims art plus label through textDim while the frame outline stays;
 // no events exist on either class (S6 lists none).
 //
-// Depends ONLY on SPEC S6 foundations (Control, GuiColor, GuiTheme,
+// Depends ONLY on SPEC S6 foundations (Control, Color, Theme,
 // currentTheme()) plus the vulkan.qs API (drawRoundRectStroke,
 // drawRoundRectFill, drawLineSeg, drawText). No sibling imports. No #on
 // regions, no os.name(), no vk* grants, no new natives.
@@ -53,7 +67,7 @@ mod export gui;
 // triangle edge emitter.
 //
 // Draw protocol (same as box.sr plus button.sr plus canvas.sr): draw()
-// resolves the current theme into cached GuiColor roles (never hardcoded
+// resolves the current theme into cached Color roles (never hardcoded
 // channel values); paintOn() appends outline plus stroke-text verts clamped
 // to staging.length and skipped while hidden; fillOn() appends
 // triangle-list body verts; pushSeg() plus strokeRect() are thin method
@@ -75,27 +89,42 @@ int svgCountTag(string src, string tag) {
     return parts.length - 1;
 }
 
-class GuiImageView : Control {
+class Image : Control {
     string src;
+    string cap;
     int fitMode;
-    GuiColor bg;
-    GuiColor line;
-    GuiColor bannerHi;
-    GuiColor bannerLo;
-    GuiColor ink;
+    Color bg;
+    Color line;
+    Color bannerHi;
+    Color bannerLo;
+    Color ink;
     construct(string path) {
         super(0, 0, 64, 64);
         this.setPosition(0, 0);
         this.setSize(64, 64);
         this.src = path;
+        this.cap = path + " — textured quad";
+        if (path == "") {
+            this.cap = "";
+        }
         this.fitMode = 0;
+        this.setControlKind(kindImage);
         this.draw();
     }
     string path() {
         return this.src;
     }
+    string caption() {
+        return this.cap;
+    }
     void setPath(string p) {
         this.src = p;
+        this.cap = p + " — textured quad";
+        if (p == "") {
+            this.cap = "";
+        }
+        this.draw();
+        this.markDirty();
     }
     bool ready() {
         if (this.src == "") {
@@ -116,6 +145,8 @@ class GuiImageView : Control {
                 this.fitMode = 0;
             }
         }
+        this.draw();
+        this.markDirty();
     }
     int imageRectX() {
         if (this.fitMode == 1) {
@@ -192,7 +223,7 @@ class GuiImageView : Control {
     int bannerHeight() {
         return 110;
     }
-    int galleryHeight() {
+    int preferredHeight() {
         return 110;
     }
     int minHeight() {
@@ -226,16 +257,16 @@ class GuiImageView : Control {
         return 8;
     }
     int labelTextSize() {
-        return GUI_FONT_SMALL;
+        return FONT_SMALL;
     }
     int textSize() {
-        return GUI_FONT_SMALL;
+        return FONT_SMALL;
     }
     int labelSize() {
-        return GUI_FONT_SMALL;
+        return FONT_SMALL;
     }
     void draw() {
-        GuiTheme th = currentTheme();
+        Theme th = currentTheme();
         this.bg = th.surface2();
         this.line = th.border();
         this.bannerLo = th.surface2();
@@ -247,22 +278,22 @@ class GuiImageView : Control {
             this.ink = th.accentInk();
         }
     }
-    GuiColor drawBg() {
-        return this.bg;
+    Color drawBg() {
+        return this.styleBg(this.bg);
     }
-    GuiColor drawFg() {
-        return this.bg;
+    Color drawFg() {
+        return this.styleFg(this.bg);
     }
-    GuiColor drawLine() {
-        return this.line;
+    Color drawLine() {
+        return this.styleLine(this.line);
     }
-    GuiColor drawBannerHi() {
+    Color drawBannerHi() {
         return this.bannerHi;
     }
-    GuiColor drawBannerLo() {
+    Color drawBannerLo() {
         return this.bannerLo;
     }
-    GuiColor drawInk() {
+    Color drawInk() {
         return this.ink;
     }
 
@@ -346,6 +377,7 @@ class GuiImageView : Control {
     }
     void destroy() {
         this.src = "";
+        this.cap = "";
         this.fitMode = 0;
         this.draw();
     }
@@ -359,12 +391,15 @@ class SVGView : Control {
     int lines;
     int paths;
     int texts;
-    GuiColor bg;
-    GuiColor line;
-    GuiColor accentC;
-    GuiColor okC;
-    GuiColor warnC;
-    GuiColor labelC;
+    Color bg;
+    Color line;
+    Color accentC;
+    Color okC;
+    Color warnC;
+    Color labelC;
+    Color litRect;
+    Color litCircle;
+    Color litTri;
     construct(string path) {
         super(0, 0, 64, 64);
         this.setPosition(0, 0);
@@ -379,6 +414,10 @@ class SVGView : Control {
         this.lines = 0;
         this.paths = 0;
         this.texts = 0;
+        this.litRect = new Color(10, 108, 214, 255);
+        this.litCircle = new Color(43, 184, 77, 255);
+        this.litTri = new Color(240, 180, 41, 255);
+        this.setControlKind(kindSVGView);
         this.draw();
     }
     string path() {
@@ -386,6 +425,8 @@ class SVGView : Control {
     }
     void setPath(string p) {
         this.src = p;
+        this.draw();
+        this.markDirty();
     }
     string source() {
         return this.doc;
@@ -397,6 +438,8 @@ class SVGView : Control {
         this.lines = svgCountTag(s, "<line");
         this.paths = svgCountTag(s, "<path");
         this.texts = svgCountTag(s, "<text");
+        this.draw();
+        this.markDirty();
     }
     int rectCount() {
         return this.rects;
@@ -444,47 +487,40 @@ class SVGView : Control {
         return s;
     }
     int svgRectX() {
-        return this.x() + this.width() * this.shapeRectX() / 200;
+        return this.x() + this.svgFrameInset() + this.shapeRectX() * this.svgScaleNum() / this.svgScaleDen();
     }
     int svgRectY() {
-        return this.y() + this.height() * this.shapeRectY() / 80;
+        return this.y() + this.svgFrameInset() + this.shapeRectY() * this.svgScaleNum() / this.svgScaleDen();
     }
     int svgRectW() {
-        int w = this.width() * this.shapeRectW() / 200;
+        int w = this.shapeRectW() * this.svgScaleNum() / this.svgScaleDen();
         if (w < 0) {
             return 0;
         }
         return w;
     }
     int svgRectH() {
-        int h = this.height() * this.shapeRectH() / 80;
+        int h = this.shapeRectH() * this.svgScaleNum() / this.svgScaleDen();
         if (h < 0) {
             return 0;
         }
         return h;
     }
     int svgRectR() {
-        return this.shapeRectR();
+        return this.shapeRectR() * this.svgScaleNum() / this.svgScaleDen();
     }
     int svgCircleCX() {
-        return this.x() + this.width() * this.shapeCircleCX() / 200;
+        return this.x() + this.svgFrameInset() + this.shapeCircleCX() * this.svgScaleNum() / this.svgScaleDen();
     }
     int svgCircleCY() {
-        return this.y() + this.height() * this.shapeCircleCY() / 80;
+        return this.y() + this.svgFrameInset() + this.shapeCircleCY() * this.svgScaleNum() / this.svgScaleDen();
     }
     int svgCircleR() {
-        int rw = this.width() * this.shapeCircleR() / 200;
-        int rh = this.height() * this.shapeCircleR() / 80;
-        if (rw < 0) {
+        int r = this.shapeCircleR() * this.svgScaleNum() / this.svgScaleDen();
+        if (r < 0) {
             return 0;
         }
-        if (rh < 0) {
-            return 0;
-        }
-        if (rw < rh) {
-            return rw;
-        }
-        return rh;
+        return r;
     }
     int svgCircleX() {
         return this.svgCircleCX() - this.svgCircleR();
@@ -496,22 +532,22 @@ class SVGView : Control {
         return this.svgCircleR() * 2;
     }
     int svgTriX0() {
-        return this.x() + this.width() * this.shapeTriX0() / 200;
+        return this.x() + this.svgFrameInset() + this.shapeTriX0() * this.svgScaleNum() / this.svgScaleDen();
     }
     int svgTriY0() {
-        return this.y() + this.height() * this.shapeTriY0() / 80;
+        return this.y() + this.svgFrameInset() + this.shapeTriY0() * this.svgScaleNum() / this.svgScaleDen();
     }
     int svgTriX1() {
-        return this.x() + this.width() * this.shapeTriX1() / 200;
+        return this.x() + this.svgFrameInset() + this.shapeTriX1() * this.svgScaleNum() / this.svgScaleDen();
     }
     int svgTriY1() {
-        return this.y() + this.height() * this.shapeTriY1() / 80;
+        return this.y() + this.svgFrameInset() + this.shapeTriY1() * this.svgScaleNum() / this.svgScaleDen();
     }
     int svgTriX2() {
-        return this.x() + this.width() * this.shapeTriX2() / 200;
+        return this.x() + this.svgFrameInset() + this.shapeTriX2() * this.svgScaleNum() / this.svgScaleDen();
     }
     int svgTriY2() {
-        return this.y() + this.height() * this.shapeTriY2() / 80;
+        return this.y() + this.svgFrameInset() + this.shapeTriY2() * this.svgScaleNum() / this.svgScaleDen();
     }
     int svgLabelX() {
         return this.x() + this.svgLabelPadX();
@@ -519,10 +555,10 @@ class SVGView : Control {
     int svgLabelY() {
         return this.y() + this.svgLabelPadY();
     }
-    int galleryHeight() {
+    int defaultHeight() {
         return 110;
     }
-    int gallerySize() {
+    int defaultSize() {
         return 110;
     }
     int svgSize() {
@@ -530,6 +566,18 @@ class SVGView : Control {
     }
     int minSize() {
         return 110;
+    }
+    int defaultWidth() {
+        return 272;
+    }
+    int svgScaleNum() {
+        return 135;
+    }
+    int svgScaleDen() {
+        return 100;
+    }
+    int svgFrameInset() {
+        return 1;
     }
     int shapeRectX() {
         return 10;
@@ -589,13 +637,13 @@ class SVGView : Control {
         return 8;
     }
     int labelTextSize() {
-        return GUI_FONT_SMALL;
+        return FONT_SMALL;
     }
     int textSize() {
-        return GUI_FONT_SMALL;
+        return FONT_SMALL;
     }
     void draw() {
-        GuiTheme th = currentTheme();
+        Theme th = currentTheme();
         this.bg = th.surface2();
         this.line = th.border();
         if (this.enabled() == false) {
@@ -610,26 +658,44 @@ class SVGView : Control {
             this.labelC = th.foreground();
         }
     }
-    GuiColor drawBg() {
-        return this.bg;
+    Color drawBg() {
+        return this.styleBg(this.bg);
     }
-    GuiColor drawFg() {
-        return this.bg;
+    Color drawFg() {
+        return this.styleFg(this.bg);
     }
-    GuiColor drawLine() {
-        return this.line;
+    Color drawLine() {
+        return this.styleLine(this.line);
     }
-    GuiColor drawAccent() {
+    Color drawAccent() {
         return this.accentC;
     }
-    GuiColor drawOk() {
+    Color drawOk() {
         return this.okC;
     }
-    GuiColor drawWarn() {
+    Color drawWarn() {
         return this.warnC;
     }
-    GuiColor drawLabel() {
+    Color drawLabel() {
         return this.labelC;
+    }
+    Color sampleRect() {
+        if (this.enabled() == false) {
+            return this.accentC;
+        }
+        return this.litRect;
+    }
+    Color sampleCircle() {
+        if (this.enabled() == false) {
+            return this.okC;
+        }
+        return this.litCircle;
+    }
+    Color sampleTri() {
+        if (this.enabled() == false) {
+            return this.warnC;
+        }
+        return this.litTri;
     }
 
     // Solid body of this control for the fill pass: the outer frame body
@@ -690,7 +756,7 @@ class SVGView : Control {
         int by = this.y();
         vtx = this.strokeRect(staging, vtx, cap, fbW, fbH, bx, by, this.width(), this.height(), this.cornerRadius());
         if (this.doc == "") {
-            // NOTEXT: vtx = drawText(staging, vtx, this.src, bx + GUI_PADDING, by + 8, 2, fbW, fbH, cap);
+            // NOTEXT: vtx = drawText(staging, vtx, this.src, bx + PADDING, by + 8, 2, fbW, fbH, cap);
             return vtx;
         }
         if (this.rects > 0) {
@@ -721,7 +787,7 @@ class SVGView : Control {
             double y2 = this.svgTriY2();
             vtx = this.triSeg(staging, vtx, cap, fbW, fbH, x0, y0, x1, y1, x2, y2);
         }
-        // NOTEXT: vtx = drawText(staging, vtx, this.summary(), bx + GUI_PADDING, by + 8, 2, fbW, fbH, cap);
+        // NOTEXT: vtx = drawText(staging, vtx, this.summary(), bx + PADDING, by + 8, 2, fbW, fbH, cap);
         return vtx;
     }
     void destroy() {

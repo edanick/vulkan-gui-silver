@@ -1,0 +1,505 @@
+mod export emlc;
+
+import * from vulkan;
+import * from ecss;
+import * from gui;
+import * from emlcext;
+
+// emlc -- the EML binding generator.
+//
+//   emlc <file.eml> [--out <file.sr>] [--live] [--no-main]
+//
+// Silver function values cannot be looked up by name at run time, so the
+// OnClick = "FunctionName" strings in a markup file need a little
+// generated glue. emlc reads the markup, follows its Logic = "file.sr"
+// attribute to the code-behind file and writes <logic>_eml.sr next to it:
+//
+//   * the markup and its StyleSheet embedded as strings (one exe, no
+//     files to ship); --live loads the .eml from disk when it exists
+//     (edit the layout without recompiling) and falls back to the copy;
+//   * <logic>Ui(): builds the Ui once and hands every handler over with
+//     ui.on("FunctionName", (void () { FunctionName(); }));
+//   * one typed accessor per Name: ProgressBar ProgressBar1() { ... };
+//   * int main() { return runUi(<logic>Ui()); } unless the logic file has
+//     its own main (or --no-main): runUi lives in the app's host module.
+//
+// emlc checks before writing anything: markup and stylesheet errors,
+// unknown elements and events (the same builder the app runs), handlers
+// that are not `void Name()` functions in the logic file, accessor names
+// that are not identifiers or collide with handlers / logic functions /
+// library classes. Exit 0 = file written, 1 = problems (nothing written),
+// 2 = bad command line.
+
+class EmlcJob {
+    public string emlPath;
+    public string emlDir;
+    public string markup;
+    public string logicRel;
+    public string logicPath;
+    public string logicText;
+    public string stem;
+    public string ident;
+    public string sheetRel;
+    public string sheetText;
+    public string outPath;
+    public bool liveMode;
+    public bool noMain;
+    public bool logicHasMain;
+    public string[] defs;
+    public string[] errs;
+    public string[] notes;
+
+    construct() {
+        this.emlPath = "";
+        this.emlDir = "";
+        this.markup = "";
+        this.logicRel = "";
+        this.logicPath = "";
+        this.logicText = "";
+        this.stem = "";
+        this.ident = "";
+        this.sheetRel = "";
+        this.sheetText = "";
+        this.outPath = "";
+        this.liveMode = false;
+        this.noMain = false;
+        this.logicHasMain = false;
+        this.defs = [];
+        this.errs = [];
+        this.notes = [];
+    }
+
+    public void fail(string message) { this.errs.push(message); }
+
+    public void note(string message) { this.notes.push(message); }
+
+    public bool defined(string name) {
+        for (int i = 0; i < this.defs.length; i++) {
+            if (this.defs[i] == name) { return true; }
+        }
+        return false;
+    }
+}
+
+// File name without directory and extension: src/app.sr -> app.
+string emlcStem(string path) {
+    string dir = ecssDirOf(path);
+    string file = path[dir.length..path.length];
+    int dot = -1;
+    for (int i = file.length - 1; i >= 0; i--) {
+        string c = file[i];
+        if (c == ".") {
+            dot = i;
+            break;
+        }
+    }
+    if (dot > 0) { return file[0..dot]; }
+    return file;
+}
+
+bool emlcIsIdent(string s) {
+    int n = s.length;
+    if (n == 0) { return false; }
+    string c0 = s[0];
+    if (ecssIsDigit(c0)) { return false; }
+    for (int i = 0; i < n; i++) {
+        string c = s[i];
+        if (c == "-") { return false; }
+        if (ecssIsIdentChar(c) == false) { return false; }
+    }
+    return true;
+}
+
+// Identifier-safe form of a file stem (my-app -> my_app).
+string emlcIdent(string s) {
+    string out = "";
+    int n = s.length;
+    for (int i = 0; i < n; i++) {
+        string c = s[i];
+        if (c == "-" || ecssIsIdentChar(c) == false) {
+            out = out + "_";
+        } else {
+            out = out + c;
+        }
+    }
+    if (out == "") { return "app"; }
+    string c0 = out[0];
+    if (ecssIsDigit(c0)) { return "m" + out; }
+    return out;
+}
+
+// Silver string literal body: \ " newline tab escaped, CR dropped.
+string emlcLiteral(string s) {
+    string out = "";
+    int n = s.length;
+    int segStart = 0;
+    for (int i = 0; i < n; i++) {
+        string c = s[i];
+        string rep = "";
+        bool special = false;
+        if (c == "\\") {
+            rep = "\\\\";
+            special = true;
+        }
+        if (c == "\"") {
+            rep = "\\\"";
+            special = true;
+        }
+        if (c == "\n") {
+            rep = "\\n";
+            special = true;
+        }
+        if (c == "\t") {
+            rep = "\\t";
+            special = true;
+        }
+        if (c == "\r") {
+            rep = "";
+            special = true;
+        }
+        if (special) {
+            out = out + s[segStart..i] + rep;
+            segStart = i + 1;
+        }
+    }
+    if (segStart < n) { out = out + s[segStart..n]; }
+    return out;
+}
+
+// Records every `void Name(` (and whether `int main(` / `void main(`
+// exists). Text inside // comments and strings is skipped.
+void emlcScanLogic(EmlcJob job) {
+    string s = job.logicText;
+    int n = s.length;
+    int i = 0;
+    string prevWord = "";
+    while (i < n) {
+        string c = s[i];
+        if (c == "/") {
+            if (i + 1 < n) {
+                string nx = s[i + 1];
+                if (nx == "/") {
+                    while (i < n) {
+                        string d = s[i];
+                        if (d == "\n") { break; }
+                        i++;
+                    }
+                    continue;
+                }
+            }
+        }
+        if (c == "\"") {
+            i++;
+            while (i < n) {
+                string e = s[i];
+                if (e == "\\") {
+                    i += 2;
+                    continue;
+                }
+                i++;
+                if (e == "\"") { break; }
+            }
+            continue;
+        }
+        if (ecssIsIdentChar(c)) {
+            int start = i;
+            while (i < n) {
+                string f = s[i];
+                if (ecssIsIdentChar(f) == false) { break; }
+                i++;
+            }
+            string word = s[start..i];
+            int j = i;
+            while (j < n) {
+                string g = s[j];
+                if (ecssIsSpace(g) == false) { break; }
+                j++;
+            }
+            bool call = false;
+            if (j < n) {
+                string h = s[j];
+                if (h == "(") { call = true; }
+            }
+            if (call) {
+                if (prevWord == "void") { job.defs.push(word); }
+                if (word == "main") {
+                    if (prevWord == "void" || prevWord == "int") { job.logicHasMain = true; }
+                }
+            }
+            prevWord = word;
+            continue;
+        }
+        if (ecssIsSpace(c) == false) { prevWord = ""; }
+        i++;
+    }
+}
+
+// Accessor class + Ui finder for a control kind ("" finder = find()).
+// Extension controls (kinds 64+) name their class through styleType()
+// and are fetched with find() plus a cast.
+string emlcClassFor(Control c) {
+    int k = c.controlKind();
+    if (k >= EXTENSION_KIND_FIRST()) { return c.styleType(); }
+    return emlcClassOf(k);
+}
+
+string emlcClassOf(int k) {
+    if (k == kindView) { return "View"; }
+    if (k == kindHLine || k == kindTitleBar || k == kindTabView || k == kindTooltip) { return "Control"; }
+    if (k == kindScrollBar || k == kindSegmentedStrip || k == 0) { return "Control"; }
+    return kindTypeName(k);
+}
+
+string emlcFinderOf(int k) {
+    if (k == kindBox) { return "box"; }
+    if (k == kindButton) { return "button"; }
+    if (k == kindLabel) { return "label"; }
+    if (k == kindTextBox) { return "textBox"; }
+    if (k == kindTextArea) { return "textArea"; }
+    if (k == kindCheckBox) { return "checkBox"; }
+    if (k == kindRadioButton) { return "radioButton"; }
+    if (k == kindToggleSwitch) { return "toggleSwitch"; }
+    if (k == kindSlider) { return "slider"; }
+    if (k == kindProgressBar) { return "progressBar"; }
+    if (k == kindListView) { return "listView"; }
+    if (k == kindCheckListView) { return "checkListView"; }
+    if (k == kindTreeView) { return "treeView"; }
+    if (k == kindTable) { return "table"; }
+    if (k == kindTabControl) { return "tabControl"; }
+    if (k == kindDropDownMenu) { return "dropDownMenu"; }
+    if (k == kindDropDownSelector) { return "dropDownSelector"; }
+    if (k == kindColorPicker) { return "colorPicker"; }
+    if (k == kindDateTimePicker) { return "dateTimePicker"; }
+    if (k == kindImage) { return "image"; }
+    if (k == kindSVGView) { return "svgView"; }
+    if (k == kindCanvas) { return "canvas"; }
+    if (k == kindPopup) { return "popup"; }
+    if (k == kindClipboardCopy) { return "clipboardCopy"; }
+    if (k == kindView) { return "subView"; }
+    return "find";
+}
+
+bool emlcReserved(string name) {
+    for (int k = 0; k <= 31; k++) {
+        if (kindTypeName(k) == name) { return true; }
+    }
+    if (name == "Window" || name == "Ui" || name == "App" || name == "Color" || name == "Font") { return true; }
+    if (name == "Theme" || name == "Style" || name == "StyleSheet" || name == "GuiHost") { return true; }
+    if (name == "main" || name == "runUi") { return true; }
+    return emlcExtraReserved(name);
+}
+
+bool emlcPrepare(EmlcJob job) {
+    if (ecssFileExists(job.emlPath) == false) {
+        job.fail("cannot read '" + job.emlPath + "'");
+        return false;
+    }
+    job.markup = ecssReadFile(job.emlPath);
+    job.emlDir = ecssDirOf(job.emlPath);
+    EmlDocument doc = parseEml(job.markup);
+    for (int i = 0; i < doc.errorCount(); i++) { job.fail(job.emlPath + " " + doc.errorAt(i)); }
+    EmlNode win = null;
+    for (int r = 0; r < doc.rootCount(); r++) {
+        EmlNode n = doc.rootAt(r);
+        if (n.kindName() == "window") { win = n; }
+    }
+    if (win == null) {
+        job.fail(job.emlPath + ": no Window element");
+        return false;
+    }
+    job.logicRel = win.attr("logic");
+    if (job.logicRel == "") {
+        job.fail(job.emlPath + ": the Window needs Logic = \"file.sr\" (the code-behind file holding the handlers)");
+        return false;
+    }
+    job.logicPath = job.logicRel;
+    if (ecssIsAbsolute(job.logicPath) == false) { job.logicPath = job.emlDir + job.logicRel; }
+    if (ecssFileExists(job.logicPath) == false) {
+        job.fail("Logic file '" + job.logicPath + "' does not exist");
+        return false;
+    }
+    job.logicText = ecssReadFile(job.logicPath);
+    job.stem = emlcStem(job.logicPath);
+    job.ident = emlcIdent(job.stem);
+    if (job.ident != job.stem) {
+        job.fail("Logic file stem '" + job.stem + "' is not a module name (use letters, digits and _)");
+    }
+    emlcScanLogic(job);
+    job.sheetRel = win.attrOr("stylesheet", win.attr("styles"));
+    if (job.sheetRel != "") {
+        string full = job.sheetRel;
+        if (ecssIsAbsolute(full) == false) { full = job.emlDir + job.sheetRel; }
+        if (ecssFileExists(full) == false) {
+            job.fail("StyleSheet '" + full + "' does not exist");
+        } else {
+            job.sheetText = ecssReadFile(full);
+            if (job.sheetText == "") { job.sheetText = "/* empty */"; }
+        }
+    }
+    if (job.outPath == "") { job.outPath = ecssDirOf(job.logicPath) + job.stem + "_eml.sr"; }
+    return job.errs.length == 0;
+}
+
+void emlcValidate(EmlcJob job, Ui ui) {
+    for (int i = 0; i < ui.errorCount(); i++) { job.fail(ui.errorAt(i)); }
+    for (int w = 0; w < ui.warningCount(); w++) { job.note(ui.warningAt(w)); }
+    string[] handlers = ui.handlerNames();
+    for (int h = 0; h < handlers.length; h++) {
+        string name = handlers[h];
+        if (emlcIsIdent(name) == false) {
+            job.fail("handler '" + name + "' is not a function name");
+            continue;
+        }
+        if (job.defined(name) == false) {
+            job.fail("handler '" + name + "' is not defined in " + job.logicRel + " (expected: void " + name + "() { ... })");
+        }
+    }
+    for (int a = 0; a < ui.namedCount(); a++) {
+        string cname = ui.namedAt(a);
+        if (emlcIsIdent(cname) == false) {
+            job.note("Name '" + cname + "' is not an identifier: no accessor (use ui.find(\"" + cname + "\"))");
+            continue;
+        }
+        if (emlcReserved(cname)) {
+            job.fail("Name '" + cname + "' collides with a library name; rename it");
+            continue;
+        }
+        if (job.defined(cname)) {
+            job.fail("Name '" + cname + "' collides with function " + cname + "() in " + job.logicRel);
+            continue;
+        }
+        for (int h2 = 0; h2 < handlers.length; h2++) {
+            if (handlers[h2] == cname) { job.fail("Name '" + cname + "' is also used as a handler name"); }
+        }
+    }
+}
+
+string emlcGenerate(EmlcJob job, Ui ui) {
+    string id = job.ident;
+    string gen = job.stem + "_eml";
+    bool wantMain = true;
+    if (job.noMain) { wantMain = false; }
+    if (job.logicHasMain) { wantMain = false; }
+    string sheetNote = job.sheetRel;
+    if (sheetNote == "") { sheetNote = "(none)"; }
+    string out = "mod export " + gen + ";\n\n";
+    out = out + "// GENERATED by emlc -- do not edit; re-run emlc after changing the markup,\n";
+    out = out + "// the stylesheet or the set of handlers.\n";
+    out = out + "//   markup:     " + job.emlPath + "\n";
+    out = out + "//   stylesheet: " + sheetNote + "\n";
+    out = out + "//   logic:      " + job.logicRel + " (module " + job.stem + ")\n";
+    if (job.liveMode) {
+        out = out + "//   mode:       --live (loads the markup file when present, else the embedded copy)\n";
+    }
+    out = out + "\nimport * from ecss;\nimport * from gui;\n" + emlcExtraImports() + "import * from " + job.stem + ";\n";
+    if (wantMain) { out = out + "import * from host;\n"; }
+    out = out + "\nstring " + id + "EmlMarkup = \"" + emlcLiteral(job.markup) + "\";\n";
+    out = out + "string " + id + "EmlStyles = \"" + emlcLiteral(job.sheetText) + "\";\n";
+    out = out + "string " + id + "EmlPath = \"" + emlcLiteral(job.emlPath) + "\";\n";
+    out = out + "Ui[] " + id + "EmlSlot = [];\n\n";
+    out = out + "// The window described by " + job.emlPath + ", built and bound on first use.\n";
+    out = out + "public Ui " + id + "Ui() {\n";
+    out = out + "    if (" + id + "EmlSlot.length > 0) { return " + id + "EmlSlot[0]; }\n";
+    if (job.liveMode) {
+        out = out + "    Ui ui = null;\n";
+        out = out + "    if (ecssFileExists(" + id + "EmlPath)) {\n";
+        out = out + "        ui = " + emlcLoaderFile() + "(" + id + "EmlPath);\n";
+        out = out + "    } else {\n";
+        out = out + "        ui = " + emlcLoaderText() + "(" + id + "EmlMarkup, " + id + "EmlStyles, \"" + emlcLiteral(job.emlDir) + "\");\n";
+        out = out + "    }\n";
+    } else {
+        out = out + "    Ui ui = " + emlcLoaderText() + "(" + id + "EmlMarkup, " + id + "EmlStyles, \"" + emlcLiteral(job.emlDir) + "\");\n";
+    }
+    out = out + "    " + id + "EmlSlot.push(ui);\n";
+    string[] handlers = ui.handlerNames();
+    for (int h = 0; h < handlers.length; h++) {
+        string name = handlers[h];
+        out = out + "    ui.on(\"" + name + "\", (void () { " + name + "(); }));\n";
+    }
+    out = out + "    return ui;\n}\n";
+    if (ui.namedCount() > 0) { out = out + "\n// Named controls (Name = \"...\" in the markup).\n"; }
+    for (int a = 0; a < ui.namedCount(); a++) {
+        string cname = ui.namedAt(a);
+        if (emlcIsIdent(cname) == false) { continue; }
+        Control c = ui.find(cname);
+        int k = c.controlKind();
+        string cls = emlcClassFor(c);
+        string finder = emlcFinderOf(k);
+        if (k >= EXTENSION_KIND_FIRST()) {
+            out = out + "public " + cls + " " + cname + "() { return " + id + "Ui().find(\"" + cname + "\") as " + cls + "; }\n";
+        } else {
+            out = out + "public " + cls + " " + cname + "() { return " + id + "Ui()." + finder + "(\"" + cname + "\"); }\n";
+        }
+    }
+    if (wantMain) {
+        out = out + "\nint main() {\n    return runUi(" + id + "Ui());\n}\n";
+    }
+    return out;
+}
+
+void emlcUsage() {
+    printline("usage: emlc <file.eml> [--out <file.sr>] [--live] [--no-main]");
+    printline("  writes <logic>_eml.sr next to the Window's Logic file:");
+    printline("  embedded markup + stylesheet, handler bindings, typed Name accessors, main().");
+}
+
+int main() {
+    string[] args = cargs();
+    EmlcJob job = new EmlcJob();
+    for (int i = 1; i < args.length; i++) {
+        string a = args[i];
+        if (a == "--help" || a == "-h") {
+            emlcUsage();
+            return 0;
+        }
+        if (a == "--live") {
+            job.liveMode = true;
+            continue;
+        }
+        if (a == "--no-main") {
+            job.noMain = true;
+            continue;
+        }
+        if (a == "--out") {
+            if (i + 1 >= args.length) {
+                emlcUsage();
+                return 2;
+            }
+            job.outPath = args[i + 1];
+            i++;
+            continue;
+        }
+        if (job.emlPath != "") {
+            printline("emlc: one markup file at a time (got '" + job.emlPath + "' and '" + a + "')");
+            return 2;
+        }
+        job.emlPath = a;
+    }
+    if (job.emlPath == "") {
+        emlcUsage();
+        return 2;
+    }
+    emlcExtend();
+    bool ready = emlcPrepare(job);
+    Ui ui = null;
+    if (ready) {
+        ui = loadUiText(job.markup, job.sheetText, job.emlDir);
+        emlcValidate(job, ui);
+    }
+    for (int w = 0; w < job.notes.length; w++) { printline("emlc: note: " + job.notes[w]); }
+    if (job.errs.length > 0) {
+        for (int e = 0; e < job.errs.length; e++) { printline("emlc: error: " + job.errs[e]); }
+        printline("emlc: " + job.errs.length + " problem(s), nothing written");
+        return 1;
+    }
+    string code = emlcGenerate(job, ui);
+    bool wrote = true;
+    try { fs.writeString(job.outPath, code); } catch (string problem) { wrote = false; }
+    if (wrote == false) {
+        printline("emlc: error: cannot write '" + job.outPath + "'");
+        return 1;
+    }
+    string[] handlers = ui.handlerNames();
+    printline("emlc: wrote " + job.outPath + " (" + handlers.length + " handlers, " + ui.namedCount() + " named controls, module " + job.stem + "_eml)");
+    return 0;
+}

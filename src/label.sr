@@ -2,7 +2,7 @@ mod export gui;
 
 // label.sr -- Label: single-line text run, plain or accent link.
 //
-// Depends ONLY on SPEC S6 foundations (Control, GuiColor, GuiTheme,
+// Depends ONLY on SPEC S6 foundations (Control, Color, Theme,
 // currentTheme()) plus the vulkan.qs API (drawLineSeg, drawText). No sibling
 // imports: the gui.qs bundle merges every src/*.sr flat. No #on regions,
 // no os.name(), no vk* grants, no new natives. This file declares no free
@@ -22,19 +22,22 @@ mod export gui;
 // Theme roles (every channel comes from currentTheme(), never a hardcoded
 // RGB literal): the "Opaque Mac" gallery (example/styles.css .label-plain
 // and .label-link; example/index.html #sec-box): plain is 14px
-// (GUI_FONT_SIZE) foreground text with a transparent body (fillOn emits
+// (FONT_SIZE) foreground text with a transparent body (fillOn emits
 // nothing); link is accent text plus an accent underline; hover brightens
 // the link channels +35 toward white keeping the underline; disabled keeps
 // no fill with a textDim tone and fires no events. Corners use
 // cornerRadius() pinned to 0 in the constructor (a text run has no body to
 // round) so the caller can still re-round it afterwards.
 //
-// Placement: single line, vertically centered via (h - GUI_FONT_SIZE) / 2
+// Placement: single line, vertically centered via (h - FONT_SIZE) / 2
 // with the left origin at x(); the underline sits 3px above the bottom edge
 // full-width. Gallery metrics are exposed as methods so callers and paintOn()
-// agree: textSize() is the 14px run (GUI_FONT_SIZE), lineHeight() is the
-// single-line height (same 14px run), underlineOffset() is the 3px underline
-// lift; paintOn() resolves placement through textSize()/underlineOffset().
+// agree: textSize() is the 14px run (FONT_SIZE, or FONT_SMALL while small),
+// lineHeight() is the single-line height (same 14px run), underlineOffset()
+// is the 3px underline lift; paintOn() resolves placement through
+// textSize()/underlineOffset(). setDim() parks the 12px text-dim tone the
+// toolbar group labels use (GALLERY_SPEC 3.2); setSmall() parks the 12px
+// size. Both default off, so existing labels draw exactly as before.
 //
 // Memory safety: no buffers to over-allocate here; destroy() is an
 // unconditional teardown block (clears text and link, resets the handler to
@@ -42,6 +45,24 @@ mod export gui;
 // colors) so it is null-safe and idempotent across partial setup and repeat
 // calls. Style: nested ifs only (never else-if chains), no field-increment
 // counters, whole-string checks only, string length bound to locals.
+//
+// Step 3 rich runs (gallery view strip / footer / card shells): bold, mono
+// and large flags select the staged atlas face without changing the S6
+// tone path. The bold flag stages through the regular faces (R13, or R14
+// while large) so gallery type stays light; mono picks the M12 face for
+// inline code chips; large picks the 14px faces (R14) for the
+// view-pane titles. All three default off, so existing labels emit exactly
+// as before (small -> R12, else R13). Colors still resolve through draw()
+// (dim/link/disabled); faces are an emitter pick only.
+//
+// Step 15 dotted trigger (gallery dialogs card + GALLERY_SPEC 6.5 +
+// example/styles.css .tip, gap #15): the tooltip trigger words carry a 1px
+// dotted text-dim underline (not the solid accent link rule). setDotted()
+// parks the style; isDotted() reads it; dottedDash()/dottedGap() expose the
+// 2px dash / 2px gap so the staged emitter and paintOn() agree. draw()
+// keeps the text tone and parks the rim at textDim while dotted, so the
+// trigger reads as dim text plus a dim dotted rule. Defaults off, so
+// existing labels draw exactly as before.
 
 class Label : Control {
     string value;
@@ -49,8 +70,14 @@ class Label : Control {
     void () linkCb;
     bool hasLinkCb;
     bool hovered;
-    GuiColor fg;
-    GuiColor line;
+    bool dimFlag;
+    bool smallFlag;
+    bool boldFlag;
+    bool monoFlag;
+    bool largeFlag;
+    bool dottedFlag;
+    Color fg;
+    Color line;
     construct(string text) {
         super(0, 0, 200, 20);
         // Text run, not a filled surface: no corner to round by default.
@@ -62,13 +89,23 @@ class Label : Control {
         this.linkCb = (void () { });
         this.hasLinkCb = false;
         this.hovered = false;
+        this.dimFlag = false;
+        this.smallFlag = false;
+        this.boldFlag = false;
+        this.monoFlag = false;
+        this.largeFlag = false;
+        this.dottedFlag = false;
+        this.setControlKind(kindLabel);
         this.draw();
     }
     int textSize() {
-        return GUI_FONT_SIZE;
+        if (this.smallFlag == true) {
+            return FONT_SMALL;
+        }
+        return FONT_SIZE;
     }
     int lineHeight() {
-        return GUI_FONT_SIZE;
+        return FONT_SIZE;
     }
     int underlineOffset() {
         return 3;
@@ -76,8 +113,10 @@ class Label : Control {
     string text() {
         return this.value;
     }
-    void setText(string t) {
-        this.value = t;
+    void setText(string newText) {
+        this.value = newText;
+        this.draw();
+        this.markDirty();
     }
     string link() {
         return this.url;
@@ -85,6 +124,7 @@ class Label : Control {
     void setLink(string u) {
         this.url = u;
         this.draw();
+        this.markDirty();
     }
     bool isLink() {
         if (this.url == "") {
@@ -98,6 +138,9 @@ class Label : Control {
     }
     void openLink() {
         if (this.enabled() == false) {
+            return;
+        }
+        if (this.visible() == false) {
             return;
         }
         if (this.url == "") {
@@ -115,23 +158,104 @@ class Label : Control {
     }
     void setHovered(bool v) {
         this.hovered = v;
+        this.draw();
+        this.markDirty();
+    }
+    // Dim tone: a plain (non-link) label reads textDim instead of
+    // foreground. Toolbar group labels park this plus small (12px
+    // text-dim per GALLERY_SPEC 3.2); links and disabled keep their tones.
+    bool isDim() {
+        return this.dimFlag;
+    }
+    void setDim(bool v) {
+        this.dimFlag = v;
+        this.draw();
+        this.markDirty();
+    }
+    // Small size: the run reads FONT_SMALL (12) instead of FONT_SIZE (14).
+    // textSize() feeds both paintOn() placement and the staged emitter's
+    // face pick, so callers and the pump agree.
+    bool isSmall() {
+        return this.smallFlag;
+    }
+    void setSmall(bool v) {
+        this.smallFlag = v;
+        this.draw();
+        this.markDirty();
+    }
+    // Bold weight: kept as a flag for API stability; the gallery stage
+    // maps it onto the regular faces (R13, or R14 while large) so runs
+    // stay light. Defaults off.
+    bool isBold() {
+        return this.boldFlag;
+    }
+    void setBold(bool v) {
+        this.boldFlag = v;
+        this.draw();
+        this.markDirty();
+    }
+    // Mono face: the staged run reads M12 instead of the UI faces. Inline
+    // code chips park this (chip text is always mono 12). Defaults off.
+    bool isMono() {
+        return this.monoFlag;
+    }
+    void setMono(bool v) {
+        this.monoFlag = v;
+        this.draw();
+        this.markDirty();
+    }
+    // Large size: the staged run reads the 14px R14 face instead of the
+    // 13px faces. View-pane titles park this. Defaults off, so existing
+    // labels keep their 13px faces.
+    bool isLarge() {
+        return this.largeFlag;
+    }
+    void setLarge(bool v) {
+        this.largeFlag = v;
+        this.draw();
+        this.markDirty();
+    }
+    // Dotted trigger: the run keeps its text tone but carries a 1px dotted
+    // text-dim underline (tooltip trigger, GALLERY_SPEC 6.5). Defaults off,
+    // so existing labels keep their solid-or-none rule.
+    bool isDotted() {
+        return this.dottedFlag;
+    }
+    void setDotted(bool v) {
+        this.dottedFlag = v;
+        this.draw();
+        this.markDirty();
+    }
+    // Dotted dash length in px (styles.css 1px dotted rule drawn as 2px
+    // dashes so the staged fill stays visible at 1px height).
+    int dottedDash() {
+        return 2;
+    }
+    // Dotted gap length in px between dashes.
+    int dottedGap() {
+        return 2;
     }
     void draw() {
-        GuiTheme th = currentTheme();
+        Theme th = currentTheme();
         if (this.enabled() == false) {
             this.fg = th.textDim();
             this.line = th.textDim();
         } else {
             if (this.url == "") {
-                this.fg = th.foreground();
-                this.line = th.foreground();
+                if (this.dimFlag == true) {
+                    this.fg = th.textDim();
+                    this.line = th.textDim();
+                } else {
+                    this.fg = th.foreground();
+                    this.line = th.foreground();
+                }
             } else {
                 if (this.hovered == true) {
-                    GuiColor base = th.accent();
+                    Color base = th.accent();
                     int rr = base.r() + 35;
                     int gg = base.g() + 35;
                     int bb = base.b() + 35;
-                    this.fg = new GuiColor(rr, gg, bb, base.a());
+                    this.fg = new Color(rr, gg, bb, base.a());
                     this.line = this.fg;
                 } else {
                     this.fg = th.accent();
@@ -139,15 +263,18 @@ class Label : Control {
                 }
             }
         }
+        if (this.dottedFlag == true) {
+            this.line = th.textDim();
+        }
     }
-    GuiColor drawBg() {
-        return this.fg;
+    Color drawBg() {
+        return this.styleBg(this.fg);
     }
-    GuiColor drawFg() {
-        return this.fg;
+    Color drawFg() {
+        return this.styleFg(this.fg);
     }
-    GuiColor drawLine() {
-        return this.line;
+    Color drawLine() {
+        return this.styleLine(this.line);
     }
 
     // Transparent body: a label draws no fill over its parent, so the fill
@@ -181,17 +308,46 @@ class Label : Control {
             ty = ly;
         }
         // NOTEXT: vtx = drawText(staging, vtx, this.value, lx, ty, 2, fbW, fbH, cap);
+        if (this.dottedFlag == true) {
+            int uy = ly + this.height() - this.underlineOffset();
+            if (uy < ly) {
+                uy = ly;
+            }
+            int dx = lx;
+            int ex = lx + this.width();
+            int dash = this.dottedDash();
+            int gap = this.dottedGap();
+            if (dash < 1) {
+                dash = 1;
+            }
+            if (gap < 0) {
+                gap = 0;
+            }
+            int xx = dx;
+            while (xx < ex) {
+                int seg = dash;
+                if (xx + seg > ex) {
+                    seg = ex - xx;
+                }
+                double sx0 = xx;
+                double sy0 = uy;
+                double sx1 = xx + seg;
+                vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, sx0, sy0, sx1, sy0);
+                xx = xx + dash + gap;
+            }
+            return vtx;
+        }
         if (this.url == "") {
             return vtx;
         }
-        int uy = ly + this.height() - this.underlineOffset();
-        if (uy < ly) {
-            uy = ly;
+        int uy2 = ly + this.height() - this.underlineOffset();
+        if (uy2 < ly) {
+            uy2 = ly;
         }
-        double dx = lx;
-        double dy = uy;
-        double ex = lx + this.width();
-        vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, dx, dy, ex, dy);
+        double dx2 = lx;
+        double dy2 = uy2;
+        double ex2 = lx + this.width();
+        vtx = this.pushSeg(staging, vtx, cap, fbW, fbH, dx2, dy2, ex2, dy2);
         return vtx;
     }
     void destroy() {
@@ -200,6 +356,12 @@ class Label : Control {
         this.linkCb = (void () { });
         this.hasLinkCb = false;
         this.hovered = false;
+        this.dimFlag = false;
+        this.smallFlag = false;
+        this.boldFlag = false;
+        this.monoFlag = false;
+        this.largeFlag = false;
+        this.dottedFlag = false;
         this.draw();
     }
 }

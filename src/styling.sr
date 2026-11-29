@@ -1,0 +1,671 @@
+mod export gui;
+
+// styling.sr -- the ecss bridge: style any control tree with a StyleSheet.
+//
+// Works the same for eml-built and code-built trees:
+//
+//   StyleSheet sheet = loadStyleSheet("app.ecss");
+//   applyStyleSheet(home, sheet);      // any Control subtree
+//   styleWindow(win, sheet);           // the window's active view, as Window
+//
+// Matching: every control is a StyleElement of its styleType() (Button,
+// ProgressBar, ... or the pinned type), name() (#name), styleClass()
+// (.class) and live states (:disabled/:enabled, :hidden, :checked). A
+// control's own style (eml attributes, setStyleProperty, setInlineStyle)
+// is layered over the sheet at inline weight.
+//
+// Properties (names case-insensitive; full table in ECSS.md):
+//   geometry  size: w, h | width | height     (px, %, or auto)
+//             location: x, y | x/left | y/top  (relative to the parent)
+//   layout    layout: column | row | none     (children without a location)
+//             padding: all | v, h | t, r, b, l    gap: n
+//             align: start | center | end | stretch
+//   look      background, color, border-color, radius, visible, enabled
+//   content   text, kind, value, max, checked, link, title, source, ...
+//
+// Coordinates: controls keep absolute window coordinates (the scene walk
+// and hit tests read them directly). ecss locations are relative to the
+// parent's top-left; flow places children inside the parent's padding.
+// Moving a control shifts its whole subtree first, so a code-built group
+// keeps its internal arrangement and only explicit child styles override
+// it. Styling runs on demand (never per frame): restyle after mutations.
+
+public string kindTypeName(int k) {
+    if (k == kindBox) { return "Box"; }
+    if (k == kindHLine) { return "HorizontalLine"; }
+    if (k == kindButton) { return "Button"; }
+    if (k == kindLabel) { return "Label"; }
+    if (k == kindTextBox) { return "TextBox"; }
+    if (k == kindTextArea) { return "TextArea"; }
+    if (k == kindCheckBox) { return "CheckBox"; }
+    if (k == kindRadioButton) { return "RadioButton"; }
+    if (k == kindToggleSwitch) { return "ToggleSwitch"; }
+    if (k == kindSlider) { return "Slider"; }
+    if (k == kindProgressBar) { return "ProgressBar"; }
+    if (k == kindListView) { return "ListView"; }
+    if (k == kindCheckListView) { return "CheckListView"; }
+    if (k == kindTreeView) { return "TreeView"; }
+    if (k == kindTable) { return "Table"; }
+    if (k == kindTabControl) { return "TabControl"; }
+    if (k == kindTabView) { return "TabView"; }
+    if (k == kindDropDownMenu) { return "DropDownMenu"; }
+    if (k == kindDropDownSelector) { return "DropDownSelector"; }
+    if (k == kindColorPicker) { return "ColorPicker"; }
+    if (k == kindDateTimePicker) { return "DateTimePicker"; }
+    if (k == kindImage) { return "Image"; }
+    if (k == kindSVGView) { return "SVGView"; }
+    if (k == kindPopup) { return "Popup"; }
+    if (k == kindTooltip) { return "Tooltip"; }
+    if (k == kindScrollBar) { return "ScrollBar"; }
+    if (k == kindCanvas) { return "Canvas"; }
+    if (k == kindClipboardCopy) { return "ClipboardCopyControl"; }
+    if (k == kindTitleBar) { return "TitleBar"; }
+    if (k == kindView) { return "View"; }
+    if (k == kindSegmentedStrip) { return "SegmentedStrip"; }
+    return "Control";
+}
+
+public StyleElement styleElementOf(Control c) {
+    StyleElement e = new StyleElement(c.styleType(), c.name(), c.styleClass());
+    if (c.enabled()) {
+        e.addState("enabled");
+    } else {
+        e.addState("disabled");
+    }
+    if (c.visible() == false) { e.addState("hidden"); }
+    int k = c.controlKind();
+    if (k == kindCheckBox) {
+        if ((c as CheckBox).checked()) { e.addState("checked"); }
+    }
+    if (k == kindRadioButton) {
+        if ((c as RadioButton).selected()) { e.addState("checked"); }
+    }
+    if (k == kindToggleSwitch) {
+        if ((c as ToggleSwitch).on()) { e.addState("checked"); }
+    }
+    return e;
+}
+
+// Compact form of the states styleElementOf reports, for change checks.
+public string styleStateKey(Control c) {
+    StyleElement e = styleElementOf(c);
+    string key = "";
+    if (e.hasState("disabled")) { key = key + "d"; }
+    if (e.hasState("hidden")) { key = key + "h"; }
+    if (e.hasState("checked")) { key = key + "c"; }
+    return key;
+}
+
+// Sheet rules for the path (may be null) with the control's own style on top.
+public Style resolveControlStyle(Control c, StylePath path, StyleSheet sheet) {
+    Style s = new Style();
+    if (sheet != null) { sheet.resolveInto(path, s); }
+    s.merge(c.ownStyle());
+    return s;
+}
+
+// Styles root and every descendant. root's own location/size are taken
+// relative to the window origin (it has no styled parent).
+public void applyStyleSheet(Control root, StyleSheet sheet) {
+    if (root == null) { return; }
+    StylePath path = new StylePath();
+    path.push(styleElementOf(root));
+    Style rs = resolveControlStyle(root, path, sheet);
+    applyControlStyle(root, rs);
+    extensionMeasure(root, rs, path, sheet);
+    stylePlaceRoot(root, rs);
+    extensionLayout(root, rs, path, sheet);
+    styleChildren(root, rs, path, sheet);
+    extensionLayoutAfter(root, rs, path, sheet);
+}
+
+// The window's active view styles as type Window (the eml root element),
+// so `Window { ... }` rules apply to code-built screens too.
+public void styleWindow(Window win, StyleSheet sheet) {
+    if (win == null) { return; }
+    View v = win.activeView();
+    if (v == null) { return; }
+    if (v.styleType() == "View") { v.setStyleType("Window"); }
+    applyStyleSheet(v, sheet);
+}
+
+public void stylePlaceRoot(Control c, Style s) {
+    int w = c.width();
+    int h = c.height();
+    if (s.has("size")) {
+        w = styleLength(s.part("size", 0), 0, w);
+        h = styleLength(s.part("size", 1), 0, h);
+    }
+    if (s.has("width")) { w = styleLength(s.part("width", 0), 0, w); }
+    if (s.has("height")) { h = styleLength(s.part("height", 0), 0, h); }
+    if (w != c.width() || h != c.height()) { c.setSize(w, h); }
+    int nx = c.x();
+    int ny = c.y();
+    if (s.has("location")) {
+        nx = styleLength(s.part("location", 0), 0, nx);
+        ny = styleLength(s.part("location", 1), 0, ny);
+    }
+    if (styleHasX(s)) { nx = styleLength(styleXPart(s), 0, nx); }
+    if (styleHasY(s)) { ny = styleLength(styleYPart(s), 0, ny); }
+    if (nx != c.x() || ny != c.y()) { styleShiftTree(c, nx - c.x(), ny - c.y()); }
+}
+
+public void styleChildren(Control c, Style cs, StylePath path, StyleSheet sheet) {
+    int n = c.childCount();
+    if (n > 0) {
+        Style[] kidStyles = [];
+        for (int i = 0; i < n; i++) {
+            Control kid = c.childAt(i);
+            if (kid == null) {
+                kidStyles.push(new Style());
+                continue;
+            }
+            string before = styleStateKey(kid);
+            path.push(styleElementOf(kid));
+            Style s = resolveControlStyle(kid, path, sheet);
+            path.pop();
+            applyControlStyle(kid, s);
+            // A style that flips a state (checked, enabled, visible) can
+            // make :state rules match or stop matching: resolve once more.
+            if (styleStateKey(kid) != before) {
+                path.push(styleElementOf(kid));
+                s = resolveControlStyle(kid, path, sheet);
+                path.pop();
+                applyControlStyle(kid, s);
+            }
+            if (kid.controlKind() >= EXTENSION_FIRST) {
+                path.push(styleElementOf(kid));
+                extensionMeasure(kid, s, path, sheet);
+                path.pop();
+            }
+            kidStyles.push(s);
+        }
+        styleLayoutChildren(c, cs, kidStyles);
+        for (int j = 0; j < n; j++) {
+            Control kid2 = c.childAt(j);
+            if (kid2 == null) { continue; }
+            // Extension controls lay out their own parts now: their rect
+            // is final and their children have not been styled yet; the
+            // after phase runs once the whole subtree is styled.
+            path.push(styleElementOf(kid2));
+            extensionLayout(kid2, kidStyles[j], path, sheet);
+            styleChildren(kid2, kidStyles[j], path, sheet);
+            extensionLayoutAfter(kid2, kidStyles[j], path, sheet);
+            path.pop();
+        }
+    }
+    if (c.controlKind() == kindView) {
+        (c as View).syncScrollBar();
+    }
+}
+
+// ---- lengths and positions ----
+
+// One length part: "auto"/"" keeps current, "50%" is a share of base,
+// anything else its leading integer (px is the only unit).
+public int styleLength(string part, int base, int current) {
+    string p = ecssLower(ecssTrim(part));
+    if (p == "" || p == "auto") { return current; }
+    if (ecssIsNumber(p) == false) { return current; }
+    int v = ecssToInt(p, current);
+    if (ecssEndsWith(p, "%")) { return base * v / 100; }
+    return v;
+}
+
+public bool styleHasX(Style s) {
+    if (s.has("x")) { return true; }
+    return s.has("left");
+}
+
+public bool styleHasY(Style s) {
+    if (s.has("y")) { return true; }
+    return s.has("top");
+}
+
+public string styleXPart(Style s) {
+    if (s.has("x")) { return s.part("x", 0); }
+    return s.part("left", 0);
+}
+
+public string styleYPart(Style s) {
+    if (s.has("y")) { return s.part("y", 0); }
+    return s.part("top", 0);
+}
+
+// Moves c and its whole subtree by (dx, dy); views re-dock their bars.
+public void styleShiftTree(Control c, int dx, int dy) {
+    if (c == null) { return; }
+    if (dx == 0 && dy == 0) { return; }
+    c.setPosition(c.x() + dx, c.y() + dy);
+    for (int i = 0; i < c.childCount(); i++) {
+        styleShiftTree(c.childAt(i), dx, dy);
+    }
+    if (c.controlKind() == kindView) {
+        (c as View).syncScrollBar();
+    }
+}
+
+// padding: one value (all), two (vertical, horizontal) or four
+// (top, right, bottom, left). Returns [top, right, bottom, left].
+public int[] stylePadding(Style s, int fallback) {
+    int[] pad = [fallback, fallback, fallback, fallback];
+    if (s.has("padding") == false) { return pad; }
+    int n = s.partCount("padding");
+    if (n == 1) {
+        int a = s.number("padding", 0, fallback);
+        pad[0] = a;
+        pad[1] = a;
+        pad[2] = a;
+        pad[3] = a;
+    }
+    if (n == 2 || n == 3) {
+        int v = s.number("padding", 0, fallback);
+        int h = s.number("padding", 1, fallback);
+        pad[0] = v;
+        pad[1] = h;
+        pad[2] = v;
+        pad[3] = h;
+    }
+    if (n >= 4) {
+        pad[0] = s.number("padding", 0, fallback);
+        pad[1] = s.number("padding", 1, fallback);
+        pad[2] = s.number("padding", 2, fallback);
+        pad[3] = s.number("padding", 3, fallback);
+    }
+    return pad;
+}
+
+public string styleLayoutMode(Control c, Style cs) {
+    string mode = ecssLower(cs.text("layout"));
+    if (mode == "vertical" || mode == "stack") { mode = "column"; }
+    if (mode == "horizontal") { mode = "row"; }
+    if (mode == "column" || mode == "row" || mode == "none") { return mode; }
+    if (c.flowChildren()) { return "column"; }
+    return "none";
+}
+
+public int styleAlignOffset(string align, int room, int size) {
+    if (align == "center") { return (room - size) / 2; }
+    if (align == "end") { return room - size; }
+    return 0;
+}
+
+// The width (wantHeight false) or height part a style sizes with: an
+// explicit width/height wins over the matching size part ("" = none).
+public string styleSizePart(Style s, bool wantHeight) {
+    if (wantHeight) {
+        if (s.has("height")) { return s.part("height", 0); }
+        if (s.partCount("size") >= 2) { return s.part("size", 1); }
+        return "";
+    }
+    if (s.has("width")) { return s.part("width", 0); }
+    if (s.has("size")) { return s.part("size", 0); }
+    return "";
+}
+
+public bool styleIsFill(string part) {
+    return ecssLower(ecssTrim(part)) == "fill";
+}
+
+// `fill` lengths: flowing children whose main-axis size is fill (height
+// in a column, width in a row) share what the other flowing children and
+// gaps leave of the content box. Returns the per-child share, -1 if none.
+public int styleFillShare(Control c, Style[] kidStyles, string mode, int contentW, int contentH, int gap) {
+    if (mode != "column" && mode != "row") { return -1; }
+    bool col = mode == "column";
+    int room = contentW;
+    if (col) { room = contentH; }
+    int fills = 0;
+    int used = 0;
+    int flowing = 0;
+    for (int i = 0; i < c.childCount(); i++) {
+        Control kid = c.childAt(i);
+        if (kid == null) { continue; }
+        if (kid.visible() == false) { continue; }
+        Style ks = kidStyles[i];
+        if (ks.has("location") || styleHasX(ks) || styleHasY(ks)) { continue; }
+        flowing++;
+        string part = styleSizePart(ks, col);
+        if (styleIsFill(part)) {
+            fills++;
+            continue;
+        }
+        int cur = kid.width();
+        if (col) { cur = kid.height(); }
+        used += styleLength(part, room, cur);
+    }
+    if (fills == 0) { return -1; }
+    if (flowing > 1) { used += gap * (flowing - 1); }
+    int share = (room - used) / fills;
+    if (share < 0) { share = 0; }
+    return share;
+}
+
+// Sizes then places c's children from their resolved styles (see header).
+public void styleLayoutChildren(Control c, Style cs, Style[] kidStyles) {
+    string mode = styleLayoutMode(c, cs);
+    int defPad = 0;
+    int defGap = 0;
+    if (c.flowChildren()) {
+        defPad = 12;
+        defGap = 8;
+        if (c.controlKind() == kindView) {
+            defPad = 16;
+            defGap = 10;
+        }
+    }
+    int[] pad = stylePadding(cs, defPad);
+    int gap = cs.number("gap", 0, defGap);
+    string align = ecssLower(cs.text("align"));
+    int contentW = c.width() - pad[1] - pad[3];
+    int contentH = c.height() - pad[0] - pad[2];
+    if (contentW < 0) { contentW = 0; }
+    if (contentH < 0) { contentH = 0; }
+    int flowX = c.x() + pad[3];
+    int flowY = c.y() + pad[0];
+    int fillShare = styleFillShare(c, kidStyles, mode, contentW, contentH, gap);
+    int n = c.childCount();
+    for (int i = 0; i < n; i++) {
+        Control kid = c.childAt(i);
+        if (kid == null) { continue; }
+        Style s = kidStyles[i];
+        bool hasX = false;
+        bool hasY = false;
+        int lx = 0;
+        int ly = 0;
+        if (s.has("location")) {
+            lx = styleLength(s.part("location", 0), c.width(), 0);
+            hasX = true;
+            if (s.partCount("location") >= 2) {
+                ly = styleLength(s.part("location", 1), c.height(), 0);
+                hasY = true;
+            }
+        }
+        if (styleHasX(s)) {
+            lx = styleLength(styleXPart(s), c.width(), 0);
+            hasX = true;
+        }
+        if (styleHasY(s)) {
+            ly = styleLength(styleYPart(s), c.height(), 0);
+            hasY = true;
+        }
+        // Out-of-flow children (an explicit location) measure % against the
+        // parent's full box, like CSS absolute positioning; flowing ones
+        // against the content box inside the padding.
+        bool outOfFlow = hasX || hasY;
+        int baseW = contentW;
+        int baseH = contentH;
+        if (outOfFlow) {
+            baseW = c.width();
+            baseH = c.height();
+        }
+        int w = kid.width();
+        int h = kid.height();
+        bool setW = false;
+        bool setH = false;
+        if (s.has("size")) {
+            w = styleLength(s.part("size", 0), baseW, w);
+            setW = true;
+            if (s.partCount("size") >= 2) {
+                h = styleLength(s.part("size", 1), baseH, h);
+                setH = true;
+            }
+        }
+        if (s.has("width")) {
+            w = styleLength(s.part("width", 0), baseW, w);
+            setW = true;
+        }
+        if (s.has("height")) {
+            h = styleLength(s.part("height", 0), baseH, h);
+            setH = true;
+        }
+        // fill: the flow share on the main axis, the whole base box across.
+        if (styleIsFill(styleSizePart(s, false))) {
+            w = baseW;
+            if (mode == "row" && outOfFlow == false && fillShare >= 0) { w = fillShare; }
+        }
+        if (styleIsFill(styleSizePart(s, true))) {
+            h = baseH;
+            if (mode == "column" && outOfFlow == false && fillShare >= 0) { h = fillShare; }
+        }
+        if (align == "stretch" && outOfFlow == false) {
+            if (mode == "column") {
+                if (setW == false) { w = contentW; }
+            }
+            if (mode == "row") {
+                if (setH == false) { h = contentH; }
+            }
+        }
+        if (w < 0) { w = 0; }
+        if (h < 0) { h = 0; }
+        if (w != kid.width() || h != kid.height()) { kid.setSize(w, h); }
+
+        int nx = kid.x();
+        int ny = kid.y();
+        bool flows = mode != "none";
+        if (kid.visible() == false) { flows = false; }
+        if (hasX || hasY) {
+            if (flows) {
+                nx = flowX;
+                ny = flowY;
+            }
+            if (hasX) { nx = c.x() + lx; }
+            if (hasY) { ny = c.y() + ly; }
+        } else {
+            if (flows) {
+                if (mode == "column") {
+                    nx = flowX + styleAlignOffset(align, contentW, w);
+                    ny = flowY;
+                    flowY += h + gap;
+                }
+                if (mode == "row") {
+                    nx = flowX;
+                    ny = flowY + styleAlignOffset(align, contentH, h);
+                    flowX += w + gap;
+                }
+            }
+        }
+        if (nx != kid.x() || ny != kid.y()) { styleShiftTree(kid, nx - kid.x(), ny - kid.y()); }
+    }
+}
+
+// ---- non-geometry properties ----
+
+public Color styleToColor(StyleColor sc) {
+    return rgba(sc.r(), sc.g(), sc.b(), sc.a());
+}
+
+// First part of a multi-part value that parses as a colour (border: 1 #333).
+public StyleColor styleColorPart(Style s, string name) {
+    int n = s.partCount(name);
+    for (int i = 0; i < n; i++) {
+        StyleColor c = ecssParseColor(s.part(name, i));
+        if (c.ok()) { return c; }
+    }
+    return ecssBadColor();
+}
+
+public bool styleHasAny(Style s, string a, string b) {
+    if (s.has(a)) { return true; }
+    return s.has(b);
+}
+
+public string styleFirstOf(Style s, string a, string b) {
+    if (s.has(a)) { return a; }
+    return b;
+}
+
+public void applyControlStyle(Control c, Style s) {
+    if (c == null) { return; }
+    if (s == null) { return; }
+    if (s.count() == 0) { return; }
+    if (s.has("visible")) { c.setVisible(s.flag("visible", true)); }
+    if (s.has("display")) {
+        string disp = ecssLower(s.text("display"));
+        if (disp == "none") { c.setVisible(false); }
+        if (disp == "block" || disp == "flex" || disp == "visible") { c.setVisible(true); }
+    }
+    if (s.has("enabled")) { c.setEnabled(s.flag("enabled", true)); }
+    if (s.has("disabled")) { c.setEnabled(s.flag("disabled", false) == false); }
+    if (s.has("radius")) { c.setCornerRadius(s.number("radius", 0, 0)); }
+    if (s.has("corner-radius")) { c.setCornerRadius(s.number("corner-radius", 0, 0)); }
+    if (s.has("border-radius")) { c.setCornerRadius(s.number("border-radius", 0, 0)); }
+    if (s.has("pinned")) { c.setPinned(s.flag("pinned", false)); }
+    if (styleHasAny(s, "background", "background-color")) {
+        StyleColor bg = styleColorPart(s, styleFirstOf(s, "background", "background-color"));
+        if (bg.ok()) { c.setBackground(styleToColor(bg)); }
+    }
+    if (styleHasAny(s, "color", "foreground")) {
+        StyleColor fg = ecssParseColor(s.get(styleFirstOf(s, "color", "foreground")));
+        if (fg.ok()) { c.setForeground(styleToColor(fg)); }
+    }
+    if (styleHasAny(s, "border-color", "border")) {
+        StyleColor line = styleColorPart(s, styleFirstOf(s, "border-color", "border"));
+        if (line.ok()) { c.setBorderColor(styleToColor(line)); }
+    }
+    styleApplyContent(c, s);
+}
+
+public void styleApplyContent(Control c, Style s) {
+    int k = c.controlKind();
+    bool hasText = s.has("text");
+    string txt = s.text("text");
+    if (k == kindButton) {
+        if (hasText) { (c as Button).setText(txt); }
+        if (styleHasAny(s, "kind", "variant")) { (c as Button).setKind(ecssLower(s.text(styleFirstOf(s, "kind", "variant")))); }
+        return;
+    }
+    if (k == kindLabel) {
+        if (hasText) { (c as Label).setText(txt); }
+        if (s.has("link")) { (c as Label).setLink(s.text("link")); }
+        if (s.has("font-weight")) { (c as Label).setBold(ecssLower(s.text("font-weight")) == "bold"); }
+        if (s.has("bold")) { (c as Label).setBold(s.flag("bold", false)); }
+        if (s.has("dim")) { (c as Label).setDim(s.flag("dim", false)); }
+        if (s.has("mono")) { (c as Label).setMono(s.flag("mono", false)); }
+        if (s.has("font-family")) { (c as Label).setMono(ecssLower(s.text("font-family")).indexOf("mono") >= 0); }
+        if (s.has("font-size")) {
+            string fsz = ecssLower(s.text("font-size"));
+            int px = ecssToInt(fsz, 0);
+            bool small = fsz == "small";
+            bool large = fsz == "large";
+            if (px > 0) {
+                if (px <= 12) { small = true; }
+                if (px >= 18) { large = true; }
+            }
+            (c as Label).setSmall(small);
+            (c as Label).setLarge(large);
+        }
+        return;
+    }
+    if (k == kindTextBox) {
+        if (hasText) { (c as TextBox).setText(txt); }
+        if (s.has("placeholder")) { (c as TextBox).setPlaceholder(s.text("placeholder")); }
+        return;
+    }
+    if (k == kindTextArea) {
+        if (hasText) { (c as TextArea).setText(txt); }
+        return;
+    }
+    if (k == kindCheckBox) {
+        if (s.has("checked")) { (c as CheckBox).setChecked(s.flag("checked", false)); }
+        return;
+    }
+    if (k == kindRadioButton) {
+        if (styleHasAny(s, "checked", "selected")) { (c as RadioButton).setSelected(s.flag(styleFirstOf(s, "checked", "selected"), false)); }
+        return;
+    }
+    if (k == kindToggleSwitch) {
+        if (styleHasAny(s, "checked", "on")) { (c as ToggleSwitch).setOn(s.flag(styleFirstOf(s, "checked", "on"), false)); }
+        return;
+    }
+    if (k == kindSlider) {
+        if (s.has("dual")) { (c as Slider).setDual(s.flag("dual", false)); }
+        if (s.has("value")) { (c as Slider).setValue(s.number("value", 0, 0)); }
+        if (s.has("second-value")) { (c as Slider).setSecondValue(s.number("second-value", 0, 0)); }
+        return;
+    }
+    if (k == kindProgressBar) {
+        if (styleHasAny(s, "max", "maximum")) { (c as ProgressBar).setMaximum(s.number(styleFirstOf(s, "max", "maximum"), 0, 100)); }
+        if (s.has("value")) { (c as ProgressBar).setValue(s.number("value", 0, 0)); }
+        if (s.has("indeterminate")) { (c as ProgressBar).setIndeterminate(s.flag("indeterminate", false)); }
+        return;
+    }
+    if (k == kindTabControl) {
+        if (styleHasAny(s, "selected", "active")) { (c as TabControl).setActiveTab(s.number(styleFirstOf(s, "selected", "active"), 0, 0)); }
+        return;
+    }
+    if (k == kindDropDownSelector) {
+        if (s.has("selected")) { (c as DropDownSelector).setSelected(s.number("selected", 0, 0)); }
+        return;
+    }
+    if (k == kindDropDownMenu) {
+        if (s.has("trigger")) {
+            string trig = ecssLower(s.text("trigger"));
+            if (trig == "click") { (c as DropDownMenu).setTrigger(MENU_TRIGGER_CLICK()); }
+            if (trig == "hover") { (c as DropDownMenu).setTrigger(MENU_TRIGGER_HOVER()); }
+        }
+        if (s.has("chrome")) { (c as DropDownMenu).setChrome(s.flag("chrome", true)); }
+        if (s.has("flat")) { (c as DropDownMenu).setFlat(s.flag("flat", false)); }
+        return;
+    }
+    if (k == kindClipboardCopy) {
+        if (hasText) { (c as ClipboardCopyControl).setText(txt); }
+        return;
+    }
+    if (k == kindPopup) {
+        if (hasText) { (c as Popup).setText(txt); }
+        if (s.has("title")) { (c as Popup).setTitle(s.text("title")); }
+        if (s.has("modal")) { (c as Popup).setModal(s.flag("modal", true)); }
+        return;
+    }
+    if (k == kindTitleBar) {
+        // A13: chained as-cast -- a local bound from the cast copies the
+        // instance on copy-on-bind compilers (v0.7.11) and the styling
+        // would mutate a copy that dies at the end of the branch.
+        if (s.has("title")) { (c as TitleBar).setTitle(s.text("title")); }
+        if (s.has("title-align")) {
+            string ta2 = ecssLower(s.text("title-align"));
+            if (ta2 == "left") { (c as TitleBar).setTitleAlign(TITLE_ALIGN_LEFT()); }
+            if (ta2 == "center") { (c as TitleBar).setTitleAlign(TITLE_ALIGN_CENTER()); }
+            if (ta2 == "right") { (c as TitleBar).setTitleAlign(TITLE_ALIGN_RIGHT()); }
+        }
+        if (s.has("icon")) { (c as TitleBar).setIcon(s.text("icon")); }
+        if (s.has("icon-text")) { (c as TitleBar).setIconText(s.text("icon-text")); }
+        if (s.has("icon-position")) { (c as TitleBar).setIconLeading(ecssLower(s.text("icon-position")) == "leading"); }
+        if (s.has("maximize")) { (c as TitleBar).setMaximizeShown(s.flag("maximize", true)); }
+        return;
+    }
+    if (k == kindBox) {
+        if (s.has("card")) { (c as Box).setCardMode(s.flag("card", false)); }
+        if (s.has("chip")) { (c as Box).setChipMode(s.flag("chip", false)); }
+        return;
+    }
+    if (k == kindView) {
+        if (styleHasAny(s, "scroll", "overflow")) {
+            string pol = ecssLower(s.text(styleFirstOf(s, "scroll", "overflow")));
+            if (pol == "hidden") { pol = "never"; }
+            if (pol == "scroll") { pol = "always"; }
+            (c as View).setScrollPolicy(pol);
+        }
+        return;
+    }
+    if (k == kindImage) {
+        if (styleHasAny(s, "source", "src")) { (c as Image).setPath(s.text(styleFirstOf(s, "source", "src"))); }
+        return;
+    }
+    if (k == kindSVGView) {
+        if (styleHasAny(s, "source", "src")) { (c as SVGView).setPath(s.text(styleFirstOf(s, "source", "src"))); }
+        return;
+    }
+    if (k == kindDateTimePicker) {
+        if (s.has("value")) { (c as DateTimePicker).setValue(s.text("value")); }
+        return;
+    }
+    if (k == kindColorPicker) {
+        if (s.has("value")) {
+            StyleColor pick = ecssParseColor(s.get("value"));
+            if (pick.ok()) { (c as ColorPicker).setPicked(styleToColor(pick)); }
+        }
+        return;
+    }
+}

@@ -1,0 +1,6 @@
+Window (Logic = "filename.sr", StyleSheet = "spec.ecss") {
+
+    Button (OnClick = "FunctionName", Text, Class="X");
+
+    ProgressBar (Name = "ProgressBar1", Width= 200, Height =500);
+}

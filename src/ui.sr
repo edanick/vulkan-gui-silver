@@ -1,0 +1,1129 @@
+mod export gui;
+
+// ui.sr -- Ui: an eml document turned into a live window.
+//
+//   Ui ui = loadUi("app.eml");                // markup + its StyleSheet
+//   ui.on("Clicked", (void () { Clicked(); }));
+//   ProgressBar bar = ui.progressBar("ProgressBar1");
+//
+// What the builder does, in order:
+//   1. parse the markup (eml.sr) and the stylesheet (ecss.qs);
+//   2. create one control per element (the factory below), give it its
+//      Name / Class, and turn every other attribute into the control's own
+//      style (Width = 200 -> width: 200, Text = "Go" -> text: "Go"), so
+//      attributes and ecss rules feed ONE property pipeline and an
+//      attribute always beats a sheet rule (inline weight);
+//   3. expand item children (Item / Option / Tab / Menu / MenuItem / Row /
+//      Node) into the owning control's own add* calls;
+//   4. record every On* attribute as a pending binding (handler name ->
+//      control event) -- Silver function values cannot be looked up by
+//      name, so the app (or emlc-generated code) hands each handler over
+//      with on(name, handler);
+//   5. style the tree (styling.sr): sheet + own style, then layout.
+//
+// The window: the root Window element becomes a GuiHost (App + Window
+// + views) with a plain title. Its children land in one root View that
+// styles as type Window; Page children instead become separate views
+// (showPage switches). Window events OnLoad / OnClose / OnFrame are fired
+// by the host pump through fireWindowEvent().
+//
+// Code and markup mix freely: find() any named control and drive it from
+// code, append() code-built controls (they are styled by the same sheet),
+// restyle() after changing classes or adding rules.
+
+class UiBinding {
+    public Control target;
+    public string evt;
+    public string handler;
+    public int scope;
+    public DropDownMenu menu;
+    public string menuName;
+    public string itemText;
+    public bool bound;
+    void () fn;
+
+    construct(Control target, string evt, string handler, int scope) {
+        this.target = target;
+        this.evt = evt;
+        this.handler = handler;
+        this.scope = scope;
+        this.menuName = "";
+        this.itemText = "";
+        this.bound = false;
+        this.fn = (void () { });
+    }
+
+    public void setFn(void () h) {
+        this.fn = h;
+        this.bound = true;
+    }
+
+    public void invoke() {
+        if (this.bound == false) { return; }
+        this.fn();
+    }
+}
+
+// Binding scopes: a control event, a window event, a menu item route.
+int UI_SCOPE_CONTROL = 0;
+int UI_SCOPE_WINDOW = 1;
+int UI_SCOPE_MENU = 2;
+
+class Ui {
+    private GuiHost uhost;
+    private View uroot;
+    private View[] upages;
+    private string[] upageNames;
+    private StyleSheet usheet;
+    private string ubase;
+    private string ulogic;
+    private string usheetPath;
+    private string utitle;
+    private int uw;
+    private int uh;
+    private string[] uerrs;
+    private string[] uwarns;
+    private string[] unames;
+    private Control[] uctls;
+    private UiBinding[] ubinds;
+    private bool uloaded;
+    private string uthemeName;
+    private bool ucustomBar;
+
+    construct() {
+        this.upages = [];
+        this.upageNames = [];
+        this.usheet = new StyleSheet();
+        this.ubase = "";
+        this.ulogic = "";
+        this.usheetPath = "";
+        this.utitle = "";
+        this.uw = 800;
+        this.uh = 600;
+        this.uerrs = [];
+        this.uwarns = [];
+        this.unames = [];
+        this.uctls = [];
+        this.ubinds = [];
+        this.uloaded = false;
+        this.uthemeName = "";
+        this.ucustomBar = false;
+    }
+
+    // ---- diagnostics ----
+
+    public bool ok() { return this.uerrs.length == 0; }
+
+    public int errorCount() { return this.uerrs.length; }
+
+    public string errorAt(int i) {
+        if (i < 0 || i >= this.uerrs.length) { return ""; }
+        return this.uerrs[i];
+    }
+
+    public int warningCount() { return this.uwarns.length; }
+
+    public string warningAt(int i) {
+        if (i < 0 || i >= this.uwarns.length) { return ""; }
+        return this.uwarns[i];
+    }
+
+    public void addError(string message) { this.uerrs.push(message); }
+
+    public void addWarning(string message) { this.uwarns.push(message); }
+
+    // Every error and warning, one per line ("" when clean).
+    public string report() {
+        string out = "";
+        for (int i = 0; i < this.uerrs.length; i++) { out = out + "error: " + this.uerrs[i] + "\n"; }
+        for (int j = 0; j < this.uwarns.length; j++) { out = out + "warning: " + this.uwarns[j] + "\n"; }
+        return out;
+    }
+
+    // ---- window facts ----
+
+    public GuiHost host() { return this.uhost; }
+
+    public App app() {
+        if (this.uhost == null) { return null; }
+        return this.uhost.app();
+    }
+
+    public Window window() {
+        if (this.uhost == null) { return null; }
+        return this.uhost.window();
+    }
+
+    public string title() { return this.utitle; }
+
+    public int width() { return this.uw; }
+
+    public int height() { return this.uh; }
+
+    public string logic() { return this.ulogic; }
+
+    public string styleSheetPath() { return this.usheetPath; }
+
+    public string themeName() { return this.uthemeName; }
+
+    public bool customTitleBar() { return this.ucustomBar; }
+
+    public StyleSheet styles() { return this.usheet; }
+
+    // ---- pages ----
+
+    public int pageCount() { return this.upages.length; }
+
+    public View pageAt(int i) {
+        if (i < 0 || i >= this.upages.length) { return null; }
+        return this.upages[i];
+    }
+
+    public string pageNameAt(int i) {
+        if (i < 0 || i >= this.upageNames.length) { return ""; }
+        return this.upageNames[i];
+    }
+
+    public View page(string name) {
+        for (int i = 0; i < this.upageNames.length; i++) {
+            if (this.upageNames[i] == name) { return this.upages[i]; }
+        }
+        return null;
+    }
+
+    public bool showPage(string name) {
+        for (int i = 0; i < this.upageNames.length; i++) {
+            if (this.upageNames[i] == name) {
+                if (this.uhost != null) { this.uhost.showViewAt(i); }
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // The visible root view (the active page).
+    public View view() {
+        if (this.uhost != null) {
+            int at = this.uhost.activeViewIndex();
+            if (at >= 0 && at < this.upages.length) { return this.upages[at]; }
+        }
+        if (this.upages.length > 0) { return this.upages[0]; }
+        return null;
+    }
+
+    // ---- named controls ----
+
+    public void register(Control c) {
+        if (c == null) { return; }
+        string n = c.name();
+        if (n == "") { return; }
+        for (int i = 0; i < this.unames.length; i++) {
+            if (this.unames[i] == n) {
+                this.addError("duplicate Name '" + n + "'");
+                return;
+            }
+        }
+        this.unames.push(n);
+        this.uctls.push(c);
+    }
+
+    public int namedCount() { return this.unames.length; }
+
+    public string namedAt(int i) {
+        if (i < 0 || i >= this.unames.length) { return ""; }
+        return this.unames[i];
+    }
+
+    public Control find(string name) {
+        for (int i = 0; i < this.unames.length; i++) {
+            if (this.unames[i] == name) { return this.uctls[i]; }
+        }
+        return null;
+    }
+
+    public bool has(string name) { return this.find(name) != null; }
+
+    Control findKind(string name, int kind) {
+        Control c = this.find(name);
+        if (c == null) { return null; }
+        if (c.controlKind() != kind) { return null; }
+        return c;
+    }
+
+    public Box box(string name) { return this.findKind(name, kindBox) as Box; }
+
+    public Button button(string name) { return this.findKind(name, kindButton) as Button; }
+
+    public Label label(string name) { return this.findKind(name, kindLabel) as Label; }
+
+    public TextBox textBox(string name) { return this.findKind(name, kindTextBox) as TextBox; }
+
+    public TextArea textArea(string name) { return this.findKind(name, kindTextArea) as TextArea; }
+
+    public CheckBox checkBox(string name) { return this.findKind(name, kindCheckBox) as CheckBox; }
+
+    public RadioButton radioButton(string name) { return this.findKind(name, kindRadioButton) as RadioButton; }
+
+    public ToggleSwitch toggleSwitch(string name) { return this.findKind(name, kindToggleSwitch) as ToggleSwitch; }
+
+    public Slider slider(string name) { return this.findKind(name, kindSlider) as Slider; }
+
+    public ProgressBar progressBar(string name) { return this.findKind(name, kindProgressBar) as ProgressBar; }
+
+    public ListView listView(string name) { return this.findKind(name, kindListView) as ListView; }
+
+    public CheckListView checkListView(string name) { return this.findKind(name, kindCheckListView) as CheckListView; }
+
+    public TreeView treeView(string name) { return this.findKind(name, kindTreeView) as TreeView; }
+
+    public Table table(string name) { return this.findKind(name, kindTable) as Table; }
+
+    public TabControl tabControl(string name) { return this.findKind(name, kindTabControl) as TabControl; }
+
+    public DropDownMenu dropDownMenu(string name) { return this.findKind(name, kindDropDownMenu) as DropDownMenu; }
+
+    public DropDownSelector dropDownSelector(string name) { return this.findKind(name, kindDropDownSelector) as DropDownSelector; }
+
+    public ColorPicker colorPicker(string name) { return this.findKind(name, kindColorPicker) as ColorPicker; }
+
+    public DateTimePicker dateTimePicker(string name) { return this.findKind(name, kindDateTimePicker) as DateTimePicker; }
+
+    public Image image(string name) { return this.findKind(name, kindImage) as Image; }
+
+    public SVGView svgView(string name) { return this.findKind(name, kindSVGView) as SVGView; }
+
+    public Canvas canvas(string name) { return this.findKind(name, kindCanvas) as Canvas; }
+
+    public Popup popup(string name) { return this.findKind(name, kindPopup) as Popup; }
+
+    public ClipboardCopyControl clipboardCopy(string name) { return this.findKind(name, kindClipboardCopy) as ClipboardCopyControl; }
+
+    public View subView(string name) { return this.findKind(name, kindView) as View; }
+
+    // ---- code-built additions ----
+
+    // Adds a code-built control to the active page (or to the named
+    // parent) and restyles, so sheet rules and flow layout reach it.
+    public void append(Control c) {
+        View v = this.view();
+        if (v == null) { return; }
+        if (c == null) { return; }
+        v.append(c);
+        this.register(c);
+        this.restyle();
+    }
+
+    public bool appendTo(string parentName, Control c) {
+        Control p = this.find(parentName);
+        if (p == null) { return false; }
+        if (c == null) { return false; }
+        if (p.controlKind() == kindView) {
+            (p as View).append(c);
+        } else {
+            p.add(c);
+        }
+        this.register(c);
+        this.restyle();
+        return true;
+    }
+
+    // ---- styles ----
+
+    public void setStyles(StyleSheet sheet) {
+        if (sheet == null) { sheet = new StyleSheet(); }
+        this.usheet = sheet;
+        this.restyle();
+    }
+
+    public bool addStyles(string ecssText) {
+        bool clean = this.usheet.parseFrom(ecssText, this.ubase);
+        this.restyle();
+        return clean;
+    }
+
+    // Re-resolves sheet + own styles and re-runs layout on every page.
+    // Values set from code since the last restyle are overwritten only
+    // where a style names them (a sheet `text:` resets a label's text).
+    public void restyle() {
+        for (int i = 0; i < this.upages.length; i++) {
+            // A13: chained element access -- a local bound from the array
+            // copies the View on copy-on-bind compilers (v0.7.11), and the
+            // pass would place/shift a copy that dies at the end of the
+            // loop while its shared children keep the shifted rects.
+            if (this.upages[i] == null) { continue; }
+            StylePath prefix = new StylePath();
+            if (this.upages[i] != this.uroot) {
+                if (this.uroot != null) { prefix.push(styleElementOf(this.uroot)); }
+            }
+            applyStyleSheetIn(this.upages[i], prefix, this.usheet);
+        }
+        if (this.uhost != null) { this.uhost.markDirty(); }
+    }
+
+    // ---- bindings ----
+
+    public int bindingCount() { return this.ubinds.length; }
+
+    public UiBinding bindingAt(int i) {
+        if (i < 0 || i >= this.ubinds.length) { return null; }
+        return this.ubinds[i];
+    }
+
+    public void addBinding(UiBinding b) {
+        if (b == null) { return; }
+        this.ubinds.push(b);
+    }
+
+    // Distinct handler names the markup asks for, in first-use order.
+    public string[] handlerNames() {
+        string[] out = [];
+        for (int i = 0; i < this.ubinds.length; i++) {
+            UiBinding b = this.ubinds[i];
+            bool seen = false;
+            for (int j = 0; j < out.length; j++) {
+                if (out[j] == b.handler) { seen = true; }
+            }
+            if (seen == false) { out.push(b.handler); }
+        }
+        return out;
+    }
+
+    public int unboundCount() {
+        int n = 0;
+        for (int i = 0; i < this.ubinds.length; i++) {
+            UiBinding b = this.ubinds[i];
+            if (b.bound == false) { n++; }
+        }
+        return n;
+    }
+
+    // Hands handler h to every event the markup bound to name. Returns how
+    // many events it reached (0 = the markup never names this handler).
+    public int on(string name, void () h) {
+        int hits = 0;
+        for (int i = 0; i < this.ubinds.length; i++) {
+            UiBinding b = this.ubinds[i];
+            if (b.handler != name) { continue; }
+            b.setFn(h);
+            if (b.scope == UI_SCOPE_CONTROL) { uiAttach(b.target, b.evt, h); }
+            hits++;
+        }
+        if (hits == 0) { this.addWarning("on(\"" + name + "\"): no element uses this handler"); }
+        return hits;
+    }
+
+    // Runs the handler bound to name once (tests, scripted demos).
+    public bool fire(string name) {
+        for (int i = 0; i < this.ubinds.length; i++) {
+            UiBinding b = this.ubinds[i];
+            if (b.handler != name) { continue; }
+            if (b.bound == false) { continue; }
+            b.invoke();
+            return true;
+        }
+        return false;
+    }
+
+    // Window events: "onload", "onclose", "onframe" (case-insensitive).
+    public void fireWindowEvent(string evt) {
+        string want = ecssLower(evt);
+        for (int i = 0; i < this.ubinds.length; i++) {
+            UiBinding b = this.ubinds[i];
+            if (b.scope != UI_SCOPE_WINDOW) { continue; }
+            if (b.evt != want) { continue; }
+            b.invoke();
+        }
+    }
+
+    // Fires OnLoad exactly once (the host calls this before its pump).
+    public void start() {
+        if (this.uloaded) { return; }
+        this.uloaded = true;
+        this.fireWindowEvent("onload");
+    }
+
+    // Runs the MenuItem route matching m's latest pick, plus a menu-level
+    // OnSelect. True when anything ran.
+    public bool routeMenu(DropDownMenu m) {
+        bool ran = false;
+        for (int i = 0; i < this.ubinds.length; i++) {
+            UiBinding b = this.ubinds[i];
+            if (b.scope != UI_SCOPE_MENU) { continue; }
+            if (b.menu != m) { continue; }
+            if (b.itemText == "") {
+                b.invoke();
+                ran = true;
+                continue;
+            }
+            if (b.itemText != m.selected()) { continue; }
+            if (b.menuName != m.selectedMenu()) { continue; }
+            b.invoke();
+            ran = true;
+        }
+        return ran;
+    }
+
+    public void destroy() {
+        if (this.uhost != null) { this.uhost.destroy(); }
+        this.unames = [];
+        this.uctls = [];
+    }
+
+    // ---- building (loadUi / loadUiText drive these) ----
+
+    public void build(EmlDocument doc, string styleText, string baseDir, string origin) {
+        this.ubase = baseDir;
+        for (int i = 0; i < doc.errorCount(); i++) { this.addError(origin + " " + doc.errorAt(i)); }
+        EmlNode win = null;
+        EmlNode[] loose = [];
+        for (int r = 0; r < doc.rootCount(); r++) {
+            EmlNode n = doc.rootAt(r);
+            if (n.kindName() == "window") {
+                if (win != null) {
+                    this.addError(origin + " line " + n.line() + ": only one Window per document");
+                    continue;
+                }
+                win = n;
+                continue;
+            }
+            loose.push(n);
+        }
+        if (win == null) { win = new EmlNode("Window", 1); }
+        for (int k = 0; k < loose.length; k++) { win.addChild(loose[k]); }
+
+        this.ulogic = win.attr("logic");
+        this.usheetPath = win.attrOr("stylesheet", win.attr("styles"));
+        // An extension theme (Theme = "pro", ...) installs its look and
+        // base styles first; base styles parse under the app's own sheet.
+        bool extTheme = extensionTheme(ecssLower(win.attr("theme")));
+        string base = baseStyles();
+        if (base != "") { this.usheet.parseFrom(base, baseDir); }
+        if (styleText != "") {
+            this.usheet.parseFrom(styleText, baseDir);
+        } else {
+            if (this.usheetPath != "") {
+                string full = this.usheetPath;
+                if (ecssIsAbsolute(full) == false) { full = baseDir + full; }
+                this.usheet.load(full);
+            }
+        }
+        for (int e = 0; e < this.usheet.errorCount(); e++) {
+            this.addError("stylesheet " + this.usheet.errorAt(e));
+        }
+
+        View root = new View(0, 0, 800, 600);
+        root.setStyleType("Window");
+        root.setFlowChildren(true);
+        this.uroot = root;
+        uiApplyAttributes(this, root, win);
+        StylePath rootPath = new StylePath();
+        rootPath.push(styleElementOf(root));
+        Style rs = resolveControlStyle(root, rootPath, this.usheet);
+        this.uw = styleLength(rs.part("size", 0), 0, 800);
+        this.uh = styleLength(rs.part("size", 1), 0, 600);
+        if (rs.has("width")) { this.uw = styleLength(rs.part("width", 0), 0, this.uw); }
+        if (rs.has("height")) { this.uh = styleLength(rs.part("height", 0), 0, this.uh); }
+        this.utitle = rs.text("title");
+        if (this.utitle == "") { this.utitle = "Silver App"; }
+        this.uthemeName = ecssLower(win.attr("theme"));
+        this.ucustomBar = ecssLower(win.attr("titlebar")) == "custom";
+        root.setSize(this.uw, this.uh);
+
+        string winName = root.name();
+        if (winName == "") { winName = "main"; }
+        GuiHost h = new GuiHost(winName, this.utitle, this.uw, this.uh);
+        h.setPlainTitle(true);
+        this.uhost = h;
+        if (this.ucustomBar) { h.window().setTitleBars(TitleBars.CUSTOM); }
+        if (this.uthemeName == "dark") { h.app().useTheme(themeDark()); }
+        if (this.uthemeName == "light") { h.app().useTheme(themeLight()); }
+        if (extTheme || themePinned()) { h.app().useTheme(currentTheme()); }
+
+        bool hasPages = false;
+        for (int c = 0; c < win.childCount(); c++) {
+            if (win.childAt(c).kindName() == "page") { hasPages = true; }
+        }
+        if (hasPages) {
+            for (int p = 0; p < win.childCount(); p++) {
+                EmlNode pn = win.childAt(p);
+                if (pn.kindName() != "page") {
+                    this.addError(origin + " line " + pn.line() + ": " + pn.type() + " must sit inside a Page when the Window has pages");
+                    continue;
+                }
+                View pv = new View(0, 0, this.uw, this.uh);
+                pv.setStyleType("Page");
+                pv.setFlowChildren(true);
+                uiApplyAttributes(this, pv, pn);
+                string pname = pv.name();
+                if (pname == "") { pname = "Page" + (this.upages.length + 1); }
+                this.buildChildren(pv, pn);
+                this.upages.push(pv);
+                this.upageNames.push(pname);
+                h.addView(pv, pname);
+            }
+        } else {
+            this.buildChildren(root, win);
+            this.upages.push(root);
+            this.upageNames.push("Main");
+            h.addView(root, "Main");
+        }
+        this.restyle();
+        uiRegistryAdd(this);
+    }
+
+    public void buildChildren(Control parent, EmlNode node) {
+        for (int i = 0; i < node.childCount(); i++) {
+            EmlNode kid = node.childAt(i);
+            if (extensionChild(this, parent, kid)) { continue; }
+            if (uiIsItemType(kid.kindName())) {
+                uiAddItem(this, parent, kid);
+                continue;
+            }
+            Control c = uiCreate(this, kid);
+            if (c == null) { continue; }
+            uiApplyAttributes(this, c, kid);
+            if (parent.controlKind() == kindView) {
+                (parent as View).append(c);
+            } else {
+                parent.add(c);
+            }
+            if (c.controlKind() == kindDropDownMenu) {
+                c.setFlowChildren(false);
+                (c as DropDownMenu).onSelect((void () { uiMenuDispatch(); }));
+            }
+            this.buildChildren(c, kid);
+        }
+    }
+}
+
+// ---- styling with an ancestor prefix (pages style under the Window) ----
+
+public void applyStyleSheetIn(Control root, StylePath prefix, StyleSheet sheet) {
+    if (root == null) { return; }
+    StylePath path = new StylePath();
+    if (prefix != null) {
+        for (int i = 0; i < prefix.depth(); i++) { path.push(prefix.at(i)); }
+    }
+    path.push(styleElementOf(root));
+    Style rs = resolveControlStyle(root, path, sheet);
+    applyControlStyle(root, rs);
+    extensionLayout(root, rs, path, sheet);
+    styleChildren(root, rs, path, sheet);
+    extensionLayoutAfter(root, rs, path, sheet);
+}
+
+// ---- factory ----
+
+public bool uiIsItemType(string t) {
+    if (t == "item" || t == "option" || t == "tab" || t == "menu") { return true; }
+    if (t == "menuitem" || t == "separator" || t == "row" || t == "node") { return true; }
+    return false;
+}
+
+public int uiTextWidth(string text) {
+    int n = text.length;
+    return n * FONT_SIZE * 6 / 10;
+}
+
+// One control per element type (aliases in the second column of each
+// check). Unknown types are reported and skipped with their subtree.
+public Control uiCreate(Ui ui, EmlNode n) {
+    string t = n.kindName();
+    string text = "";
+    if (n.has("text")) {
+        if (n.attrBareAt(n.attrIndex("text")) == false) { text = n.attr("text"); }
+    }
+    if (t == "box" || t == "panel" || t == "group") {
+        Box bx = new Box(0, 0, 300, 160);
+        bx.setFlowChildren(true);
+        return bx;
+    }
+    if (t == "button") {
+        Button b = new Button(text);
+        int bw = b.minWidth();
+        if (bw < 120) { bw = 120; }
+        b.setSize(bw, 36);
+        return b;
+    }
+    if (t == "label" || t == "text") {
+        Label l = new Label(text);
+        l.setSize(uiTextWidth(text) + 8, 20);
+        return l;
+    }
+    if (t == "textbox" || t == "input") {
+        TextBox tb = new TextBox(n.attrOr("kind", "text"));
+        tb.setSize(220, 36);
+        return tb;
+    }
+    if (t == "passwordbox") {
+        TextBox pw = new TextBox("password");
+        pw.setSize(220, 36);
+        return pw;
+    }
+    if (t == "textarea") { return new TextArea(0, 0, 320, 120); }
+    if (t == "checkbox") {
+        CheckBox cb = new CheckBox(text);
+        cb.setSize(uiTextWidth(text) + 34, 24);
+        return cb;
+    }
+    if (t == "radiobutton" || t == "radio") {
+        RadioButton rb = new RadioButton(text, n.attrOr("group", "default"));
+        rb.setSize(uiTextWidth(text) + 34, 24);
+        return rb;
+    }
+    if (t == "toggleswitch" || t == "toggle" || t == "switch") { return new ToggleSwitch(0, 0, 44, 24); }
+    if (t == "slider") {
+        Slider sl = new Slider(n.attrInt("min", 0), n.attrInt("max", 100), n.attrInt("value", 0));
+        sl.setSize(200, 26);
+        return sl;
+    }
+    if (t == "progressbar" || t == "progress") { return new ProgressBar(0, 0, 200, 8); }
+    if (t == "listview" || t == "list") { return new ListView(0, 0, 220, 160); }
+    if (t == "checklistview" || t == "checklist") { return new CheckListView(0, 0, 220, 160); }
+    if (t == "treeview" || t == "tree") { return new TreeView(0, 0, 220, 200); }
+    if (t == "table" || t == "grid") {
+        Table tbl = new Table(0, 0, 400, 200);
+        if (n.has("columns")) { tbl.setColumns(uiSplitItems(n.attr("columns"))); }
+        return tbl;
+    }
+    if (t == "tabcontrol" || t == "tabs") { return new TabControl(0, 0, 300, 32); }
+    if (t == "dropdownmenu" || t == "menubar") { return new DropDownMenu(0, 0, 600, 32); }
+    if (t == "dropdownselector" || t == "dropdown" || t == "select") { return new DropDownSelector(0, 0, 200, 36); }
+    if (t == "colorpicker") { return new ColorPicker(0, 0, 240, 200); }
+    if (t == "datetimepicker" || t == "datepicker") { return new DateTimePicker(0, 0, 220, 36); }
+    if (t == "image") { return new Image(n.attrOr("source", n.attr("src"))); }
+    if (t == "svgview" || t == "svg") { return new SVGView(n.attrOr("source", n.attr("src"))); }
+    if (t == "canvas") { return new Canvas(0, 0, 200, 120); }
+    if (t == "clipboardcopycontrol" || t == "copybutton") { return new ClipboardCopyControl(text); }
+    if (t == "horizontalline" || t == "hr" || t == "line") { return new HorizontalLine(0, 0, 300); }
+    if (t == "titlebar") { return new TitleBar(n.attrOr("title", text)); }
+    if (t == "popup") { return new Popup(text); }
+    if (t == "view") {
+        View v = new View(0, 0, 300, 200);
+        v.setFlowChildren(true);
+        return v;
+    }
+    if (t == "window" || t == "page") {
+        ui.addError("line " + n.line() + ": " + n.type() + " is only allowed at the top of the document");
+        return null;
+    }
+    Control ext = extensionCreate(ui, n);
+    if (ext != null) { return ext; }
+    ui.addError("line " + n.line() + ": unknown element '" + n.type() + "'");
+    return null;
+}
+
+// "a, b, c" (or quoted parts) -> ["a", "b", "c"].
+public string[] uiSplitItems(string list) {
+    string[] raw = ecssSplitCommas(list);
+    string[] out = [];
+    for (int i = 0; i < raw.length; i++) {
+        string item = ecssUnquote(raw[i]);
+        if (item == "") { continue; }
+        out.push(item);
+    }
+    return out;
+}
+
+// ---- attributes ----
+
+// Attribute name -> ecss property name: BorderColor -> border-color.
+public string uiKebab(string name) {
+    string upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    string out = "";
+    int n = name.length;
+    for (int i = 0; i < n; i++) {
+        string c = name[i];
+        if (upper.indexOf(c) >= 0) {
+            if (i > 0) {
+                string prev = name[i - 1];
+                if (prev != "-" && upper.indexOf(prev) < 0) { out = out + "-"; }
+            }
+            out = out + ecssLower(c);
+        } else {
+            out = out + c;
+        }
+    }
+    return out;
+}
+
+public bool uiIsStyleProperty(string p) {
+    if (p == "x" || p == "y" || p == "left" || p == "top") { return true; }
+    if (p == "width" || p == "height" || p == "size" || p == "location") { return true; }
+    if (p == "layout" || p == "padding" || p == "gap" || p == "align") { return true; }
+    if (p == "background" || p == "background-color" || p == "color" || p == "foreground") { return true; }
+    if (p == "border" || p == "border-color" || p == "radius" || p == "corner-radius" || p == "border-radius") { return true; }
+    if (p == "visible" || p == "display" || p == "enabled" || p == "disabled" || p == "pinned") { return true; }
+    if (p == "text" || p == "kind" || p == "variant" || p == "value" || p == "second-value") { return true; }
+    if (p == "max" || p == "maximum" || p == "indeterminate" || p == "dual") { return true; }
+    if (p == "checked" || p == "selected" || p == "on" || p == "active") { return true; }
+    if (p == "link" || p == "bold" || p == "dim" || p == "mono") { return true; }
+    if (p == "font-weight" || p == "font-size" || p == "font-family" || p == "placeholder") { return true; }
+    if (p == "trigger" || p == "modal" || p == "title" || p == "title-align") { return true; }
+    if (p == "icon" || p == "icon-text" || p == "icon-position" || p == "maximize") { return true; }
+    if (p == "chrome" || p == "flat") { return true; }
+    if (p == "card" || p == "chip" || p == "scroll" || p == "overflow" || p == "source" || p == "src") { return true; }
+    return extensionProperty(p);
+}
+
+// Values kept as exact text (quoted into the style so spaces and quotes
+// survive); everything else is stored raw (numbers, lists, colours).
+public bool uiIsTextProperty(string p) {
+    if (p == "text" || p == "link" || p == "title" || p == "placeholder") { return true; }
+    if (p == "source" || p == "src") { return true; }
+    if (p == "icon" || p == "icon-text") { return true; }
+    return extensionTextProperty(p);
+}
+
+// Attributes the factory / builder consumed itself (never style, never warn).
+public bool uiIsBuilderAttribute(string p, string type) {
+    if (p == "name" || p == "class" || p == "style") { return true; }
+    if (p == "logic" || p == "style-sheet" || p == "stylesheet" || p == "styles" || p == "theme" || p == "title-bar" || p == "titlebar") { return true; }
+    if (p == "items" || p == "columns" || p == "group") { return true; }
+    if (p == "kind") {
+        if (type == "textbox" || type == "input") { return true; }
+    }
+    if (p == "min" || p == "max") {
+        if (type == "slider") { return true; }
+    }
+    return false;
+}
+
+public void uiApplyAttributes(Ui ui, Control c, EmlNode n) {
+    string type = n.kindName();
+    for (int i = 0; i < n.attrCount(); i++) {
+        string raw = n.attrNameAt(i);
+        string value = n.attrValueAt(i);
+        string p = uiKebab(raw);
+        if (p == "name") {
+            c.setName(value);
+            ui.register(c);
+            continue;
+        }
+        if (p == "class") {
+            c.setStyleClass(value);
+            continue;
+        }
+        if (p == "style") {
+            c.setInlineStyle(value);
+            continue;
+        }
+        if (p == "items") {
+            uiAddItems(ui, c, uiSplitItems(value), n.line());
+            continue;
+        }
+        if (ecssStartsWith(p, "on-") || ecssStartsWith(p, "on")) {
+            string evt = ecssReplaceAll(p, "-", "");
+            if (evt.length > 2) {
+                if (uiIsStyleProperty(p) == false) {
+                    uiRecordEvent(ui, c, n, evt, value);
+                    continue;
+                }
+            }
+        }
+        if (uiIsBuilderAttribute(p, type)) { continue; }
+        if (uiIsStyleProperty(p)) {
+            if (n.attrBareAt(i)) {
+                if (p == "text") { value = ""; }
+            }
+            if (uiIsTextProperty(p)) {
+                c.setStyleProperty(p, ecssQuote(value));
+            } else {
+                c.setStyleProperty(p, value);
+            }
+            continue;
+        }
+        ui.addWarning("line " + n.line() + ": " + n.type() + " ignores unknown attribute '" + raw + "'");
+    }
+}
+
+// ---- events ----
+
+public bool uiIsWindowEvent(string evt) {
+    if (evt == "onload" || evt == "onclose" || evt == "onframe") { return true; }
+    return false;
+}
+
+// True when a control of kind k exposes the (lower-case) event evt.
+public bool uiEventSupported(int k, string evt) {
+    if (k >= EXTENSION_FIRST) { return extensionSupports(k, evt); }
+    if (k == kindButton) { return evt == "onclick"; }
+    if (k == kindLabel) { return evt == "onlinkopen" || evt == "onclick"; }
+    if (k == kindTextBox) { return evt == "onchange" || evt == "onsubmit"; }
+    if (k == kindTextArea) { return evt == "onchange"; }
+    if (k == kindCheckBox) { return evt == "onchange"; }
+    if (k == kindRadioButton) { return evt == "onselect" || evt == "onchange"; }
+    if (k == kindToggleSwitch) { return evt == "ontoggle" || evt == "onchange"; }
+    if (k == kindSlider) { return evt == "onchange"; }
+    if (k == kindListView) { return evt == "onselect"; }
+    if (k == kindCheckListView) { return evt == "onchange"; }
+    if (k == kindTreeView) { return evt == "onselect"; }
+    if (k == kindTable) { return evt == "onselect"; }
+    if (k == kindTabControl) { return evt == "ontabchange" || evt == "onchange" || evt == "onselect"; }
+    if (k == kindDropDownSelector) { return evt == "onselect" || evt == "onchange"; }
+    if (k == kindDropDownMenu) { return evt == "onselect"; }
+    if (k == kindColorPicker) { return evt == "onpick" || evt == "onchange"; }
+    if (k == kindDateTimePicker) { return evt == "onchange"; }
+    if (k == kindClipboardCopy) { return evt == "oncopy"; }
+    if (k == kindPopup) { return evt == "ondismiss"; }
+    if (k == kindTitleBar) { return evt == "onminimize" || evt == "onmaximize" || evt == "onclose"; }
+    return false;
+}
+
+public void uiRecordEvent(Ui ui, Control c, EmlNode n, string evt, string handler) {
+    if (handler == "" || handler == "true") {
+        ui.addError("line " + n.line() + ": " + n.type() + " " + evt + " needs a handler name");
+        return;
+    }
+    if (c.controlKind() == kindView) {
+        if (c.styleType() == "Window") {
+            if (uiIsWindowEvent(evt)) {
+                ui.addBinding(new UiBinding(c, evt, handler, UI_SCOPE_WINDOW));
+                return;
+            }
+        }
+    }
+    if (c.controlKind() == kindDropDownMenu) {
+        UiBinding mb = new UiBinding(c, evt, handler, UI_SCOPE_MENU);
+        mb.menu = c as DropDownMenu;
+        ui.addBinding(mb);
+        return;
+    }
+    if (uiEventSupported(c.controlKind(), evt) == false) {
+        ui.addError("line " + n.line() + ": " + n.type() + " has no event '" + evt + "'");
+        return;
+    }
+    ui.addBinding(new UiBinding(c, evt, handler, UI_SCOPE_CONTROL));
+}
+
+// Hands h to the control's own event slot.
+public void uiAttach(Control c, string evt, void () h) {
+    if (c == null) { return; }
+    int k = c.controlKind();
+    if (k >= EXTENSION_FIRST) {
+        extensionAttach(c, evt, h);
+        return;
+    }
+    if (k == kindButton) {
+        (c as Button).onClick(h);
+        return;
+    }
+    if (k == kindLabel) {
+        (c as Label).onLinkOpen(h);
+        return;
+    }
+    if (k == kindTextBox) {
+        if (evt == "onsubmit") {
+            (c as TextBox).onSubmit(h);
+        } else {
+            (c as TextBox).onChange(h);
+        }
+        return;
+    }
+    if (k == kindTextArea) {
+        (c as TextArea).onChange(h);
+        return;
+    }
+    if (k == kindCheckBox) {
+        (c as CheckBox).onChange(h);
+        return;
+    }
+    if (k == kindRadioButton) {
+        (c as RadioButton).onSelect(h);
+        return;
+    }
+    if (k == kindToggleSwitch) {
+        (c as ToggleSwitch).onToggle(h);
+        return;
+    }
+    if (k == kindSlider) {
+        (c as Slider).onChange(h);
+        return;
+    }
+    if (k == kindListView) {
+        (c as ListView).onSelect(h);
+        return;
+    }
+    if (k == kindCheckListView) {
+        (c as CheckListView).onChange(h);
+        return;
+    }
+    if (k == kindTreeView) {
+        (c as TreeView).onSelect(h);
+        return;
+    }
+    if (k == kindTable) {
+        (c as Table).onSelect(h);
+        return;
+    }
+    if (k == kindTabControl) {
+        (c as TabControl).onTabChange(h);
+        return;
+    }
+    if (k == kindDropDownSelector) {
+        (c as DropDownSelector).onSelect(h);
+        return;
+    }
+    if (k == kindColorPicker) {
+        (c as ColorPicker).onPick(h);
+        return;
+    }
+    if (k == kindDateTimePicker) {
+        (c as DateTimePicker).onChange(h);
+        return;
+    }
+    if (k == kindClipboardCopy) {
+        (c as ClipboardCopyControl).onCopy(h);
+        return;
+    }
+    if (k == kindPopup) {
+        (c as Popup).onDismiss(h);
+        return;
+    }
+    if (k == kindTitleBar) {
+        // A13: chained as-cast -- a local bound from the cast copies the
+        // instance on copy-on-bind compilers (v0.7.11) and the handler
+        // would land on a copy that dies at the end of the branch.
+        if (evt == "onminimize") { (c as TitleBar).onMinimize(h); }
+        if (evt == "onmaximize") { (c as TitleBar).onMaximize(h); }
+        if (evt == "onclose") { (c as TitleBar).onClosePress(h); }
+        return;
+    }
+}
+
+// ---- item children ----
+
+public void uiAddItems(Ui ui, Control c, string[] items, int atLine) {
+    for (int i = 0; i < items.length; i++) {
+        EmlNode fake = new EmlNode("Item", atLine);
+        fake.addAttr("Text", items[i], false);
+        uiAddItem(ui, c, fake);
+    }
+}
+
+public void uiAddItem(Ui ui, Control c, EmlNode n) {
+    string t = n.kindName();
+    string text = n.attrOr("text", n.attr("value"));
+    int k = c.controlKind();
+    if (k == kindListView) {
+        (c as ListView).addItem(text);
+        return;
+    }
+    if (k == kindCheckListView) {
+        (c as CheckListView).addItem(text);
+        if (n.attrFlag("checked", false)) { (c as CheckListView).setItemChecked((c as CheckListView).itemCount() - 1, true); }
+        return;
+    }
+    if (k == kindTreeView) {
+        (c as TreeView).addNode(n.attrOr("path", text));
+        return;
+    }
+    if (k == kindTable) {
+        if (t == "row") {
+            (c as Table).addRow(uiSplitItems(n.attrOr("cells", text)));
+            return;
+        }
+    }
+    if (k == kindTabControl) {
+        (c as TabControl).addTab(text);
+        return;
+    }
+    if (k == kindDropDownSelector) {
+        (c as DropDownSelector).addOption(text);
+        return;
+    }
+    if (k == kindDropDownMenu) {
+        if (t == "menu") {
+            (c as DropDownMenu).addMenu(text);
+            for (int i = 0; i < n.childCount(); i++) {
+                uiAddMenuEntry(ui, (c as DropDownMenu), text, n.childAt(i));
+            }
+            return;
+        }
+    }
+    ui.addError("line " + n.line() + ": " + n.type() + " cannot go inside " + kindTypeName(k));
+}
+
+public void uiAddMenuEntry(Ui ui, DropDownMenu dm, string menu, EmlNode n) {
+    string t = n.kindName();
+    if (t == "separator") {
+        dm.addSeparator(menu);
+        return;
+    }
+    if (t != "menuitem" && t != "item") {
+        ui.addError("line " + n.line() + ": " + n.type() + " cannot go inside a Menu (use MenuItem or Separator)");
+        return;
+    }
+    string text = n.attr("text");
+    if (n.has("hint")) {
+        dm.addMenuItemWithHint(menu, text, n.attr("hint"));
+    } else {
+        dm.addMenuItem(menu, text);
+    }
+    string handler = n.attrOr("onclick", n.attr("onselect"));
+    if (handler != "") {
+        UiBinding b = new UiBinding(dm, "onclick", handler, UI_SCOPE_MENU);
+        b.menu = dm;
+        b.menuName = menu;
+        b.itemText = text;
+        ui.addBinding(b);
+    }
+}
+
+// ---- registry: every built Ui, for the shared menu dispatcher ----
+
+class UiRegistry {
+    public Ui[] all;
+
+    construct() { this.all = []; }
+}
+
+UiRegistry[] uiRegistrySlot = [];
+
+public UiRegistry uiRegistry() {
+    if (uiRegistrySlot.length == 0) { uiRegistrySlot.push(new UiRegistry()); }
+    return uiRegistrySlot[0];
+}
+
+public void uiRegistryAdd(Ui ui) {
+    UiRegistry reg = uiRegistry();
+    reg.all.push(ui);
+}
+
+// The most recently built Ui (null before the first loadUi).
+public Ui uiCurrent() {
+    UiRegistry reg = uiRegistry();
+    int n = reg.all.length;
+    if (n == 0) { return null; }
+    return reg.all[n - 1];
+}
+
+// Shared onSelect handler of every eml-built DropDownMenu.
+public void uiMenuDispatch() {
+    DropDownMenu m = menuLastFired();
+    if (m == null) { return; }
+    UiRegistry reg = uiRegistry();
+    for (int i = 0; i < reg.all.length; i++) {
+        Ui u = reg.all[i];
+        if (u.routeMenu(m)) { return; }
+    }
+}
+
+// ---- public entry points ----
+
+// Markup from a file; its StyleSheet attribute resolves next to it.
+public Ui loadUi(string emlPath) {
+    Ui ui = new Ui();
+    EmlDocument doc = loadEml(emlPath);
+    ui.build(doc, "", ecssDirOf(emlPath), emlPath);
+    return ui;
+}
+
+// Markup (and optionally ecss) from strings -- what emlc embeds. With
+// styles == "" the Window's StyleSheet attribute is read from baseDir.
+public Ui loadUiText(string markup, string styles, string baseDir) {
+    Ui ui = new Ui();
+    EmlDocument doc = parseEml(markup);
+    ui.build(doc, styles, baseDir, "eml");
+    return ui;
+}

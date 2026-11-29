@@ -1,0 +1,10 @@
+.X {
+    size: 200, 500;
+    location: 0, 0;
+}
+
+Window {
+    ProgressBar {
+
+    }
+}

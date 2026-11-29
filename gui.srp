@@ -27,13 +27,21 @@
         "src/dropdown_selector.sr",
         "src/picker.sr",
         "src/slider.sr",
+        "src/scrollbar.sr",
         "src/popup.sr",
         "src/canvas.sr",
         "src/image.sr",
-        "src/clipboard.sr"
+        "src/clipboard.sr",
+        "src/palette.sr",
+        "src/stage.sr",
+        "src/host.sr",
+        "src/styling.sr",
+        "src/eml.sr",
+        "src/ui.sr",
+        "src/extension.sr"
     ],
     output: "build/gui.qs",
-    imports: ["../vulkan-silver/build/vulkan.qs"],
+    imports: ["../vulkan-silver/build/vulkan.qs", "../ecss/build/ecss.qs"],
     nativeModules: [
         { module: "vulkan1", windows: "vulkan-1.dll", linux: "libvulkan.so.1" }
     ]

@@ -11,15 +11,15 @@ mod export gui;
 //
 // Theme roles (every channel comes from currentTheme(), never a hardcoded
 // RGB literal): modal is a surface fill plus an sf-border (border()) rim at
-// radius 12 (GUI_RADIUS_CARD, pinned in the constructor so the caller can
-// still re-round it) carrying a 14px title (GUI_FONT_SIZE, foreground) plus
+// radius 12 (RADIUS_CARD, pinned in the constructor so the caller can
+// still re-round it) carrying a 14px title (FONT_SIZE, foreground) plus
 // a 13px body (textDim) plus a buttons row -- a primary accent fill plus an
 // accent-hi (accentHi()) rim with white (accentInk()) label plus a default
 // surface-2 fill plus an sf-border rim with a foreground label. Toast is a
 // surface-2 fill plus an sf-border rim at pill 999 carrying centered 13px
 // foreground text. The bubble is a text-color (foreground()) fill plus the
-// same text-color rim at radius 8 (GUI_CORNER_RADIUS) carrying bg-ink
-// (background()) 12px text (GUI_FONT_SMALL). Disabled popups keep their
+// same text-color rim at radius 8 (CORNER_RADIUS) carrying bg-ink
+// (background()) 12px text (FONT_SMALL). Disabled popups keep their
 // fills and rims with dimmed text and fire no new events; popups are
 // transient so there is no hover, press, or focus state -- visible and shown
 // flags gate every emitter.
@@ -28,23 +28,33 @@ mod export gui;
 // plus a bool-guard flag and dismiss() invokes it with zero arguments once
 // per raise, so repeated dismiss() calls are safe no-ops (null-safe,
 // idempotent). showToast clamps negative durations to zero; the millisecond
-// count stays readable through toastMillis() for the pump. modal() and
-// setModal() flip the kind without raising or lowering; shown() reads the
-// raised flag. dismissOnBackdrop() and setDismissOnBackdrop() arm
-// backdrop-click close for non-modal popups only: pressBackdrop() (alias
-// clickBackdrop()) dismisses a shown non-modal popup while the arm holds,
-// and is a silent no-op otherwise. dimBackdrop() (alias hasBackdrop()) is
-// the dim-backdrop flag the pump reads: true only while a modal popup is
-// raised. centerOn() parks the box centered in the given screen, clamped to
-// the origin. pressPrimary() and pressDefault() dismiss through dismiss(),
-// so either button in the row fires onDismiss exactly once per raise.
-// Tooltip has no events: showTip() and hideTip() only flip visibility read
-// through tipVisible(). attach() records the target (null clears it),
-// attached() reads the link, and placeAbove() parks the tip above its
-// target with a gap, flipping below when no room holds above.
+// count stays readable through toastMillis() for the pump. toastAutoMs()
+// is the 2600ms reference auto-dismiss (example/index.html setTimeout);
+// tick(elapsedMs) drives it from the onFrame pump: it subtracts the elapsed
+// slice from the remaining toast time and dismisses once the budget is
+// spent, staying a silent no-op while hidden or while modal. Only the
+// dismiss transition dirties (the countdown itself paints nothing new), so
+// per-frame ticks allocate and emit nothing. modal() and setModal() flip
+// the kind without raising or lowering; shown() reads the raised flag.
+// dismissOnBackdrop() and setDismissOnBackdrop() arm backdrop-click close
+// for non-modal popups only: pressBackdrop() (alias clickBackdrop())
+// dismisses a shown non-modal popup while the arm holds, and is a silent
+// no-op otherwise. dimBackdrop() (alias hasBackdrop()) is the dim-backdrop
+// flag the pump reads: true only while a modal popup is raised. centerOn()
+// parks the box centered in the given screen, clamped to the origin.
+// pressPrimary() and pressDefault() dismiss through dismiss(), so either
+// button in the row fires onDismiss exactly once per raise. Transient show
+// is verified via the log line, not pixels: showModal()/showToast() print
+// the raised line and showTip() prints its own, while the census and the
+// emitters keep hidden popups/tooltips out of pixels through
+// shown()/tipVisible() gates. Tooltip has no events: showTip() and
+// hideTip() only flip visibility read through tipVisible(). attach()
+// records the target (null clears it) and dirties, attached() reads the
+// link, and placeAbove() parks the tip above its target with a gap,
+// flipping below when no room holds above.
 //
 // Draw protocol (same as button.sr and box.sr): draw() resolves the current
-// theme into cached GuiColor roles; paintOn() appends outline plus
+// theme into cached Color roles; paintOn() appends outline plus
 // stroke-text verts clamped to staging.length and skipped while hidden or
 // lowered, fillOn() appends the triangle-list body; pushSeg() and
 // strokeRect() are thin method wrappers over the vulkan.qs shape emitters
@@ -68,20 +78,20 @@ class Popup : Control {
     void () dismissHandler;
     private bool hasDismiss;
     private bool backdropClose;
-    private GuiColor bg;
-    private GuiColor fg;
-    private GuiColor line;
-    private GuiColor dim;
-    private GuiColor accentBg;
-    private GuiColor accentLine;
-    private GuiColor accentInk;
-    private GuiColor defaultBg;
+    private Color bg;
+    private Color fg;
+    private Color line;
+    private Color dim;
+    private Color accentBg;
+    private Color accentLine;
+    private Color accentInk;
+    private Color defaultBg;
 
     construct(string text) {
         super(0, 0, 360, 160);
         this.setPosition(0, 0);
         this.setSize(360, 160);
-        this.setCornerRadius(GUI_RADIUS_CARD);
+        this.setCornerRadius(RADIUS_CARD);
         this.noteText = text;
         this.headText = "";
         this.primaryText = "Install";
@@ -92,6 +102,7 @@ class Popup : Control {
         this.dismissHandler = (void () { });
         this.hasDismiss = false;
         this.backdropClose = false;
+        this.setControlKind(kindPopup);
         this.draw();
     }
 
@@ -99,16 +110,20 @@ class Popup : Control {
         return this.noteText;
     }
 
-    public void setText(string t) {
-        this.noteText = t;
+    public void setText(string newText) {
+        this.noteText = newText;
+        this.draw();
+        this.markDirty();
     }
 
     public string title() {
         return this.headText;
     }
 
-    public void setTitle(string t) {
-        this.headText = t;
+    public void setTitle(string title) {
+        this.headText = title;
+        this.draw();
+        this.markDirty();
     }
 
     public string primaryLabel() {
@@ -117,6 +132,8 @@ class Popup : Control {
 
     public void setPrimaryLabel(string t) {
         this.primaryText = t;
+        this.draw();
+        this.markDirty();
     }
 
     public string defaultLabel() {
@@ -125,20 +142,57 @@ class Popup : Control {
 
     public void setDefaultLabel(string t) {
         this.defaultText = t;
+        this.draw();
+        this.markDirty();
     }
 
     public void showModal() {
         this.modalFlag = true;
         this.shownFlag = true;
+        this.draw();
+        this.markDirty();
+        printline("popup modal shown");
     }
 
-    public void showToast(int ms) {
-        if (ms < 0) {
-            ms = 0;
+    public void showToast(int milliseconds) {
+        if (milliseconds < 0) {
+            milliseconds = 0;
         }
         this.modalFlag = false;
         this.shownFlag = true;
-        this.toastMs = ms;
+        this.toastMs = milliseconds;
+        this.draw();
+        this.markDirty();
+        printline("popup toast shown " + milliseconds + "ms");
+    }
+
+    // Reference auto-dismiss budget in ms (example/index.html 2600ms
+    // setTimeout, GALLERY_SPEC 6.5 toast). Card builders pass this to
+    // showToast() so the duration lives in the library, not the demo.
+    public int toastAutoMs() {
+        return 2600;
+    }
+
+    // OnFrame tick driver for the toast budget: subtracts the elapsed slice
+    // and dismisses once spent. Silent no-op while hidden or while modal;
+    // only the dismiss transition dirties (via dismiss()). No allocs.
+    public void tick(int elapsedMs) {
+        if (elapsedMs < 0) {
+            elapsedMs = 0;
+        }
+        if (this.shownFlag == false) {
+            return;
+        }
+        if (this.modalFlag == true) {
+            return;
+        }
+        int left = this.toastMs - elapsedMs;
+        if (left <= 0) {
+            this.toastMs = 0;
+            this.dismiss();
+            return;
+        }
+        this.toastMs = left;
     }
 
     public void dismiss() {
@@ -146,6 +200,14 @@ class Popup : Control {
             return;
         }
         this.shownFlag = false;
+        this.draw();
+        this.markDirty();
+        if (this.enabled() == false) {
+            return;
+        }
+        if (this.visible() == false) {
+            return;
+        }
         if (this.hasDismiss == true) {
             if (this.dismissHandler != null) {
                 this.dismissHandler();
@@ -154,10 +216,28 @@ class Popup : Control {
     }
 
     public void pressPrimary() {
+        if (this.enabled() == false) {
+            return;
+        }
+        if (this.visible() == false) {
+            return;
+        }
+        if (this.shownFlag == false) {
+            return;
+        }
         this.dismiss();
     }
 
     public void pressDefault() {
+        if (this.enabled() == false) {
+            return;
+        }
+        if (this.visible() == false) {
+            return;
+        }
+        if (this.shownFlag == false) {
+            return;
+        }
         this.dismiss();
     }
 
@@ -167,6 +247,8 @@ class Popup : Control {
 
     public void setModal(bool v) {
         this.modalFlag = v;
+        this.draw();
+        this.markDirty();
     }
 
     public bool shown() {
@@ -180,6 +262,7 @@ class Popup : Control {
     public void onDismiss(void () handler) {
         this.dismissHandler = handler;
         this.hasDismiss = true;
+        this.markDirty();
     }
 
     public bool dismissOnBackdrop() {
@@ -188,9 +271,16 @@ class Popup : Control {
 
     public void setDismissOnBackdrop(bool v) {
         this.backdropClose = v;
+        this.markDirty();
     }
 
     public void pressBackdrop() {
+        if (this.enabled() == false) {
+            return;
+        }
+        if (this.visible() == false) {
+            return;
+        }
         if (this.shownFlag == false) {
             return;
         }
@@ -234,7 +324,7 @@ class Popup : Control {
     }
 
     public int titleSize() {
-        return GUI_FONT_SIZE;
+        return FONT_SIZE;
     }
 
     public int bodySize() {
@@ -261,7 +351,7 @@ class Popup : Control {
     }
 
     public int buttonRadius() {
-        return GUI_CORNER_RADIUS;
+        return this.cornerRadius();
     }
 
     public int cardPadX() {
@@ -334,7 +424,7 @@ class Popup : Control {
     }
 
     public void draw() {
-        GuiTheme th = currentTheme();
+        Theme th = currentTheme();
         if (this.modalFlag == true) {
             this.bg = th.surface();
         } else {
@@ -353,40 +443,40 @@ class Popup : Control {
         this.defaultBg = th.surface2();
     }
 
-    public GuiColor drawBg() {
-        return this.bg;
+    public Color drawBg() {
+        return this.styleBg(this.bg);
     }
 
-    public GuiColor drawFg() {
-        return this.fg;
+    public Color drawFg() {
+        return this.styleFg(this.fg);
     }
 
-    public GuiColor drawLine() {
-        return this.line;
+    public Color drawLine() {
+        return this.styleLine(this.line);
     }
 
-    public GuiColor drawDim() {
+    public Color drawDim() {
         return this.dim;
     }
 
-    public GuiColor drawAccent() {
+    public Color drawAccent() {
         return this.accentBg;
     }
 
-    public GuiColor drawAccentHi() {
+    public Color drawAccentHi() {
         return this.accentLine;
     }
 
-    public GuiColor drawInk() {
+    public Color drawInk() {
         return this.accentInk;
     }
 
-    public GuiColor drawDefault() {
+    public Color drawDefault() {
         return this.defaultBg;
     }
 
-    public GuiColor fillColor() {
-        GuiTheme active = currentTheme();
+    public Color fillColor() {
+        Theme active = currentTheme();
         if (this.modalFlag == true) {
             return active.surface();
         }
@@ -495,8 +585,8 @@ class Popup : Control {
         int fontSize = this.toastSize();
         int textW = textLen * fontSize * 6 / 10;
         int tx2 = bx + (bw - textW) / 2;
-        if (tx2 < bx + GUI_PADDING) {
-            tx2 = bx + GUI_PADDING;
+        if (tx2 < bx + PADDING) {
+            tx2 = bx + PADDING;
         }
         int ty2 = this.toastTextY();
         // NOTEXT: vtx = drawText(staging, vtx, cur2, tx2, ty2, 2, fbW, fbH, cap);
@@ -523,28 +613,32 @@ class Tooltip : Control {
     private Control tipTarget;
     private bool hasTarget;
     private bool tipShown;
-    private GuiColor bg;
-    private GuiColor fg;
-    private GuiColor line;
+    private Color bg;
+    private Color fg;
+    private Color line;
 
     construct(string text) {
         super(0, 0, 200, 40);
         this.setPosition(0, 0);
         this.setSize(200, 40);
-        this.setCornerRadius(GUI_CORNER_RADIUS);
+        this.setCornerRadius(CORNER_RADIUS);
         this.tipText = text;
         this.hasTarget = false;
         this.tipShown = false;
+        this.setControlKind(kindTooltip);
         this.draw();
     }
 
     public void attach(Control target) {
         if (target == null) {
+            this.tipTarget = null;
             this.hasTarget = false;
+            this.markDirty();
             return;
         }
         this.tipTarget = target;
         this.hasTarget = true;
+        this.markDirty();
     }
 
     public bool attached() {
@@ -555,16 +649,23 @@ class Tooltip : Control {
         return this.tipText;
     }
 
-    public void setText(string t) {
-        this.tipText = t;
+    public void setText(string newText) {
+        this.tipText = newText;
+        this.draw();
+        this.markDirty();
     }
 
     public void showTip() {
         this.tipShown = true;
+        this.draw();
+        this.markDirty();
+        printline("tooltip shown");
     }
 
     public void hideTip() {
         this.tipShown = false;
+        this.draw();
+        this.markDirty();
     }
 
     public bool tipVisible() {
@@ -576,7 +677,7 @@ class Tooltip : Control {
             return false;
         }
         int gap = this.tipGap();
-        int tx = target.x();
+        int tx = target.x() + (target.width() - this.width()) / 2;
         int ty = target.y();
         int th = target.height();
         int aboveY = ty - this.height() - gap;
@@ -603,14 +704,14 @@ class Tooltip : Control {
     }
 
     public int tipSize() {
-        return GUI_FONT_SMALL;
+        return FONT_SMALL;
     }
 
     public int tipGap() {
-        return 6;
+        return 8;
     }
 
-    // Gallery singular alias for the 6px tip gap (bubble parks 6px above
+    // Gallery singular alias for the 8px tip gap (bubble parks 8px above
     // its target, flipping below when no room holds above).
     public int gap() {
         return this.tipGap();
@@ -637,7 +738,7 @@ class Tooltip : Control {
     }
 
     public void draw() {
-        GuiTheme th = currentTheme();
+        Theme th = currentTheme();
         this.bg = th.foreground();
         if (this.enabled() == false) {
             this.fg = th.textDim();
@@ -647,20 +748,20 @@ class Tooltip : Control {
         this.line = th.foreground();
     }
 
-    public GuiColor drawBg() {
-        return this.bg;
+    public Color drawBg() {
+        return this.styleBg(this.bg);
     }
 
-    public GuiColor drawFg() {
-        return this.fg;
+    public Color drawFg() {
+        return this.styleFg(this.fg);
     }
 
-    public GuiColor drawLine() {
-        return this.line;
+    public Color drawLine() {
+        return this.styleLine(this.line);
     }
 
-    public GuiColor fillColor() {
-        GuiTheme active = currentTheme();
+    public Color fillColor() {
+        Theme active = currentTheme();
         return active.foreground();
     }
 
@@ -716,6 +817,7 @@ class Tooltip : Control {
 
     public void destroy() {
         this.tipText = "";
+        this.tipTarget = null;
         this.hasTarget = false;
         this.tipShown = false;
         this.draw();

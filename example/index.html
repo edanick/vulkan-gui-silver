@@ -8,16 +8,16 @@
   panel is a solid fill, zero translucency/blur (no backdrop-filter anywhere).
 
   SPEC.md S6 coverage map (class -> section in this file):
-    GuiColor/rgb()/rgba() ......... #sec-color     (color.sr)
-    GuiFont ....................... #sec-font      (font.sr)
-    GuiTheme/themeDark/Light/... .. #sec-theme     (theme.sr)
+    Color/rgb()/rgba() ......... #sec-color     (color.sr)
+    Font ....................... #sec-font      (font.sr)
+    Theme/themeDark/Light/... .. #sec-theme     (theme.sr)
     Control ....................... #sec-frame     (control.sr)
-    GuiView ....................... view switcher  (view.sr)
-    GuiWindow ..................... #sec-frame     (window.sr)
+    View ....................... view switcher  (view.sr)
+    Window ..................... #sec-frame     (window.sr)
     TitleBar + TITLE_ALIGN_* ...... titlebar       (titlebar.sr)
-    GuiApp ........................ #sec-frame     (app.sr)
+    App ........................ #sec-frame     (app.sr)
     Box / HorizontalLine .......... #sec-box       (box.sr)
-    GuiButton ..................... #sec-button    (button.sr)
+    Button ..................... #sec-button    (button.sr)
     Label ......................... #sec-box       (label.sr)
     TextBox / TextArea ............ #sec-text      (textinput.sr)
     CheckBox/RadioButton/Toggle ... #sec-select    (toggle.sr)
@@ -29,7 +29,7 @@
     Slider / ProgressBar .......... #sec-sliders   (slider.sr)
     Popup / Tooltip ............... #sec-dialogs   (popup.sr)
     Canvas ........................ #sec-box       (canvas.sr)
-    GuiImageView / SVGView ........ #sec-media     (image.sr)
+    Image / SVGView ........ #sec-media     (image.sr)
     ClipboardCopyControl .......... #sec-button    (clipboard.sr)
   Events are void()-only per SPEC S7: handlers read state (checked(),
   selected(), text(), value()) instead of receiving payloads.
@@ -80,18 +80,18 @@
     <span class="status"><span>Wi-Fi</span><span>100% <span class="battery"></span></span><span>09:41</span></span>
   </nav>
 
-  <!-- GuiWindow (window.sr) + TitleBar (titlebar.sr): custom-drawn, identical
+  <!-- Window (window.sr) + TitleBar (titlebar.sr): custom-drawn, identical
        on Windows/Linux. Traffic lights left, title TITLE_ALIGN_* centered. -->
-  <section class="win" aria-label="GuiWindow demo">
+  <section class="win" aria-label="Window demo">
     <div class="titlebar">
       <div class="traffic" aria-hidden="true"><i class="c"></i><i class="m"></i><i class="x"></i></div>
       <div class="wintitle" id="wintitle"><span class="appicon">S</span><span>Silver App — controls gallery</span></div>
       <div class="win-actions"><button title="Minimize">–</button><button title="Maximize">+</button><button title="Close">×</button></div>
     </div>
 
-    <!-- GuiApp event loop + GuiView swapping + theme/radius/title controls -->
+    <!-- App event loop + View swapping + theme/radius/title controls -->
     <div class="toolbar">
-      <div class="group" role="group" aria-label="GuiView switcher (showView)">
+      <div class="group" role="group" aria-label="View switcher (showView)">
         <span class="lbl">View</span>
         <div class="seg" id="viewseg">
           <button data-view="home" aria-pressed="true">Home</button>
@@ -129,9 +129,9 @@
     <div class="viewdemo" id="sec-frame">
       <div class="viewpanes">
         <div class="viewpane active" data-pane="home">
-          <h3>Home <code>GuiView(0, 0, 800, 600)</code> — <code>win.showView(home)</code></h3>
+          <h3>Home <code>View(0, 0, 800, 600)</code> — <code>win.showView(home)</code></h3>
           <p>Control base (<code>control.sr</code>): x/y/width/height, visible, enabled, parent/children.
-             <code>GuiApp.run()</code> pumps frames; <code>detectSystemTheme()</code> runs once at start, then everything is data-driven.</p>
+             <code>App.run()</code> pumps frames; <code>detectSystemTheme()</code> runs once at start, then everything is data-driven.</p>
         </div>
         <div class="viewpane" data-pane="settings">
           <h3>Settings — state belongs to the view, switching back restores it</h3>
@@ -147,7 +147,7 @@
     <div class="gallery">
       <!-- Look data: color.sr / font.sr / theme.sr -->
       <div class="card" id="sec-color">
-        <h2><span class="cls">GuiColor</span> + <code>rgb()</code> / <code>rgba()</code></h2>
+        <h2><span class="cls">Color</span> + <code>rgb()</code> / <code>rgba()</code></h2>
         <p class="sub">color.sr — borders are a lighter shade of their own fill (S5).</p>
         <div class="stack">
           <div class="colorswatch"><i style="background:#eff1f4"></i>background <code>#EFF1F4</code></div>
@@ -161,7 +161,7 @@
       </div>
 
       <div class="card" id="sec-font">
-        <h2><span class="cls">GuiFont</span> <code>("SF Pro", 13)</code></h2>
+        <h2><span class="cls">Font</span> <code>("SF Pro", 13)</code></h2>
         <p class="sub">font.sr — bold / italic flags, sized typeface runs.</p>
         <div class="stack">
           <div class="fontbig">Agile fox 0123456789</div>
@@ -171,7 +171,7 @@
       </div>
 
       <div class="card" id="sec-theme">
-        <h2><span class="cls">GuiTheme</span> Dark / Light</h2>
+        <h2><span class="cls">Theme</span> Dark / Light</h2>
         <p class="sub">theme.sr — <code>themeDark()</code> · <code>themeLight()</code> · <code>setTheme()</code>.</p>
         <div class="row">
           <button class="btn" data-set-theme="light">Light</button>
@@ -195,7 +195,7 @@
 
       <!-- Buttons + clipboard -->
       <div class="card" id="sec-button">
-        <h2><span class="cls">GuiButton</span> · <span class="cls">ClipboardCopyControl</span></h2>
+        <h2><span class="cls">Button</span> · <span class="cls">ClipboardCopyControl</span></h2>
         <p class="sub">button.sr · clipboard.sr — <code>onClick</code> / one-shot <code>copy()</code> + <code>onCopy</code>.</p>
         <div class="row">
           <button class="btn primary">Click Me</button>
@@ -368,7 +368,7 @@
 
       <!-- Media -->
       <div class="card" id="sec-media">
-        <h2><span class="cls">GuiImageView</span> · <span class="cls">SVGView</span> (flat subset)</h2>
+        <h2><span class="cls">Image</span> · <span class="cls">SVGView</span> (flat subset)</h2>
         <p class="sub">image.sr — textured quad vs flat paths/shapes, no filters or animation.</p>
         <div class="stack">
           <div class="imgview"><span>wallpaper.png — textured quad</span></div>
@@ -409,7 +409,7 @@
 </div>
 
 <script>
-// GuiView swapping (showView) — panes keep their state like real views.
+// View swapping (showView) — panes keep their state like real views.
 document.getElementById('viewseg').addEventListener('click', function (e) {
   var b = e.target.closest('button'); if (!b) return;
   document.querySelectorAll('#viewseg button').forEach(function (x) { x.setAttribute('aria-pressed', x === b ? 'true' : 'false'); });

@@ -1,0 +1,1044 @@
+mod export gallery_chrome;
+
+import * from gui;
+
+// gallery_chrome.sr -- gallery page metrics + chrome builders (internal).
+//
+// Moved from examples/gallery/demo.sr (page-geometry + chrome sections) and
+// GALLERY_SPEC 3: menu bar, window title bar, toolbar switcher strips,
+// view-pane strip, footer, card shells, and the 3-column card grid. Demos
+// hold no geometry tables and no chrome assembly; they call these builders,
+// position the returned trees, and wire handlers.
+//
+// Everything here builds RETAINED Control trees (DropDownMenu, TitleBar,
+// Box, SegmentedStrip, Label) with reference content and reference initial
+// state. No drawing, no staging, no natives, no regions. Behavior that
+// needs context (theme flip, view switch) lives on GuiHost; the
+// toolbar builder only parks its strips plus void () press handlers, and
+// the host slot they route through is registered by showViewAt, so trees
+// still compose freely.
+
+// ---- page metrics, all logical px (GALLERY_SPEC 2.3 + 3) ----
+public int galleryPageWidth() { return 1280; }
+
+public int galleryPageHeight() { return 2656; }
+
+public int galleryMenuX() { return 0; }
+
+public int galleryMenuY() { return galleryTitleH(); }
+
+public int galleryMenuW() { return galleryPageWidth(); }
+
+public int galleryMenuH() { return 44; }
+
+public int galleryWindowX() { return 0; }
+
+public int galleryWindowY() { return galleryMenuY() + galleryMenuH(); }
+
+public int galleryWindowH() { return 2411; }
+
+public int galleryTitleH() { return 46; }
+
+public int galleryToolbarH() { return 57; }
+
+// Fixed top-chrome band height: title bar + menu bar + toolbar. Scrolled body
+// content is clipped to begin below this band, and the View's vertical scroll
+// bar is inset by this amount so it never overlaps the chrome.
+public int galleryChromeBandH() { return galleryTitleH() + galleryMenuH() + galleryToolbarH(); }
+
+public int galleryStripX() { return 69; }
+
+public int galleryStripY() { return 205; }
+
+public int galleryStripW() { return 1142; }
+
+public int galleryStripH() { return 73; }
+
+public int galleryFooterY() { return 2511; }
+
+public int galleryFooterH() { return 81; }
+
+public int galleryColCount() { return 3; }
+
+public int galleryRowCount() { return 6; }
+
+public int galleryGridX(int col) {
+    if (col == 0) { return 69; }
+    if (col == 1) { return 454; }
+    if (col == 2) { return 840; }
+    return 69;
+}
+
+public int galleryGridW(int col) {
+    if (col == 0) { return 372; }
+    if (col == 1) { return 372; }
+    if (col == 2) { return 371; }
+    return 372;
+}
+
+public int galleryRowY(int row) {
+    if (row == 0) { return 296; }
+    if (row == 1) { return 619; }
+    if (row == 2) { return 1096; }
+    if (row == 3) { return 1602; }
+    if (row == 4) { return 1922; }
+    if (row == 5) { return 2298; }
+    return 296;
+}
+
+public int galleryRowH(int row) {
+    if (row == 0) { return 309; }
+    if (row == 1) { return 463; }
+    if (row == 2) { return 492; }
+    if (row == 3) { return 306; }
+    if (row == 4) { return 362; }
+    if (row == 5) { return 178; }
+    return 309;
+}
+
+// ---- menu bar: File / Edit / View / Window + reference items ----
+// Step 12 dropdowns (GALLERY_SPEC 6.1 + 7, example/index.html menubar):
+// every row carries its accelerator through addMenuItemWithHint, the File
+// panel splits New/Open from Close with an explicit addSeparator rule.
+// Panels stay closed in the reference (openMenu -1), so the census and the
+// emitters only ever see the bar rect; hover rows, the accent hover fill
+// and the shadow emit only while a menu is open. Every mutation dirties
+// through addMenu/addMenuItemWithHint/addSeparator; theme roles only.
+// The bar parks itself plus a void () onSelect body (menuTrace equivalent)
+// like the card builders: the body reads selected() so each pick observes
+// live state. No drawing, no staging, no natives, no regions here.
+DropDownMenu[] galleryMenuSlot = [];
+
+void galleryOnMenuSelect() {
+    if (galleryMenuSlot.length == 0) {
+        return;
+    }
+    DropDownMenu bar = galleryMenuSlot[0];
+    if (bar == null) {
+        return;
+    }
+    string cur = bar.selected();
+    if (cur == "") {
+        return;
+    }
+    string menu = bar.selectedMenu();
+    if (menu == "") {
+        return;
+    }
+}
+
+public DropDownMenu galleryMenuBar() {
+    DropDownMenu bar = new DropDownMenu(galleryMenuX(), galleryMenuY(), galleryMenuW(), galleryMenuH());
+    bar.setPinned(true);
+    // Edge-to-edge window chrome: square corners, or the page background
+    // shows through beside them (the window itself is rounded by the OS).
+    bar.setCornerRadius(0);
+    bar.addMenu("File");
+    bar.addMenuItemWithHint("File", "New Window", "Ctrl+N");
+    bar.addMenuItemWithHint("File", "Open…", "Ctrl+O");
+    bar.addSeparator("File");
+    bar.addMenuItemWithHint("File", "Close Window", "Ctrl+W");
+    bar.addMenu("Edit");
+    bar.addMenuItemWithHint("Edit", "Cut", "Ctrl+X");
+    bar.addMenuItemWithHint("Edit", "Copy", "Ctrl+C");
+    bar.addMenuItemWithHint("Edit", "Paste", "Ctrl+V");
+    bar.addMenu("View");
+    bar.addMenuItemWithHint("View", "Dark / Light", "S6");
+    bar.addMenuItemWithHint("View", "Next Tab", "Ctrl+Tab");
+    bar.addMenu("Window");
+    bar.addMenuItemWithHint("Window", "Home", "1");
+    bar.addMenuItemWithHint("Window", "Settings", "2");
+    bar.addMenuItemWithHint("Window", "About", "3");
+    if (galleryMenuSlot.length == 0) {
+        galleryMenuSlot.push(bar);
+    } else {
+        galleryMenuSlot[0] = bar;
+    }
+    void () hMenu;
+    hMenu = (void () {
+        galleryOnMenuSelect();
+    });
+    bar.onSelect(hMenu);
+    return bar;
+}
+
+// ---- title bar: centered reference title plus the app-icon sentinel ----
+// The icon quad resolves through drawIconBg()/drawIconFg() (accent square
+// plus the title initial in accent-ink); any non-empty icon path enables
+// it, so the builder parks the generic "app" sentinel and markDirty fires
+// through setIcon like every other mutation here. The bar parks itself plus
+// void () minimize/maximize/close bodies: each forwards to the host Window's
+// chrome callback (the consumer pumps ShowWindow/quit into it), so the drawn
+// bar drives the real OS window under TitleBars.CUSTOM. Each body also reads
+// title() so the event observes live state.
+TitleBar[] galleryTitleSlot = [];
+
+void galleryFireChrome(int which) {
+    if (galleryToolbarHost.length == 0) {
+        return;
+    }
+    GuiHost h = galleryToolbarHost[0];
+    if (h == null) {
+        return;
+    }
+    Window w = h.window();
+    if (w == null) {
+        return;
+    }
+    if (which == 0) {
+        w.fireChromeMinimize();
+    }
+    if (which == 1) {
+        w.fireChromeMaximize();
+    }
+    if (which == 2) {
+        w.fireChromeClose();
+    }
+}
+
+void galleryOnTitleMin() {
+    if (galleryTitleSlot.length == 0) {
+        return;
+    }
+    TitleBar bar = galleryTitleSlot[0];
+    if (bar == null) {
+        return;
+    }
+    string cur = bar.title();
+    if (cur == "") {
+        return;
+    }
+    galleryFireChrome(0);
+}
+
+void galleryOnTitleMax() {
+    if (galleryTitleSlot.length == 0) {
+        return;
+    }
+    TitleBar bar = galleryTitleSlot[0];
+    if (bar == null) {
+        return;
+    }
+    string cur = bar.title();
+    if (cur == "") {
+        return;
+    }
+    galleryFireChrome(1);
+}
+
+void galleryOnTitleClose() {
+    if (galleryTitleSlot.length == 0) {
+        return;
+    }
+    TitleBar bar = galleryTitleSlot[0];
+    if (bar == null) {
+        return;
+    }
+    string cur = bar.title();
+    if (cur == "") {
+        return;
+    }
+    galleryFireChrome(2);
+}
+
+public TitleBar galleryTitleBar() {
+    TitleBar bar = new TitleBar("Silver App - controls gallery");
+    bar.setPosition(0, 0);
+    bar.setSize(galleryPageWidth(), galleryTitleH());
+    bar.setTitleAlign(TITLE_ALIGN_CENTER());
+    bar.setIcon("app");
+    bar.setPinned(true);
+    bar.setCornerRadius(0);
+    if (galleryTitleSlot.length == 0) {
+        galleryTitleSlot.push(bar);
+    } else {
+        galleryTitleSlot[0] = bar;
+    }
+    void () hMin;
+    hMin = (void () {
+        galleryOnTitleMin();
+    });
+    bar.onMinimize(hMin);
+    void () hMax;
+    hMax = (void () {
+        galleryOnTitleMax();
+    });
+    bar.onMaximize(hMax);
+    void () hClose;
+    hClose = (void () {
+        galleryOnTitleClose();
+    });
+    bar.onClosePress(hClose);
+    return bar;
+}
+
+// ---- toolbar: four segmented switchers with reference pressed segments ----
+// Real SegmentedStrip controls (not TabControl): surface-2 troughs at r9
+// with 2px pads and 2px gaps, exact per-segment widths off the reference
+// render (196/111/184/173 strips; Home 107..165, Light 367..419, 8
+// 605..636, Center 822..884 pressed), 12px text-dim group labels. The
+// Theme strip is theme-linked, so its pressed pill follows the live theme.
+// Strips fire void () onPress handlers routed through the host slot below;
+// GuiHost.showViewAt() registers the live host, so the unchanged demo
+// (append + addView) wires with no consumer code. Every mutation dirties:
+// setPressed/addSegment dirty the strip, the host targets dirty the tree.
+int[] galleryRadiusValues = [0, 4, 8, 10, 16];
+
+public int galleryRadiusValueAt(int i) {
+    if (i < 0) {
+        return 8;
+    }
+    if (i >= galleryRadiusValues.length) {
+        return 8;
+    }
+    return galleryRadiusValues[i];
+}
+
+// Single live-host slot (module globals are read-only, so the handle sits
+// in a one-slot array like the theme slot): the last host to show a view
+// owns toolbar presses. One gallery host exists in v1.
+GuiHost[] galleryToolbarHost = [];
+SegmentedStrip[] galleryToolbarView = [];
+SegmentedStrip[] galleryToolbarTheme = [];
+SegmentedStrip[] galleryToolbarRadius = [];
+SegmentedStrip[] galleryToolbarTitle = [];
+
+public void gallerySetToolbarHost(GuiHost h) {
+    if (h == null) {
+        return;
+    }
+    if (galleryToolbarHost.length == 0) {
+        galleryToolbarHost.push(h);
+    } else {
+        galleryToolbarHost[0] = h;
+    }
+}
+
+public void galleryMarkHostDirty() {
+    if (galleryToolbarHost.length > 0) {
+        GuiHost h = galleryToolbarHost[0];
+        if (h != null) {
+            h.markDirty();
+        }
+    }
+}
+
+void galleryOnViewPress() {
+    if (galleryToolbarHost.length == 0) {
+        return;
+    }
+    GuiHost h = galleryToolbarHost[0];
+    if (h == null) {
+        return;
+    }
+    if (galleryToolbarView.length == 0) {
+        return;
+    }
+    SegmentedStrip s = galleryToolbarView[0];
+    if (s == null) {
+        return;
+    }
+    h.showViewAt(s.pressedIndex());
+}
+
+void galleryOnThemePress() {
+    if (galleryToolbarHost.length == 0) {
+        return;
+    }
+    GuiHost h = galleryToolbarHost[0];
+    if (h == null) {
+        return;
+    }
+    if (galleryToolbarTheme.length == 0) {
+        return;
+    }
+    SegmentedStrip s = galleryToolbarTheme[0];
+    if (s == null) {
+        return;
+    }
+    int want = s.pressedIndex();
+    if (want < 0) {
+        return;
+    }
+    if (want > 1) {
+        return;
+    }
+    // Toggle only across the live theme: pressing the already-live segment
+    // is a silent no-op, so the pressed pill sticks where it was clicked.
+    bool dark = themeIsDark();
+    if (want == 1) {
+        if (dark == false) {
+            h.toggleTheme();
+        }
+    }
+    if (want == 0) {
+        if (dark) {
+            h.toggleTheme();
+        }
+    }
+}
+
+void galleryOnRadiusPress() {
+    if (galleryToolbarHost.length == 0) {
+        return;
+    }
+    GuiHost h = galleryToolbarHost[0];
+    if (h == null) {
+        return;
+    }
+    if (galleryToolbarRadius.length == 0) {
+        return;
+    }
+    SegmentedStrip s = galleryToolbarRadius[0];
+    if (s == null) {
+        return;
+    }
+    int i = s.pressedIndex();
+    if (i < 0) {
+        return;
+    }
+    if (i >= galleryRadiusValues.length) {
+        return;
+    }
+    h.setRadius(galleryRadiusValues[i]);
+}
+
+void galleryOnTitlePress() {
+    if (galleryToolbarHost.length == 0) {
+        return;
+    }
+    GuiHost h = galleryToolbarHost[0];
+    if (h == null) {
+        return;
+    }
+    if (galleryToolbarTitle.length == 0) {
+        return;
+    }
+    SegmentedStrip s = galleryToolbarTitle[0];
+    if (s == null) {
+        return;
+    }
+    int i = s.pressedIndex();
+    if (i < 0) {
+        return;
+    }
+    if (i > 2) {
+        return;
+    }
+    h.alignTitle(i);
+}
+
+public Box galleryToolbar() {
+    Box bar = new Box(galleryWindowX(), galleryWindowY(), galleryMenuW(), galleryToolbarH());
+    bar.setPinned(true);
+    bar.setCardMode(true);
+    bar.setCornerRadius(0);
+    Label viewLbl = new Label("View");
+    viewLbl.setPosition(69, 107);
+    viewLbl.setSize(40, 20);
+    viewLbl.setDim(true);
+    viewLbl.setSmall(true);
+    bar.add(viewLbl);
+    SegmentedStrip viewStrip = new SegmentedStrip(104, 103, 196, 32);
+    viewStrip.addSegment("Home", 58);
+    viewStrip.addSegment("Settings", 69);
+    viewStrip.addSegment("About", 59);
+    viewStrip.setPressed(0);
+    bar.add(viewStrip);
+    Label themeLbl = new Label("Theme");
+    themeLbl.setPosition(318, 107);
+    themeLbl.setSize(50, 20);
+    themeLbl.setDim(true);
+    themeLbl.setSmall(true);
+    bar.add(themeLbl);
+    SegmentedStrip themeStrip = new SegmentedStrip(364, 103, 111, 32);
+    themeStrip.addSegment("Light", 52);
+    themeStrip.addSegment("Dark", 51);
+    int themePressed = 0;
+    if (themeIsDark()) {
+        themePressed = 1;
+    }
+    themeStrip.setPressed(themePressed);
+    themeStrip.setThemeLinked(true);
+    bar.add(themeStrip);
+    Label radiusLbl = new Label("Radius");
+    radiusLbl.setPosition(493, 107);
+    radiusLbl.setSize(50, 20);
+    radiusLbl.setDim(true);
+    radiusLbl.setSmall(true);
+    bar.add(radiusLbl);
+    SegmentedStrip radiusStrip = new SegmentedStrip(536, 103, 184, 32);
+    radiusStrip.addSegment("0", 31);
+    radiusStrip.addSegment("4", 31);
+    radiusStrip.addSegment("8", 31);
+    radiusStrip.addSegment("10", 38);
+    radiusStrip.addSegment("16", 39);
+    radiusStrip.setPressed(2);
+    bar.add(radiusStrip);
+    Label titleLbl = new Label("Title");
+    titleLbl.setPosition(738, 107);
+    titleLbl.setSize(40, 20);
+    titleLbl.setDim(true);
+    titleLbl.setSmall(true);
+    bar.add(titleLbl);
+    SegmentedStrip titleStrip = new SegmentedStrip(770, 103, 173, 32);
+    titleStrip.addSegment("Left", 47);
+    titleStrip.addSegment("Center", 62);
+    titleStrip.addSegment("Right", 54);
+    titleStrip.setPressed(1);
+    bar.add(titleStrip);
+    if (galleryToolbarView.length == 0) {
+        galleryToolbarView.push(viewStrip);
+    } else {
+        galleryToolbarView[0] = viewStrip;
+    }
+    if (galleryToolbarTheme.length == 0) {
+        galleryToolbarTheme.push(themeStrip);
+    } else {
+        galleryToolbarTheme[0] = themeStrip;
+    }
+    if (galleryToolbarRadius.length == 0) {
+        galleryToolbarRadius.push(radiusStrip);
+    } else {
+        galleryToolbarRadius[0] = radiusStrip;
+    }
+    if (galleryToolbarTitle.length == 0) {
+        galleryToolbarTitle.push(titleStrip);
+    } else {
+        galleryToolbarTitle[0] = titleStrip;
+    }
+    void () hView;
+    hView = (void () {
+        galleryOnViewPress();
+    });
+    viewStrip.onPress(hView);
+    void () hTheme;
+    hTheme = (void () {
+        galleryOnThemePress();
+    });
+    themeStrip.onPress(hTheme);
+    void () hRadius;
+    hRadius = (void () {
+        galleryOnRadiusPress();
+    });
+    radiusStrip.onPress(hRadius);
+    void () hTitle;
+    hTitle = (void () {
+        galleryOnTitlePress();
+    });
+    titleStrip.onPress(hTitle);
+    return bar;
+}
+
+// ---- Step 3: inline-run composer (measure-then-place) --------------------
+// Rich inline text for the view strip, footer and card shells, ported from
+// HEAD examples/gallery/demo.sr (cardTitle/Thin/Caption helpers, codeChip,
+// wrapText/gparagraph, view panes, footer) plus GALLERY_SPEC 3.3/4/7 and
+// example/index.html. Demos stay high-level-only: they call
+// galleryViewStrip()/galleryFooter()/galleryCardShell() and place
+// the returned trees; all run measuring, chip building and wrapping lives
+// here in the library.
+//
+// Model: measure-then-place retained runs. Text runs are Labels with the
+// Step 3 faces (R12/R13/R14/M12 over the 8 existing atlas faces, no
+// new sizes; B13/B14 ids still resolve but stage light, see galleryPlaceRun);
+// code chips are Boxes in chip mode (code-bg fill over the
+// bg-border ring at r6, GALLERY_SPEC 1.3 exception) carrying a mono Label.
+// Card titles stage fully regular: class names read R13 like the connective. Plain subtitles/hints wrap through galleryWrapText (greedy,
+// atlas-measured). Every mutation dirties through the setters plus add();
+// no drawing, no staging, no natives, no regions here. Theme roles only
+// (Labels/Boxes resolve live themes at draw); void()-only (no events on
+// these static trees); generic x/y/index params; Silver style (i++ loops,
+// whole-string checks); memory-safe (composer runs once at build, emitters
+// allocate nothing per frame; no hoisted scratch needed beyond the caller's
+// trees).
+
+// Per-face fallback advance (px/char) while atlas faces are not ready yet
+// (builders run before the pump loads fonts, so galleryTextWidth reads
+// 0). Mono 12 runs at 7px (HEAD refs: View(0, 0, 800, 600) chip 178,
+// control.sr chip 84); 13px proportional sentences at 6px, bolds at 7px.
+int galleryFallbackChar(int face) {
+    int base = 6;
+    if (face == STAGE_FACE_R12()) { base = 6; }
+    if (face == STAGE_FACE_R14()) { base = 8; }
+    if (face == STAGE_FACE_B11()) { base = 6; }
+    if (face == STAGE_FACE_B13()) { base = 7; }
+    if (face == STAGE_FACE_B14()) { base = 8; }
+    if (face == STAGE_FACE_M12()) { base = 7; }
+    if (face == STAGE_FACE_R19()) { base = 11; }
+    int pm = stageFontScalePm();
+    if (pm <= 1000) { return base; }
+    return (base * pm + 500) / 1000;
+}
+
+// Atlas-measured run width while faces are ready, else the fallback
+// average, so builders place deterministically before font load and exactly
+// after it.
+public int galleryMeasureRun(int face, string s) {
+    int w = stageTextWidth(face, s);
+    if (w > 0) { return w; }
+    return s.length * galleryFallbackChar(face);
+}
+
+// Inline chip width: mono run plus 7px pads each side (HEAD codeChipWidth).
+int galleryChipWidthFor(string s) {
+    return galleryMeasureRun(STAGE_FACE_M12(), s) + 14;
+}
+
+// Baseline a run of face placed at (y, h) emits at: the box-centered
+// baseline from galleryCenterBase (stage), so build-time chip anchoring
+// and render-time runs agree pixel-equal once faces load before layout
+// (galleryLoadFacesEarly). Mixed-face lines share one baseline whatever
+// the system typeface measures.
+int galleryRunBase(int face, int y, int h) {
+    return stageCenterBase(face, y, h);
+}
+
+// Greedy plain wrap, HEAD wrapText port: split on spaces, pack words.
+// Widths go through galleryMeasureRun (atlas while ready, fallback
+// before), so pre-font builds still split deterministically. NOTE: string
+// chars bind to FRESH locals only (string ch = work[i]); reassigning an
+// existing string from work[i] faults, so the sentinel space is appended
+// up front and the loop only initializes.
+public string[] galleryWrapText(int face, string s, int maxW) {
+    string[] lines = [];
+    string cur = "";
+    string word = "";
+    string work = s + " ";
+    int n = work.length;
+    for (int i = 0; i < n; i++) {
+        string ch = work[i];
+        if (ch == " ") {
+            if (word != "") {
+                string cand = word;
+                if (cur != "") { cand = cur + " " + word; }
+                if (galleryMeasureRun(face, cand) > maxW) {
+                    if (cur == "") {
+                        cur = cand;
+                    } else {
+                        lines.push(cur);
+                        cur = word;
+                    }
+                } else {
+                    cur = cand;
+                }
+                word = "";
+            }
+        } else {
+            word = word + ch;
+        }
+    }
+    if (cur != "") { lines.push(cur); }
+    return lines;
+}
+
+// True for the 27 S6 class names (staged regular in card titles).
+bool galleryIsClassName(string s) {
+    if (s == "Color") { return true; }
+    if (s == "Font") { return true; }
+    if (s == "Theme") { return true; }
+    if (s == "Box") { return true; }
+    if (s == "Label") { return true; }
+    if (s == "Canvas") { return true; }
+    if (s == "Button") { return true; }
+    if (s == "ClipboardCopyControl") { return true; }
+    if (s == "TextBox") { return true; }
+    if (s == "TextArea") { return true; }
+    if (s == "CheckBox") { return true; }
+    if (s == "RadioButton") { return true; }
+    if (s == "ToggleSwitch") { return true; }
+    if (s == "Slider") { return true; }
+    if (s == "ProgressBar") { return true; }
+    if (s == "ListView") { return true; }
+    if (s == "CheckListView") { return true; }
+    if (s == "TreeView") { return true; }
+    if (s == "Table") { return true; }
+    if (s == "TabControl") { return true; }
+    if (s == "TabView") { return true; }
+    if (s == "DropDownSelector") { return true; }
+    if (s == "ColorPicker") { return true; }
+    if (s == "DateTimePicker") { return true; }
+    if (s == "Image") { return true; }
+    if (s == "SVGView") { return true; }
+    if (s == "Popup") { return true; }
+    if (s == "Tooltip") { return true; }
+    return false;
+}
+
+// True while s holds any A-Z run (subtitle chip test).
+bool galleryHasUpper(string s) {
+    for (int i = 0; i < s.length; i++) {
+        char ch = s[i];
+        if (ch >= 'A') {
+            if (ch <= 'Z') { return true; }
+        }
+    }
+    return false;
+}
+
+// True while s opens with a-z (subtitle chip test).
+bool galleryStartsLower(string s) {
+    if (s.length == 0) { return false; }
+    char f = s[0];
+    if (f >= 'a') {
+        if (f <= 'z') { return true; }
+    }
+    return false;
+}
+
+// Place one text-run Label in parent at (x, y, w, h) with the Step 3 face
+// and dim tone. Bold ids stage light: B13 reads as regular 13, B14 as
+// regular 14 (large only, no bold flag), so composed runs stay thin.
+// Returns the advance so callers accumulate x.
+public int galleryPlaceRun(Box parent, string s, int face, bool dim, int x, int y, int h) {
+    if (parent == null) { return 0; }
+    if (s == "") { return 0; }
+    Label run = new Label(s);
+    if (face == STAGE_FACE_M12()) { run.setMono(true); }
+    if (face == STAGE_FACE_B14()) {
+        run.setLarge(true);
+    }
+    if (face == STAGE_FACE_R14()) { run.setLarge(true); }
+    if (face == STAGE_FACE_R12()) { run.setSmall(true); }
+    if (dim) { run.setDim(true); }
+    int w = galleryMeasureRun(face, s);
+    run.setPosition(x, y);
+    run.setSize(w, h);
+    parent.add(run);
+    return w;
+}
+
+// Place one inline code chip (chip-mode Box at r6 plus its mono Label) in
+// parent on the (x, y, h) line. The chip box is centered on the line; the
+// inner mono Label occupies that same 18px box, so the label emitter's own
+// cap-height centering (galleryCenterBase) puts the mono text dead-center in
+// the rounded rectangle. `lineFace` is retained for call-site signature
+// stability but no longer drives the inner placement. Returns the advance.
+public int galleryPlaceChip(Box parent, string s, int x, int y, int h, int lineFace) {
+    if (parent == null) { return 0; }
+    if (s == "") { return 0; }
+    int w = galleryChipWidthFor(s);
+    int cy = y + (h - 18) / 2;
+    Box chip = new Box(x, cy, w, 18);
+    chip.setChipMode(true);
+    chip.setCornerRadius(6);
+    parent.add(chip);
+    int tw = galleryMeasureRun(STAGE_FACE_M12(), s);
+    Label inner = new Label(s);
+    inner.setMono(true);
+    inner.setPosition(x + 7, cy);
+    inner.setSize(tw, 18);
+    parent.add(inner);
+    return w;
+}
+
+// ---- card title composer: 13px regular single line, class names + ----
+// ---- connective, paren chips as mono boxes. Generic CamelCase plus
+// whole-string specials for the two chips that hold spaces (Card 2 + 10).
+void galleryComposeTitle(Box parent, string title, int x, int y, int maxW) {
+    if (parent == null) { return; }
+    if (title == "") { return; }
+    int h = 20;
+    if (title == "Font (System, 13)") {
+        int cx = x;
+        cx += galleryPlaceRun(parent, "Font", STAGE_FACE_R13(), false, cx, y, h);
+        cx += galleryPlaceRun(parent, " ", STAGE_FACE_R13(), false, cx, y, h);
+        cx += galleryPlaceChip(parent, "(System, 13)", cx, y, h, STAGE_FACE_R13());
+        return;
+    }
+    if (title == "Table setColumns / addRow / cellAt - spreadsheet sheet") {
+        int cx = x;
+        cx += galleryPlaceRun(parent, "Table", STAGE_FACE_R13(), false, cx, y, h);
+        cx += galleryPlaceRun(parent, " ", STAGE_FACE_R13(), false, cx, y, h);
+        cx += galleryPlaceChip(parent, "setColumns / addRow / cellAt", cx, y, h, STAGE_FACE_R13());
+        cx += galleryPlaceRun(parent, " - spreadsheet sheet", STAGE_FACE_R13(), false, cx, y, h);
+        return;
+    }
+    if (title == "Color rgb() / rgba()") {
+        int cx = x;
+        cx += galleryPlaceRun(parent, "Color", STAGE_FACE_R13(), false, cx, y, h);
+        cx += galleryPlaceRun(parent, " ", STAGE_FACE_R13(), false, cx, y, h);
+        cx += galleryPlaceChip(parent, "rgb()", cx, y, h, STAGE_FACE_R13());
+        cx += galleryPlaceRun(parent, " / ", STAGE_FACE_R13(), false, cx, y, h);
+        cx += galleryPlaceChip(parent, "rgba()", cx, y, h, STAGE_FACE_R13());
+        return;
+    }
+    string[] parts = title.split(" ");
+    int cx = x;
+    int spaceW = galleryMeasureRun(STAGE_FACE_R13(), " ");
+    for (int i = 0; i < parts.length; i++) {
+        string tok = parts[i];
+        if (tok == "") { continue; }
+        if (i > 0) { cx += spaceW; }
+        if (tok.contains("(")) {
+            cx += galleryPlaceChip(parent, tok, cx, y, h, STAGE_FACE_R13());
+        } else {
+            if (tok.contains("()")) {
+                cx += galleryPlaceChip(parent, tok, cx, y, h, STAGE_FACE_R13());
+            } else {
+                if (galleryIsClassName(tok)) {
+                    cx += galleryPlaceRun(parent, tok, STAGE_FACE_R13(), false, cx, y, h);
+                } else {
+                    cx += galleryPlaceRun(parent, tok, STAGE_FACE_R13(), false, cx, y, h);
+                }
+            }
+        }
+    }
+}
+
+// ---- card subtitle composer: 12px dim, chips as mono boxes, wraps ----
+// ---- to two tight lines (step 15) so card content at +64 never collides.
+void galleryComposeSubtitle(Box parent, string subtitle, int x, int y, int maxW) {
+    if (parent == null) { return; }
+    if (subtitle == "") { return; }
+    if (subtitle == "popup.sr - showModal / showToast / dismiss, centered, rounded.") {
+        int cx = x;
+        cx += galleryPlaceRun(parent, "popup.sr - ", STAGE_FACE_R12(), true, cx, y, 20);
+        cx += galleryPlaceChip(parent, "showModal / showToast / dismiss", cx, y, 20, STAGE_FACE_R12());
+        cx += galleryPlaceRun(parent, ",", STAGE_FACE_R12(), true, cx, y, 20);
+        int dx = x;
+        dx += galleryPlaceRun(parent, "centered, rounded.", STAGE_FACE_R12(), true, dx, y + 15, 15);
+        return;
+    }
+    bool mixed = false;
+    if (subtitle.contains("()")) { mixed = true; }
+    if (subtitle.contains("(")) { mixed = true; }
+    if (mixed == false) {
+        string[] lines = galleryWrapText(STAGE_FACE_R12(), subtitle, maxW);
+        if (lines.length <= 1) {
+            galleryPlaceRun(parent, subtitle, STAGE_FACE_R12(), true, x, y, 20);
+            return;
+        }
+        int ly = y;
+        for (int i = 0; i < lines.length; i++) {
+            if (i >= 2) { break; }
+            galleryPlaceRun(parent, lines[i], STAGE_FACE_R12(), true, x, ly, 15);
+            ly += 15;
+        }
+        return;
+    }
+    string[] words = subtitle.split(" ");
+    int cx = x;
+    int line = 0;
+    int ly = y;
+    int lineW = 0;
+    int gapW = galleryMeasureRun(STAGE_FACE_R12(), " ");
+    for (int i = 0; i < words.length; i++) {
+        string word = words[i];
+        if (word == "") { continue; }
+        string pre = "";
+        string suf = "";
+        string core = word;
+        if (core.startsWith("(")) {
+            pre = "(";
+            core = core.substring(1, core.length - 1);
+        }
+        for (int k = 0; k < 3; k++) {
+            if (core.endsWith(".")) {
+                suf = "." + suf;
+                core = core.substring(0, core.length - 1);
+            } else {
+                if (core.endsWith(",")) {
+                    suf = "," + suf;
+                    core = core.substring(0, core.length - 1);
+                } else {
+                    if (core.endsWith(";")) {
+                        suf = ";" + suf;
+                        core = core.substring(0, core.length - 1);
+                    } else {
+                        if (core.endsWith(":")) {
+                            suf = ":" + suf;
+                            core = core.substring(0, core.length - 1);
+                        } else {
+                            if (core.endsWith(")")) {
+                                if (core.contains("(")) {
+                                } else {
+                                    suf = ")" + suf;
+                                    core = core.substring(0, core.length - 1);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        bool isChip = false;
+        if (core.contains("()")) { isChip = true; }
+        if (core.contains("(")) { isChip = true; }
+        if (isChip == false) {
+            if (core.contains("/") && core.contains(".")) { isChip = true; }
+        }
+        if (isChip == false) {
+            if (galleryStartsLower(core) && galleryHasUpper(core)) { isChip = true; }
+        }
+        int need = 0;
+        int coreW = 0;
+        int preW = 0;
+        int sufW = 0;
+        if (isChip) {
+            coreW = galleryChipWidthFor(core);
+        } else {
+            coreW = galleryMeasureRun(STAGE_FACE_R12(), core);
+        }
+        if (pre != "") { preW = galleryMeasureRun(STAGE_FACE_R12(), pre); }
+        if (suf != "") { sufW = galleryMeasureRun(STAGE_FACE_R12(), suf); }
+        need = preW + coreW + sufW;
+        if (lineW > 0) { need += gapW; }
+        if (line == 0 && lineW + need > maxW) {
+            line = 1;
+            ly = y + 15;
+            cx = x;
+            lineW = 0;
+            need = preW + coreW + sufW;
+        }
+        if (lineW > 0) { cx += gapW; lineW += gapW; }
+        if (pre != "") {
+            int adv = galleryPlaceRun(parent, pre, STAGE_FACE_R12(), true, cx, ly, 15);
+            cx += adv;
+            lineW += adv;
+        }
+        if (isChip) {
+            int adv = galleryPlaceChip(parent, core, cx, ly, 15, STAGE_FACE_R12());
+            cx += adv;
+            lineW += adv;
+        } else {
+            int adv = galleryPlaceRun(parent, core, STAGE_FACE_R12(), true, cx, ly, 15);
+            cx += adv;
+            lineW += adv;
+        }
+        if (suf != "") {
+            int adv = galleryPlaceRun(parent, suf, STAGE_FACE_R12(), true, cx, ly, 15);
+            cx += adv;
+            lineW += adv;
+        }
+    }
+}
+
+// ---- view panes (GALLERY_SPEC 3.3 + 7): title (14px regular + chips) ----
+// ---- then dim body (13px + chips), 4px apart, in the 73px strip. ----
+void galleryPaneHome(Box strip) {
+    if (strip == null) { return; }
+    int x = galleryStripX() + 16;
+    int ty = galleryStripY() + 14;
+    int by = galleryStripY() + 38;
+    int h = 20;
+    int cx = x;
+    cx += galleryPlaceRun(strip, "Home ", STAGE_FACE_R14(), false, cx, ty, h);
+    cx += galleryPlaceChip(strip, "View(0, 0, 800, 600)", cx, ty, h, STAGE_FACE_R14());
+    cx += galleryPlaceRun(strip, " - ", STAGE_FACE_R14(), false, cx, ty, h);
+    cx += galleryPlaceChip(strip, "win.showView(home)", cx, ty, h, STAGE_FACE_R14());
+    int bx = x;
+    bx += galleryPlaceRun(strip, "Control base (", STAGE_FACE_R13(), true, bx, by, h);
+    bx += galleryPlaceChip(strip, "control.sr", bx, by, h, STAGE_FACE_R13());
+    bx += galleryPlaceRun(strip, "): x/y/width/height, visible, enabled, parent/children. ", STAGE_FACE_R13(), true, bx, by, h);
+    bx += galleryPlaceChip(strip, "App.run()", bx, by, h, STAGE_FACE_R13());
+    bx += galleryPlaceRun(strip, " pumps frames; ", STAGE_FACE_R13(), true, bx, by, h);
+    bx += galleryPlaceChip(strip, "detectSystemTheme()", bx, by, h, STAGE_FACE_R13());
+    bx += galleryPlaceRun(strip, " runs once at start, then everything is data-driven.", STAGE_FACE_R13(), true, bx, by, h);
+}
+
+void galleryPaneSettings(Box strip) {
+    if (strip == null) { return; }
+    int x = galleryStripX() + 16;
+    int ty = galleryStripY() + 14;
+    int by = galleryStripY() + 38;
+    int h = 20;
+    galleryPlaceRun(strip, "Settings - state belongs to the view, switching back restores it", STAGE_FACE_R14(), false, x, ty, h);
+    galleryPlaceRun(strip, "Views never own surfaces. Pick a theme or radius above, flip to Home, flip back: the panes keep their state.", STAGE_FACE_R13(), true, x, by, h);
+}
+
+void galleryPaneAbout(Box strip) {
+    if (strip == null) { return; }
+    int x = galleryStripX() + 16;
+    int ty = galleryStripY() + 14;
+    int by = galleryStripY() + 38;
+    int h = 20;
+    int cx = x;
+    cx += galleryPlaceRun(strip, "About - one bundle ", STAGE_FACE_R14(), false, cx, ty, h);
+    cx += galleryPlaceChip(strip, "build/gui.qs", cx, ty, h, STAGE_FACE_R14());
+    cx += galleryPlaceRun(strip, ", module ", STAGE_FACE_R14(), false, cx, ty, h);
+    cx += galleryPlaceChip(strip, "gui", cx, ty, h, STAGE_FACE_R14());
+    int bx = x;
+    bx += galleryPlaceRun(strip, "Consumers write ", STAGE_FACE_R13(), true, bx, by, h);
+    bx += galleryPlaceChip(strip, "import * from gui;", bx, by, h, STAGE_FACE_R13());
+    bx += galleryPlaceRun(strip, " All pixels are vulkan.qs draws; no OS-native button, edit, list or dialog is ever instantiated.", STAGE_FACE_R13(), true, bx, by, h);
+}
+
+// ---- view-pane strip: Home pane active in the reference ----
+public Box galleryViewStripAt(int index) {
+    Box strip = new Box(galleryStripX(), galleryStripY(), galleryStripW(), galleryStripH());
+    if (index == 1) {
+        galleryPaneSettings(strip);
+        return strip;
+    }
+    if (index == 2) {
+        galleryPaneAbout(strip);
+        return strip;
+    }
+    galleryPaneHome(strip);
+    return strip;
+}
+
+public Box galleryViewStrip() {
+    return galleryViewStripAt(0);
+}
+
+// ---- footer strip: surface card plus its drop shadow ----
+public Box galleryFooter() {
+    Box foot = new Box(galleryMenuX(), galleryFooterY(), galleryMenuW(), galleryFooterH());
+    foot.setCardMode(true);
+    int x = galleryMenuX() + 16;
+    galleryPlaceRun(foot, "Opaque-mac notes.", STAGE_FACE_R13(), false, x, galleryFooterY() + 12, 20);
+    int bx = x;
+    int by = galleryFooterY() + 31;
+    int h = 18;
+    bx += galleryPlaceRun(foot, "Radius ", STAGE_FACE_R12(), true, bx, by, h);
+    bx += galleryPlaceChip(foot, "0/4/8/10/16", bx, by, h, STAGE_FACE_R12());
+    bx += galleryPlaceRun(foot, " mirrors ", STAGE_FACE_R12(), true, bx, by, h);
+    bx += galleryPlaceChip(foot, "setDefaultCornerRadius()", bx, by, h, STAGE_FACE_R12());
+    bx += galleryPlaceRun(foot, " (default 8); title ", STAGE_FACE_R12(), true, bx, by, h);
+    bx += galleryPlaceChip(foot, "Left/Center/Right", bx, by, h, STAGE_FACE_R12());
+    bx += galleryPlaceRun(foot, " mirrors ", STAGE_FACE_R12(), true, bx, by, h);
+    bx += galleryPlaceChip(foot, "TITLE_ALIGN_*", bx, by, h, STAGE_FACE_R12());
+    bx += galleryPlaceRun(foot, ";", STAGE_FACE_R12(), true, bx, by, h);
+    int cx = x;
+    int cy = galleryFooterY() + 50;
+    cx += galleryPlaceRun(foot, "theme ", STAGE_FACE_R12(), true, cx, cy, h);
+    cx += galleryPlaceChip(foot, "Light/Dark", cx, cy, h, STAGE_FACE_R12());
+    cx += galleryPlaceRun(foot, " mirrors ", STAGE_FACE_R12(), true, cx, cy, h);
+    cx += galleryPlaceChip(foot, "setTheme()", cx, cy, h, STAGE_FACE_R12());
+    cx += galleryPlaceRun(foot, ". Shapes stay opaque - same pixels every OS.", STAGE_FACE_R12(), true, cx, cy, h);
+    return foot;
+}
+
+// ---- card shell: card-mode Box with title/subtitle composer ----
+public Box galleryCardShell(string title, string subtitle) {
+    Box card = new Box(0, 0, 300, 200);
+    card.setCardMode(true);
+    galleryComposeTitle(card, title, 16, 14, 268);
+    galleryComposeSubtitle(card, subtitle, 16, 34, 268);
+    return card;
+}
+
+// Place a shell on the grid (col 0..2, row 0..5); wide cards span all 3.
+public void galleryPlaceCard(Box card, int col, int row) {
+    if (card == null) { return; }
+    int nx = galleryGridX(col);
+    int ny = galleryRowY(row);
+    int dx = nx - card.x();
+    int dy = ny - card.y();
+    card.setPosition(nx, ny);
+    card.setSize(galleryGridW(col), galleryRowH(row));
+    shiftControlTree(card, dx, dy);
+}
+
+public void galleryPlaceCardWide(Box card, int row) {
+    if (card == null) { return; }
+    int nx = galleryGridX(0);
+    int ny = galleryRowY(row);
+    int dx = nx - card.x();
+    int dy = ny - card.y();
+    card.setPosition(nx, ny);
+    card.setSize(galleryStripW(), galleryRowH(row));
+    shiftControlTree(card, dx, dy);
+}
