@@ -82,9 +82,9 @@ silverc v0711_gui.srp --os WINDOWS       # -> build/gui.qs
 ```
 
 Both manifests produce a byte-identical `build/gui.qs`; `v0711_gui.srp` is the
-one that builds with the vendored layout. The `deps/` layout used by the
-example manifests works the same way — each example carries its own `deps/`
-folder with `vulkan.qs`, `ecss.qs` and `gui.qs`.
+one that builds with the vendored layout. The example manifests use the
+same `deps/` convention, pointing at `deps/vulkan.qs`, `deps/ecss.qs` and
+`deps/gui.qs` inside each example folder.
 
 > **Compiler note.** Building the library bundle works with current
 > `silverc`. *Consuming* a bundle that declares native imports is currently
@@ -196,11 +196,14 @@ API.
 | `examples/eml_demo` | An EML + ECSS app; the window is described in `ui/tasks.eml`. |
 | `examples/eml_test` | Headless checks for the EML runtime and the ECSS bridge. |
 
-Each example carries a `deps/` folder with the three bundles it links against.
-To rebuild one:
+To rebuild one, vendor the three bundles it links against into that
+example's `deps/` folder and build it:
 
 ```powershell
 cd examples/eml_test
+Copy-Item ../../build/vulkan.qs deps/vulkan.qs -Force
+Copy-Item ../../build/ecss.qs   deps/ecss.qs   -Force
+Copy-Item ../../build/gui.qs     deps/gui.qs     -Force
 silverc eml_test.srp --os WINDOWS
 build/eml_test.exe          # exit 0 means every check held
 ```
