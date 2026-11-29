@@ -1,4 +1,4 @@
-# vulkan-gui-silver (`gui.qs`)
+# Vulkan GUI
 
 A modern, rounded, custom-drawn GUI controls library for **Silver**, rendered
 entirely through [`vulkan.qs`](../vulkan-silver) (Vulkan) draw calls and
